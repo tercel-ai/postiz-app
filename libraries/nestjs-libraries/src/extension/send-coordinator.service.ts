@@ -3167,15 +3167,20 @@ export class SendCoordinatorService {
         }
         const tracked = await tx.engageTrackedAccount.findFirst({ where: { organizationId: org, platform: 'reddit', username: subreddit },
           select: { metadata: true }, orderBy: { updatedAt: 'desc' } });
+        // An explicit selection on an unmonitored post is frozen on the original post.
+        // The browser checks the exact template or the live optional rule before authorization.
+        const confirmedWithoutCache = !tracked && !!expected && chosen.selectionConfirmed === true &&
+          (chosen.flairLabel === null ? chosen.flairRequired === false && !chosen.flairId
+            : !!chosen.flairLabel?.trim() && !!chosen.flairId);
         const capability = readRedditCapability(tracked?.metadata);
         const options = capability.flairs?.map(option => option.label);
         const matches = options?.filter(label => label === chosen.flairLabel) ?? [];
-        if (!options || !isRuleObservationFresh(capability.flairsObservedAt ?? undefined, now.getTime()) ||
+        if (!confirmedWithoutCache && (!options || !isRuleObservationFresh(capability.flairsObservedAt ?? undefined, now.getTime()) ||
             !isRuleObservationFresh(capability.flairRequiredObservedAt ?? undefined, now.getTime()) ||
             capability.flairRequired !== chosen.flairRequired ||
             (chosen.flairLabel === null ? chosen.flairRequired : chosen.flairId
               ? !capability.flairTemplates || capability.flairTemplates.filter(item => item.id === chosen.flairId && item.label === chosen.flairLabel).length !== 1
-              : matches.length !== 1)) {
+              : matches.length !== 1))) {
           if (!chosen.expectedFlair) reject('REDDIT_FLAIR_OPTIONS_CHANGED');
           await this.assertControlledIn(tx, org);
           await tx.sendIntent.update({ where: { id: intent.id }, data: {

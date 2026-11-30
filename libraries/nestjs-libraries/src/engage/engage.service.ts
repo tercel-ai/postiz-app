@@ -1095,7 +1095,7 @@ export class EngageService implements OnApplicationBootstrap {
     org: Organization,
     dto: ReportRedditChannelCapabilityDto
   ) {
-    return this._engageRepository.recordRedditChannelCapability(
+    const result = await this._engageRepository.recordRedditChannelCapability(
       org.id,
       dto.subreddit,
       {
@@ -1110,6 +1110,7 @@ export class EngageService implements OnApplicationBootstrap {
       source: 'extension',
       }
     );
+    return result.updated === 0 ? { ...result, supportsUnmonitoredFlairRetry: true as const } : result;
   }
 
   async updateMonitoredChannel(

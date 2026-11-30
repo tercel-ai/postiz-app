@@ -719,6 +719,60 @@ describe('user-selected Reddit flair during uncertain owner retry', () => {
     expect(f.db.rows('sendSegment')[0].status).toBe('NOT_SUBMITTED');
     expect(f.db.rows('sendMutationReceipt')).toHaveLength(1);
   });
+  it.each([true, false])('requeues one explicitly reviewed unmonitored Reddit post (preflight stop: %s)', async beforeSubmit => {
+    const f = await fixture(undefined, beforeSubmit);
+    const original = f.db.rows('sendExecution')[0];
+    f.db.rows('engageTrackedAccount')[0].organizationId = 'other-org';
+    if (beforeSubmit) {
+      await f.db.$transaction((tx: any) => f.service.outcomeIn(tx, original, 0, {
+        eventId: 'flair-stop', status: 'definitely_not_submitted', stopped: true,
+        evidence: 'Stopped before authorization', failureCode: 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED',
+      }, new Date()));
+    }
+    const originalReceipt = structuredClone(f.db.rows('sendSegment')[0]);
+    Object.assign(f.body.redditFlair, { flairId: 'new-id', selectionConfirmed: true,
+      expectedFlair: { id: '', name: '', label: '' } });
+    const accepted = await f.submit();
+    expect(accepted).toMatchObject({ status: 'QUEUED' });
+    await expect(f.submit()).resolves.toEqual(accepted);
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'QUEUED', activeExecutionId: null });
+    expect(JSON.parse(f.db.rows('post')[0].settings).subreddit[0].value).toMatchObject({
+      flair: { id: 'new-id', name: 'Discussion' }, flairSelectionConfirmed: true,
+    });
+    expect(f.db.rows('sendSegment')[0]).toEqual(originalReceipt);
+    expect(f.db.rows('sendMutationReceipt').filter(row => row.operation.startsWith('owner-send-retry:'))).toHaveLength(1);
+    expect(f.db.rows('engageTrackedAccount')).toHaveLength(1);
+  });
+  it('allows an explicitly confirmed empty choice for an optional unmonitored Reddit community', async () => {
+    const f = await fixture();
+    f.db.rows('engageTrackedAccount')[0].username = 'other';
+    Object.assign(f.body.redditFlair, { flairRequired: false, flairLabel: null, selectionConfirmed: true,
+      expectedFlair: { id: '', name: '', label: '' } });
+    await expect(f.submit()).resolves.toMatchObject({ status: 'QUEUED' });
+    expect(JSON.parse(f.db.rows('post')[0].settings).subreddit[0].value).not.toHaveProperty('flair');
+  });
+  it.each(['unconfirmed', 'missing-id', 'required-empty', 'changed-snapshot', 'another-account', 'confirmed'] as const)(
+    'keeps an unmonitored Reddit retry out of the queue when %s', async scenario => {
+      const f = await fixture();
+      f.db.rows('engageTrackedAccount')[0].username = 'other';
+      Object.assign(f.body.redditFlair, { flairId: 'new-id', selectionConfirmed: true,
+        expectedFlair: { id: '', name: '', label: '' } });
+      if (scenario === 'unconfirmed') delete (f.body.redditFlair as { selectionConfirmed?: true }).selectionConfirmed;
+      if (scenario === 'missing-id') delete (f.body.redditFlair as { flairId?: string }).flairId;
+      if (scenario === 'required-empty') Object.assign(f.body.redditFlair, { flairLabel: null, flairId: undefined });
+      if (scenario === 'changed-snapshot') Object.assign(f.body.redditFlair, { expectedFlair: { id: 'old', name: 'Other', label: '' } });
+      if (scenario === 'another-account') {
+        f.db.rows('sendIntent')[0].policySnapshot.policyOwnerUserId = 'other';
+        f.db.rows('extensionNode')[0].registeredByUserId = 'other';
+      }
+      if (scenario === 'confirmed') f.db.rows('sendSegment')[0].status = 'CONFIRMED';
+      const before = structuredClone(f.db.rows('post')[0]);
+      await expect(f.submit()).rejects.toThrow();
+      expect(f.db.rows('post')[0]).toEqual(before);
+      expect(f.db.rows('sendMutationReceipt')).toHaveLength(0);
+    },
+  );
+
   it('records a deferred selection requirement after the original stop arrives first', async () => {
     const f = await fixture('Discussion');
     await f.db.$transaction((tx:any) => f.service.outcomeIn(tx, f.db.rows('sendExecution')[0], 0,
