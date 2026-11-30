@@ -313,6 +313,10 @@ export class RedditFlairOptionDto {
  * claim of false, and the merge preserves whatever was previously learned (see
  * mergeRedditCapability).
  */
+export class RedditFlairTemplateDto extends RedditFlairOptionDto {
+  @IsString() @Matches(/^[a-z0-9-]{1,36}$/i) id: string;
+}
+
 export class ReportRedditChannelCapabilityDto {
   // Bare community name; `r/` prefixes and casing are normalised server-side.
   @IsString()
@@ -327,6 +331,11 @@ export class ReportRedditChannelCapabilityDto {
   @ValidateNested({ each: true })
   @Type(() => RedditFlairOptionDto)
   flairs?: RedditFlairOptionDto[];
+
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => RedditFlairTemplateDto)
+  flairTemplates?: RedditFlairTemplateDto[];
+  @IsOptional() @IsString() @MaxLength(128) expectedOrganizationId?: string;
+  @IsOptional() @IsString() @MaxLength(128) expectedUserId?: string;
 
   @IsOptional()
   @IsBoolean()

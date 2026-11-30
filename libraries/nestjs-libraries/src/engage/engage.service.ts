@@ -1100,6 +1100,7 @@ export class EngageService implements OnApplicationBootstrap {
       dto.subreddit,
       {
       ...(dto.flairs ? { flairs: dto.flairs } : {}),
+      ...(dto.flairTemplates ? { flairTemplates: dto.flairTemplates } : {}),
       ...(typeof dto.flairRequired === 'boolean'
         ? { flairRequired: dto.flairRequired }
         : {}),

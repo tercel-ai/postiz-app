@@ -267,3 +267,12 @@ describe('matchRedditFlairLabel — shared flair-matching contract', () => {
     });
   }
 });
+
+
+it('stores current template IDs separately from the Plan label catalog and clears them on a legacy refresh', () => {
+  const observed = mergeRedditCapability({}, { flairs: [], flairTemplates: [{ id: 'one', label: 'Discussion' }, { id: 'two', label: 'Discussion' }] }, AT);
+  expect(readRedditCapability(observed)).toMatchObject({ flairs: [], flairTemplates: [{ id: 'one', label: 'Discussion' }, { id: 'two', label: 'Discussion' }] });
+  const refreshed = mergeRedditCapability(observed, { flairs: [{ label: 'New' }] }, AT);
+  expect(readRedditCapability(refreshed)).toMatchObject({ flairs: [{ label: 'New' }] });
+  expect(readRedditCapability(refreshed).flairTemplates).toBeUndefined();
+});

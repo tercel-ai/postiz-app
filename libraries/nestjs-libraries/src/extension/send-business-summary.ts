@@ -5,7 +5,7 @@ import { Post, SendIntent, SendExecution, SendSegment } from '@prisma/client';
 type PublicPost = Partial<Pick<Post, 'id' | 'executionProtocol' | 'releaseId' | 'state' | 'integrationId' |
   'releaseURL' | 'claimedAt' | 'accountSelectionMode' | 'routeRevision' | 'contentRevision' | 'publishDate' | 'sendIntentId' | 'publishMethod'>>;
 type PublicIntent = Partial<Pick<SendIntent, 'id' | 'status' | 'activeExecutionId' | 'hasConfirmedSegments' |
-  'rootPostId' | 'target' | 'integrationId' | 'revision' | 'action' | 'routeRevision' | 'contentRevision' | 'context'>>;
+  'rootPostId' | 'target' | 'integrationId' | 'revision' | 'action' | 'platform' | 'routeRevision' | 'contentRevision' | 'context'>>;
 type PublicExecution = Partial<Pick<SendExecution, 'id' | 'status' | 'resolutionRevision' | 'kind' | 'action' | 'context' | 'startedAt' | 'payload' | 'routeRevision' | 'contentRevision'>>;
 type PublicSegment = Partial<Pick<SendSegment, 'executionId' | 'status' | 'result' | 'segmentIndex' | 'postId' | 'confirmedAt' | 'authorizedAt' | 'permitHash' | 'submitBefore' | 'contentHash'>>;
 
@@ -88,7 +88,10 @@ export function sendBusinessSummary(post: PublicPost, intent: PublicIntent | nul
   const currentExecutions = executions.filter(e => e.status !== 'RETRY_REQUESTED');
   const supersededIds = new Set(executions.filter(e => e.status === 'RETRY_REQUESTED').map(e => e.id));
   const currentSegments = segments.filter(s => !supersededIds.has(s.executionId));
-  const latest = currentExecutions.find(e => e.id === intent?.activeExecutionId) ?? currentExecutions[0];
+  const flairExecutionId = intent?.action === 'POST' && intent.platform === 'reddit' && typeof (intent.context as any)?.redditFlairSelectionExecutionId === 'string'
+    ? (intent.context as any).redditFlairSelectionExecutionId as string : undefined;
+  const latest = currentExecutions.find(e => e.id === intent?.activeExecutionId) ??
+    currentExecutions.find(e => e.id === flairExecutionId) ?? currentExecutions[0];
   const confirmed = intent?.hasConfirmedSegments === true || segments.some(s => s.status === 'CONFIRMED');
   const uncertain = currentSegments.some(s => s.status === 'UNKNOWN') || intent?.status === 'RECONCILING';
   const retrySafe = !!intent && intent.status === 'FAILED_FINAL' && !intent.activeExecutionId && !confirmed &&
@@ -111,6 +114,7 @@ export function sendBusinessSummary(post: PublicPost, intent: PublicIntent | nul
     paused: (controlled || enabled) && !enabled && !continuingExecution,
     rootPostId: post.id,
     sendIntentId: intent?.id ?? null,
+    ...(flairExecutionId && latest?.id === flairExecutionId ? { redditFlairSelectionRequired: true as const } : {}),
     intentStatus: intent?.status ?? null,
     status: post.state === 'DRAFT' && intent?.status === 'CANCELLED' && accountChangeSafe ? 'DRAFT' : uncertain ? 'RECONCILING' : confirmed && intent?.status !== 'SUCCEEDED' ? 'PARTIAL_SUCCESS' : intent?.status ?? post.state,
     integrationId: intent?.integrationId ?? post.integrationId ?? null,

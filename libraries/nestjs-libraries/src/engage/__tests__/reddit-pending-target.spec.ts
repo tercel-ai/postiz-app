@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  hasSavedRedditFlairSelection,
   applyResolvedRedditTarget,
   clearRedditTargetPending,
   readRedditTargetPending,
@@ -20,6 +21,13 @@ const parked = (extra: Record<string, unknown> = {}) =>
     },
     ...extra,
   });
+
+describe('saved Reddit flair selection', () => {
+  it('preserves a saved name even if the old template ID is empty', () => {
+    const settings = JSON.stringify({ subreddit: [{ value: { flair: { id: '', name: 'Discussion' } } }] });
+    expect(hasSavedRedditFlairSelection(settings)).toBe(true);
+  });
+});
 
 describe('reading the parked marker', () => {
   it('reads a well-formed marker', () => {

@@ -36,6 +36,7 @@ export interface RedditChannelCapability {
    * is not the same as "this subreddit has no flairs".
    */
   flairs?: RedditFlairOption[];
+  flairTemplates?: Array<{ id: string; label: string }>;
   /** The option list observation time. Null means its legacy date is unknown. */
   flairsObservedAt?: string | null;
   /** Whether an observed community rule requires flair. */
@@ -93,6 +94,10 @@ function fieldObservedAt(value: unknown, legacyObservedAt: string | undefined) {
 export function readRedditCapability(metadata: unknown): RedditChannelCapability {
   const reddit = asRecord(asRecord(metadata).reddit);
   const flairs = readFlairs(reddit.flairs);
+  const flairTemplates = Array.isArray(reddit.flairTemplates) ? reddit.flairTemplates.filter((item: any) =>
+    typeof item?.id === 'string' && /^[a-z0-9-]{1,36}$/i.test(item.id) &&
+    typeof item?.label === 'string' && item.label.trim().length > 0 && item.label.trim().length <= 128
+  ).slice(0, 100).map((item: any) => ({ id: item.id, label: item.label.trim() })) : undefined;
   const flairRequired = typeof reddit.flairRequired === 'boolean' ? reddit.flairRequired : undefined;
   const observedAt = typeof reddit.observedAt === 'string' ? reddit.observedAt : undefined;
   const flairsObservedAt = fieldObservedAt(reddit.flairsObservedAt, observedAt);
@@ -100,6 +105,7 @@ export function readRedditCapability(metadata: unknown): RedditChannelCapability
   return {
     ...(flairs !== undefined ? {
       flairs,
+      ...(flairTemplates !== undefined ? { flairTemplates } : {}),
       ...(flairsObservedAt !== undefined ? { flairsObservedAt } : {}),
     } : {}),
     ...(flairRequired !== undefined ? {
@@ -144,6 +150,9 @@ export function mergeRedditCapability(
   const next: RedditChannelCapability = {
     ...(flairs !== undefined ? {
       flairs,
+      ...(newFlairs !== undefined
+        ? (patch.flairTemplates !== undefined ? { flairTemplates: patch.flairTemplates } : {})
+        : (existing.flairTemplates !== undefined ? { flairTemplates: existing.flairTemplates } : {})),
       flairsObservedAt: newFlairs !== undefined ? observedAt : existing.flairsObservedAt ?? null,
     } : {}),
     ...(flairRequired !== undefined ? {

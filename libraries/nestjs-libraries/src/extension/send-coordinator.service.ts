@@ -3,6 +3,9 @@ import { preserveDispatchTarget, readPublishNowRequestedAt, withPublishNowReques
 import { assertAutonomousAccountIn, controlledBlockedPlatformsIn } from './send-mode-handover';
 import { SendModeService } from './send-mode.service';
 import { redditPlanScheduleBlock } from '../engage/reddit-plan-readiness';
+import { readRedditCapability } from '../engage/reddit-channel-capability';
+import { isRuleObservationFresh, normalizeSubreddit } from '../database/prisma/operation-plan/reddit-target-resolver';
+import { hasSavedRedditFlairSelection, readRedditTargetPending, readSavedRedditSubreddit } from '../engage/reddit-pending-target';
 import { clearRedditPlanSchedulePending, hasLegacyRedditFlairResolution, hasRedditPlanSchedulePending } from '../engage/reddit-pending-target';
 import { CONTROLLED_SEND_PLATFORMS, CONTROLLED_REPLY_PLATFORMS, canonicalControlledPlatform, controlledReplySettings, hasControlledReplyTarget } from './controlled-platforms';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
@@ -48,6 +51,8 @@ import {
   sendJson,
   sendTransaction,
 } from './send-coordination.utils';
+
+type RedditFlairReview = { subreddit: string; flairLabel: string | null; flairRequired: boolean; reviewedNotSent: true; selectionConfirmed?: true; selectionRequired?: true; flairId?: string; expectedFlair?: { id: string; name: string; label: string } };
 
 export interface SendActor {
   id: string;
@@ -613,6 +618,9 @@ export class SendCoordinatorService {
       let revocable: SendExecution[] = [];
       let supersededExecutionId: string | undefined;
       if (selection) {
+        if (intent.platform === 'reddit' &&
+            typeof (intent.context as any)?.redditFlairSelectionExecutionId === 'string')
+          reject('REDDIT_FLAIR_OPTIONS_CHANGED');
         if (recovering) {
           supersededExecutionId = await this.supersedePostNowAttemptIn(tx, org, rootId, intent, requestedAt!);
         } else {
@@ -929,6 +937,9 @@ export class SendCoordinatorService {
         ) !== intent.platform
       )
         reject('SEND_EDIT_UNSAFE');
+      if (body.type !== 'draft' && intent.platform === 'reddit' &&
+          typeof (intent.context as any)?.redditFlairSelectionExecutionId === 'string')
+        reject('REDDIT_FLAIR_OPTIONS_CHANGED');
       if (
         body.type !== 'draft' &&
         (item.publishMethod === 'api' ||
@@ -2939,7 +2950,7 @@ export class SendCoordinatorService {
   }
 
   private async assertPostReviewStopped(tx: Prisma.TransactionClient, execution: SendExecution, intent: SendIntent,
-    segments: Array<{ status: string; submitBefore: Date | null; authorizedAt: Date | null; permitHash: string | null; result: unknown }>, now: Date, requireIdleAccount = true) {
+    segments: Array<{ status: string; submitBefore: Date | null; authorizedAt: Date | null; permitHash: string | null; result: unknown }>, now: Date, requireIdleAccount = true, allowStoppedFlairNotice = false) {
     const account = await tx.accountWriteState.findUniqueOrThrow({ where: { organizationId_canonicalAccountKey: {
       organizationId: execution.organizationId, canonicalAccountKey: execution.canonicalAccountKey,
     } } });
@@ -2957,7 +2968,13 @@ export class SendCoordinatorService {
         reject('SEND_POST_REVIEW_NOT_SETTLED');
       uncertain ||= exposed || unknown;
     }
-    if (!uncertain || intent.activeExecutionId !== execution.id || execution.leaseExpiresAt > now ||
+    const stoppedFlairReview = execution.action === 'POST' && execution.platform === 'reddit' &&
+      execution.status === 'FAILED_FINAL' && intent.status === 'FAILED_FINAL' && !intent.activeExecutionId &&
+      ((intent.context as any)?.redditFlairSelectionExecutionId === execution.id || allowStoppedFlairNotice) && segments.length === 1 &&
+      segments.every(segment => segment.status === 'NOT_SUBMITTED' &&
+        (segment.result as { status?: string; stopped?: boolean } | null)?.status === 'definitely_not_submitted' &&
+        (segment.result as { stopped?: boolean } | null)?.stopped === true);
+    if ((!stoppedFlairReview && (!uncertain || intent.activeExecutionId !== execution.id)) || execution.leaseExpiresAt > now ||
         (requireIdleAccount && account.activeExecutionId && account.activeExecutionId !== execution.id))
       reject('SEND_POST_REVIEW_NOT_SETTLED');
     return account;
@@ -2966,22 +2983,24 @@ export class SendCoordinatorService {
   async postReview(org: string, user: string, executionId: string, rootPostId: string) {
     return sendTransaction(this.db, async tx => {
       const { execution, intent, segments, segment } = await this.sendReviewScope(tx, org, user, executionId, rootPostId);
-      await this.assertPostReviewStopped(tx, execution, intent, segments, new Date());
+      await this.assertPostReviewStopped(tx, execution, intent, segments, new Date(), true, true);
       const mode = await this.modes.stateIn(tx, org);
       const account = await tx.accountWriteState.findUnique({ where: { organizationId_canonicalAccountKey: {
         organizationId: org, canonicalAccountKey: execution.canonicalAccountKey,
       } } });
       const canRetryUnconfirmed = mode.mode === 'CONTROLLED' && !!account?.rolloutReady &&
+        (execution.status !== 'FAILED_FINAL' || (intent.context as any)?.redditFlairSelectionExecutionId === execution.id) &&
         await this.claimProjectActive(org, execution.projectId);
       const target = execution.target as { id: string; idNamespace: string; handle?: string };
       return { canReviewNotSent: segments.length === 1, canRetryUnconfirmed, expectedResolutionRevision: execution.resolutionRevision,
+        ...(execution.platform === 'reddit' ? { supportsRedditFlairRetry: true as const, supportsRedditFlairReplacement: true as const, supportsRedditFlairSelectionPersistence: true as const, supportsRedditFlairSelectionNotice: true as const } : {}),
         targetAccount: { id: target.id, idNamespace: target.idNamespace, ...(target.handle ? { handle: target.handle } : {}) } };
     });
   }
 
   /** An explicit owner request supersedes uncertainty without claiming non-submission. */
   async retryUnconfirmedPost(org: string, user: string, executionId: string, rootPostId: string,
-    body: { requestId: string; expectedResolutionRevision: number; type?: 'now' }) {
+    body: { requestId: string; expectedResolutionRevision: number; type?: 'now'; redditFlair?: RedditFlairReview }) {
     return this.requeueUnconfirmedSend(org, user, executionId, { rootPostId }, body, body.type === 'now');
   }
 
@@ -2993,7 +3012,7 @@ export class SendCoordinatorService {
 
   private async requeueUnconfirmedSend(org: string, user: string, executionId: string,
     scope: { rootPostId: string; sentReplyId?: never } | { sentReplyId: string; rootPostId?: never },
-    body: { requestId: string; expectedResolutionRevision: number; confirmDuplicateRisk?: boolean }, publishNow = false) {
+    body: { requestId: string; expectedResolutionRevision: number; confirmDuplicateRisk?: boolean; redditFlair?: RedditFlairReview }, publishNow = false) {
     if (!body.requestId?.trim() || body.requestId.length > 128 || !Number.isSafeInteger(body.expectedResolutionRevision) || body.expectedResolutionRevision < 0)
       throw new BadRequestException('INVALID_SEND_RETRY_REQUEST');
     await this.enabled(org);
@@ -3005,6 +3024,8 @@ export class SendCoordinatorService {
       if ((originalIntent.policySnapshot as { policyOwnerUserId?: string } | null)?.policyOwnerUserId !== user && node?.registeredByUserId !== user)
         throw new ForbiddenException('SEND_POST_REVIEW_PERMISSION_REQUIRED');
       await this.projects.assertProjectAccess(org, original.projectId);
+      if (original.platform === 'reddit' && (originalIntent.context as any)?.redditFlairSelectionExecutionId === executionId &&
+          (!body.redditFlair || body.redditFlair.selectionConfirmed !== true)) reject('REDDIT_FLAIR_OPTIONS_CHANGED');
       const reply = scope.sentReplyId ? await tx.engageSentReply.findFirst({ where: {
         id: scope.sentReplyId, organizationId: org, projectId: original.projectId, postId: originalIntent.rootPostId,
       } }) : null;
@@ -3022,6 +3043,7 @@ export class SendCoordinatorService {
       const key = { organizationId: org, userId: user, operation: `owner-send-retry:${executionId}`, requestId: body.requestId };
       const requestHash = sendHash({ rootPostId, expectedResolutionRevision: body.expectedResolutionRevision,
         ...(publishNow ? { type: 'now' } : {}),
+        ...(body.redditFlair ? { redditFlair: body.redditFlair } : {}),
         ...(reply ? { sentReplyId: reply.id, confirmDuplicateRisk: body.confirmDuplicateRisk === true } : {}) });
       const prior = await tx.sendMutationReceipt.findUnique({ where: { organizationId_userId_operation_requestId: key } });
       if (prior) {
@@ -3038,7 +3060,7 @@ export class SendCoordinatorService {
       if (!account.rolloutReady) reject('ACCOUNT_COORDINATION_AUDIT_REQUIRED');
       const recoveringReply = reply && original.status === 'SENDING';
       if (recoveringReply && account.activeExecutionId !== executionId) return { status: 'waiting' as const };
-      if (account.activeExecutionId === executionId && (recoveringReply || original.status === 'RECONCILING'))
+      if (account.activeExecutionId === executionId && (recoveringReply || original.status === 'RECONCILING') && !body.redditFlair)
         account = await releaseExpiredAccountWriterIn(tx, account, new Date());
       if (recoveringReply && account.activeExecutionId === executionId) return { status: 'waiting' as const };
       const { execution, intent, posts, segments, segment } = await this.sendReviewScope(tx, org, user, executionId, rootPostId, reply ? 'REPLY' : 'POST');
@@ -3047,12 +3069,81 @@ export class SendCoordinatorService {
       if (reply && (segment.submitBefore && segment.submitBefore > now ||
           account.activeExecutionId && account.activeExecutionId !== executionId))
         return { status: 'waiting' as const };
-      await this.assertPostReviewStopped(tx, execution, intent, segments, now);
+      await this.assertPostReviewStopped(tx, execution, intent, segments, now, true, body.redditFlair?.selectionRequired === true);
+      let redditSettings: string | undefined;
+      if (body.redditFlair) {
+        const chosen = body.redditFlair;
+        const root = posts[0];
+        const subreddit = normalizeSubreddit(chosen.subreddit);
+        if (reply || execution.platform !== 'reddit' || posts.length !== 1 ||
+            chosen.reviewedNotSent !== true || !subreddit || subreddit !== normalizeSubreddit(readSavedRedditSubreddit(root.settings)) ||
+            (hasSavedRedditFlairSelection(root.settings) && !chosen.expectedFlair) || readRedditTargetPending(root.settings))
+          reject('REDDIT_FLAIR_RECOVERY_CHANGED');
+        if (chosen.selectionRequired) {
+          let settings: any;
+          try { settings = JSON.parse(root.settings ?? ''); } catch { reject('REDDIT_FLAIR_RECOVERY_CHANGED'); }
+          const target = settings?.subreddit?.[0]?.value;
+          const saved = { id: String(target?.flair?.id ?? ''), name: String(target?.flair?.name ?? ''), label: String(target?.flairLabel ?? '') };
+          if (!chosen.expectedFlair || !Array.isArray(settings?.subreddit) || settings.subreddit.length !== 1 || !target ||
+              saved.id !== chosen.expectedFlair.id || saved.name !== chosen.expectedFlair.name || saved.label !== chosen.expectedFlair.label)
+            reject('REDDIT_FLAIR_RECOVERY_CHANGED');
+          await this.assertControlledIn(tx, org);
+          await tx.sendIntent.update({ where: { id: intent.id }, data: {
+            context: sendJson({ ...(intent.context as Record<string, unknown> | null), redditFlairSelectionExecutionId: executionId }),
+            revision: { increment: 1 },
+          } });
+          return { flairSelectionRequired: true as const };
+        }
+        const tracked = await tx.engageTrackedAccount.findFirst({ where: { organizationId: org, platform: 'reddit', username: subreddit },
+          select: { metadata: true }, orderBy: { updatedAt: 'desc' } });
+        const capability = readRedditCapability(tracked?.metadata);
+        const options = capability.flairs?.map(option => option.label);
+        const matches = options?.filter(label => label === chosen.flairLabel) ?? [];
+        if (!options || !isRuleObservationFresh(capability.flairsObservedAt ?? undefined, now.getTime()) ||
+            !isRuleObservationFresh(capability.flairRequiredObservedAt ?? undefined, now.getTime()) ||
+            capability.flairRequired !== chosen.flairRequired ||
+            (chosen.flairLabel === null ? chosen.flairRequired : chosen.flairId
+              ? !capability.flairTemplates || capability.flairTemplates.filter(item => item.id === chosen.flairId && item.label === chosen.flairLabel).length !== 1
+              : matches.length !== 1)) {
+          if (!chosen.expectedFlair) reject('REDDIT_FLAIR_OPTIONS_CHANGED');
+          await this.assertControlledIn(tx, org);
+          await tx.sendIntent.update({ where: { id: intent.id }, data: {
+            context: sendJson({ ...(intent.context as Record<string, unknown> | null), redditFlairSelectionExecutionId: executionId }),
+            revision: { increment: 1 },
+          } });
+          return { flairSelectionRequired: true as const };
+        }
+        let settings: any;
+        try { settings = JSON.parse(root.settings ?? ''); } catch { reject('REDDIT_FLAIR_RECOVERY_CHANGED'); }
+        const target = settings?.subreddit?.[0]?.value;
+        if (!target || !Array.isArray(settings.subreddit) || settings.subreddit.length !== 1) reject('REDDIT_FLAIR_RECOVERY_CHANGED');
+        if (chosen.expectedFlair) {
+          const existing = { id: String(target.flair?.id ?? ''), name: String(target.flair?.name ?? ''), label: String(target.flairLabel ?? '') };
+          if (existing.id !== chosen.expectedFlair.id || existing.name !== chosen.expectedFlair.name || existing.label !== chosen.expectedFlair.label ||
+              (chosen.flairLabel !== null && (!chosen.flairId || !/^[a-z0-9-]{1,36}$/i.test(chosen.flairId))))
+            reject('REDDIT_FLAIR_RECOVERY_CHANGED');
+          delete target.flair;
+          delete target.flairLabel;
+          if (chosen.flairLabel !== null) target.flair = { id: chosen.flairId, name: chosen.flairLabel };
+        }
+        if (target.flair && !String(target.flair.id ?? '').trim() && !String(target.flair.name ?? '').trim())
+          delete target.flair;
+        if (chosen.flairLabel !== null) target.flairLabel = chosen.flairLabel;
+        else settings.redditLegacyFlairResolution = true;
+        if (chosen.flairRequired) target.flairRequired = true;
+        else {
+          delete target.flairRequired;
+          target.is_flair_required = false;
+        }
+        redditSettings = JSON.stringify(settings);
+      }
       if (reply && (segment.authorizedAt || segment.submitBefore || segment.permitHash ||
           this.xDraftRequiresReview(execution, segment)) && body.confirmDuplicateRisk !== true)
         return { status: 'review-required' as const, reason: 'The previous attempt may already have posted this reply. Retrying could create a duplicate.' };
       // Read-only retry decisions do not need to update the shared sending mode rows.
       await this.assertControlledIn(tx, org);
+      if (body.redditFlair && account.activeExecutionId === executionId && original.status === 'RECONCILING')
+        account = await releaseExpiredAccountWriterIn(tx, account, now);
       const locked = await tx.accountWriteState.updateMany({ where: { id: account.id, revision: account.revision }, data: { revision: { increment: 1 } } });
       if (locked.count !== 1) reject('ACCOUNT_WRITE_STATE_CHANGED');
       await tx.sendExecution.update({ where: { id: executionId }, data: {
@@ -3060,12 +3151,15 @@ export class SendCoordinatorService {
       } });
       await tx.sendIntent.update({ where: { id: intent.id }, data: {
         status: 'QUEUED', activeExecutionId: null, fencingVersion: { increment: 1 }, revision: { increment: 1 },
-        context: publishNow
-          ? sendJson({ ...(intent.context as Record<string, unknown> | null), manualPostNow: true })
+        ...(redditSettings !== undefined ? { contentRevision: { increment: 1 } } : {}),
+        context: body.redditFlair && (intent.context as any)?.redditFlairSelectionExecutionId === executionId
+          ? sendJson(Object.fromEntries(Object.entries({ ...(intent.context as Record<string, unknown> | null), ...(publishNow ? { manualPostNow: true } : {}) }).filter(([key]) => key !== 'redditFlairSelectionExecutionId')))
+          : publishNow ? sendJson({ ...(intent.context as Record<string, unknown> | null), manualPostNow: true })
           : this.manualReplyRetryContext(intent),
       } });
       await tx.accountWriteState.updateMany({ where: { id: account.id, activeExecutionId: executionId }, data: { activeExecutionId: null } });
-      const queued = { state: 'QUEUE' as const, error: null, publishDate: now };
+      const queued = { state: 'QUEUE' as const, error: null as null, publishDate: now,
+        ...(redditSettings !== undefined ? { settings: redditSettings, contentRevision: { increment: 1 } } : {}) };
       if (publishNow) {
         for (const post of posts) await tx.post.updateMany({
           where: { organizationId: org, id: post.id, sendIntentId: intent.id },
@@ -3077,7 +3171,10 @@ export class SendCoordinatorService {
       const result = { sendIntentId: intent.id, status: 'QUEUED' as const };
       await tx.sendMutationReceipt.create({ data: { ...key, requestHash, result } });
       return result;
-    }, { backoffOnConflict: true }).catch((error: unknown) => {
+    }, { backoffOnConflict: true }).then(result => {
+      if ('flairSelectionRequired' in result) reject('REDDIT_FLAIR_OPTIONS_CHANGED');
+      return result;
+    }).catch((error: unknown) => {
       if ((error as { code?: string })?.code === 'P2034')
         throw new ConflictException({
           code: 'SEND_RETRY_BUSY',
@@ -3095,6 +3192,8 @@ export class SendCoordinatorService {
     if (!body.eventId?.trim() || body.eventId.length > 128) throw new BadRequestException('INVALID_SEND_OUTCOME');
     const outcome = await sendTransaction(this.db, async tx => {
       const { execution, intent, segments, segment } = await this.sendReviewScope(tx, org, user, executionId, rootPostId);
+      if (execution.platform === 'reddit' && (intent.context as any)?.redditFlairSelectionExecutionId === executionId)
+        reject('REDDIT_FLAIR_OPTIONS_CHANGED');
       if (segments.length !== 1) reject('SEND_POST_REVIEW_NOT_SETTLED');
       const event: SendOutcome = {
         eventId: `post-review:${user}:${sendHash(body.eventId)}`, status: 'definitely_not_submitted', stopped: true,
@@ -3274,6 +3373,8 @@ export class SendCoordinatorService {
         intent.hasConfirmedSegments
       )
         reject('SEND_RETRY_UNSAFE');
+      if (intent.action === 'POST' && intent.platform === 'reddit' && typeof (intent.context as any)?.redditFlairSelectionExecutionId === 'string')
+        reject('REDDIT_FLAIR_OPTIONS_CHANGED');
       const executions = await tx.sendExecution.findMany({ where: { organizationId: org, sendIntentId: intent.id } });
       const segments = executions.length ? await tx.sendSegment.findMany({
         where: { organizationId: org, executionId: { in: executions.map(e => e.id) } },

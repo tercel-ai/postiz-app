@@ -162,7 +162,7 @@ export function readSavedRedditFlairTemplateId(settings: string | null | undefin
 /** An explicit template ID or label saved on the post, never a resolver hint. */
 export function hasSavedRedditFlairSelection(settings: string | null | undefined): boolean {
   const target = parseSettings(settings)?.subreddit?.[0]?.value;
-  return [target?.flair?.id, target?.flairLabel].some(
+  return [target?.flair?.id, target?.flair?.name, target?.flairLabel].some(
     value => typeof value === 'string' && Boolean(value.trim())
   );
 }

@@ -429,8 +429,11 @@ export class EngageController {
   @Post('/monitored-channels/reddit/capability')
   reportRedditChannelCapability(
     @GetOrgFromRequest() org: Organization,
-    @Body() body: ReportRedditChannelCapabilityDto
+    @Body() body: ReportRedditChannelCapabilityDto,
+    @GetUserFromRequest() user: User,
   ) {
+    if ((body.expectedOrganizationId && body.expectedOrganizationId !== org.id) ||
+        (body.expectedUserId && body.expectedUserId !== user.id)) throw new ForbiddenException('REDDIT_CAPABILITY_OWNER_CHANGED');
     return this._engageService.reportRedditChannelCapability(org, body);
   }
 

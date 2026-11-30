@@ -8,7 +8,9 @@ import {
   IsString,
   IsUUID,
   MaxLength,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 export class ClaimSendDto {
   @IsOptional() @IsIn(['NATIVE_FLOW_V1']) authorizationMode?: 'NATIVE_FLOW_V1';
   @IsString() @MaxLength(128) requestId: string;
@@ -84,7 +86,25 @@ class RetryUnconfirmedSendDto {
   @IsInt() @Min(0) expectedResolutionRevision: number;
 }
 
+export class ExpectedRedditFlairDto {
+  @IsString() @MaxLength(128) id: string;
+  @IsString() @MaxLength(128) name: string;
+  @IsString() @MaxLength(128) label: string;
+}
+
+export class RetryRedditFlairDto {
+  @IsString() @Matches(/^[a-z0-9_]{2,21}$/i) subreddit: string;
+  @IsOptional() @IsString() @Matches(/\S/) @MaxLength(128) flairLabel: string | null;
+  @IsBoolean() flairRequired: boolean;
+  @IsOptional() @IsString() @Matches(/^[a-z0-9-]{1,36}$/i) flairId?: string;
+  @IsOptional() @ValidateNested() @Type(() => ExpectedRedditFlairDto) expectedFlair?: ExpectedRedditFlairDto;
+  @IsIn([true]) reviewedNotSent: true;
+  @IsOptional() @IsIn([true]) selectionConfirmed?: true;
+  @IsOptional() @IsIn([true]) selectionRequired?: true;
+}
+
 export class RetryUnconfirmedPostDto extends RetryUnconfirmedSendDto {
+  @IsOptional() @ValidateNested() @Type(() => RetryRedditFlairDto) redditFlair?: RetryRedditFlairDto;
   @IsOptional() @IsIn(['now']) type?: 'now';
 }
 

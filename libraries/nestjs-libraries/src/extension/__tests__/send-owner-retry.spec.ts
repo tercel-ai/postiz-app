@@ -6,8 +6,9 @@ import { sendBusinessSummary } from '../send-business-summary';
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(sendNow); vi.stubEnv('ACCOUNT_BOUND_SENDING_ENABLED', 'true'); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 const request = () => ({ requestId: 'retry-one', expectedResolutionRevision: 0 });
-async function uncertainPost(segmentCount = 1) {
+async function uncertainPost(segmentCount = 1, reddit = false) {
  const f=setupSend(); await f.create('root','EXTENSION');
+ if (reddit) { f.db.rows('post')[0].providerIdentifier = 'reddit'; f.db.rows('sendIntent')[0].platform = 'reddit'; }
  for(let index=1;index<segmentCount;index++) f.db.seed('post',{...f.db.rows('post')[0],id:`child-${index}`,
   parentPostId:index===1?'root':`child-${index-1}`,content:`thread segment ${index}`});
  const execution=await f.service.reserveApi('org','root','original',sendNow);
@@ -138,7 +139,43 @@ describe('manual Post Now selects the current sending account', () => {
   });
 });
 
+describe('Reddit Flair selection before requeue', () => {
+ it('does not allow an edited Post Now to bypass a required Flair selection', async () => {
+  const f = await uncertainPost(1, true);
+  f.db.rows('sendIntent')[0].context = { redditFlairSelectionExecutionId: f.execution.id };
+  Object.assign(f.policies, { lockSystemInTransaction: f.policies.getSystem });
+  const body = { requestId:'edit-flair', projectId:'project', type:'now', posts:[{ expectedRouteRevision:0, expectedContentRevision:1, value:[{id:'root'}] }] };
+  const write = vi.fn(async (tx:any) => [await tx.post.findUnique({where:{id:'root'}})]);
+  await expect(f.service.editUnsentPost('org','user',body as any,write)).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+  expect(write).not.toHaveBeenCalled();
+  expect(f.db.rows('sendIntent')[0]).toMatchObject({status:'RECONCILING', activeExecutionId:f.execution.id});
+ });
+
+ it('preserves the uncertain execution when Post Now needs a new Flair', async () => {
+  const f = await uncertainPost(1, true);
+  f.db.rows('sendIntent')[0].context = { redditFlairSelectionExecutionId: f.execution.id };
+  await expect(f.service.rescheduleQueuedPost('org','root','user',new Date(),0,1,true,
+    { integrationId: 'account', requestId: 'post-now' })).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+  expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'RECONCILING', activeExecutionId: f.execution.id });
+  expect(f.db.rows('sendExecution')[0].status).toBe('RECONCILING');
+  expect(f.db.rows('sendSegment')[0].status).toBe('UNKNOWN');
+ });
+ it('keeps the original recovery available when separately reviewing absence', async () => {
+  const f = await uncertainPost(1, true);
+  f.db.rows('sendIntent')[0].context = { redditFlairSelectionExecutionId: f.execution.id };
+  await expect(f.service.reviewPostNotSent('org','user',f.execution.id,'root',
+   { eventId: 'review', expectedResolutionRevision: 0, reviewedNotSent: true, draftsClosed: true })).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+  expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'RECONCILING', activeExecutionId: f.execution.id });
+ });
+});
+
 describe('owner-requested retry of an uncertain original post',()=>{
+ it('does not apply the Reddit Flair selection marker to another platform', async () => {
+  const f = await uncertainPost();
+  f.db.rows('sendIntent')[0].context = { redditFlairSelectionExecutionId: f.execution.id };
+  await expect(retry(f)).resolves.toMatchObject({ status: 'QUEUED' });
+  expect(f.db.rows('sendSegment')[0].status).toBe('UNKNOWN');
+ });
  it('requeues the original intent while preserving unknown evidence and all held quota',async()=>{
   const f=await uncertainPost(); const evidence=structuredClone(f.db.rows('sendSegment')[0].result);
   expect(await f.service.postReview('org','user',f.execution.id,'root')).toMatchObject({canRetryUnconfirmed:true});
@@ -498,4 +535,275 @@ describe('owner retry of a zero-confirmed thread', () => {
   expect(f.db.rows('accountWriteState')[0].rolloutReady).toBe(false);
   expect(f.db.rows('sendSegment').find(s=>s.executionId===f.execution.id&&s.segmentIndex===0).status).toBe('CONFIRMED');
  });
+});
+
+describe('Reddit owner recovery with a selected flair', () => {
+  it('updates the original post in the existing atomic edit transaction and preserves uncertain evidence', async () => {
+    const f = setupSend();
+    await f.create('root', 'EXTENSION');
+    const original = f.db.rows('post')[0];
+    const intent = f.db.rows('sendIntent')[0];
+    const originalSettings = { __type: 'reddit', subreddit: [{ value: { subreddit: 'test', title: 'Original title', type: 'self', is_flair_required: false } }] };
+    original.providerIdentifier = 'reddit';
+    original.settings = JSON.stringify(originalSettings);
+    intent.platform = 'reddit';
+    const execution = await f.service.reserveApi('org', 'root', 'original-reddit', sendNow);
+    await f.service.authorizeApiSegment('org', execution.id, 0, { id: '123', idNamespace: 'x.rest_id' }, sendNow);
+    await f.service.apiOutcome('org', execution.id, 0, { eventId: 'lost-reddit', status: 'unknown', evidence: 'Unknown outcome' }, sendNow);
+    Object.assign(f.db.rows('sendExecution')[0], { kind: 'EXTENSION', extensionNodeId: 'node' });
+    f.db.seed('extensionNode', { id: 'node', organizationId: 'org', registeredByUserId: 'user' });
+    vi.setSystemTime(new Date(sendNow.getTime() + 180000));
+    f.bindings.resolveForEnqueueInTransaction.mockResolvedValueOnce({ integrationId: 'account', providerIdentifier: 'reddit', bindingSource: 'EXPLICIT', bindingRevision: null, canonicalAccountKey: 'account-key', targetAccount: { id: '123', idNamespace: 'x.rest_id' } });
+    Object.assign(f.policies, { lockSystemInTransaction: f.policies.getSystem });
+    const savedSettings = { ...originalSettings, subreddit: [{ value: { ...originalSettings.subreddit[0].value, flairLabel: 'Discussion', flairRequired: true } }] };
+    const body = { requestId: 'reddit-retry', projectId: 'project', type: 'now', date: new Date().toISOString(), shortLink: false, tags: [], posts: [{ integration: { id: 'account' }, providerIdentifier: 'reddit', publishMethod: 'extension', expectedRouteRevision: 0, expectedContentRevision: 1, settings: savedSettings, value: [{ id: 'root', content: 'hello', image: [] }] }] } as const;
+    const originalSnapshot = structuredClone(f.db.rows('sendExecution')[0].payload);
+    const result = await f.service.editUnsentPost('org', 'user', body as any, async (tx: any) => {
+      await tx.post.update({ where: { id: 'root' }, data: { settings: JSON.stringify(savedSettings) } });
+      return [await tx.post.findUniqueOrThrow({ where: { id: 'root' } })];
+    });
+    expect(result).toMatchObject({ postId: 'root', state: 'QUEUE' });
+    expect(JSON.parse(f.db.rows('post')[0].settings).subreddit[0].value.flairLabel).toBe('Discussion');
+    expect(f.db.rows('sendExecution')[0]).toMatchObject({ status: 'RETRY_REQUESTED', payload: originalSnapshot });
+    expect(f.db.rows('sendSegment')[0].status).toBe('UNKNOWN');
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'QUEUED', activeExecutionId: null });
+  });
+});
+
+describe('user-selected Reddit flair during uncertain owner retry', () => {
+  async function fixture(savedName?: string) {
+    const f = setupSend();
+    await f.create('root', 'EXTENSION');
+    const post = f.db.rows('post')[0];
+    post.providerIdentifier = 'reddit';
+    post.settings = JSON.stringify({ __type: 'reddit', subreddit: [{ value: { subreddit: 'test', title: 'Title', type: 'self', is_flair_required: false, ...(savedName ? { flair: { id: '', name: savedName } } : {}) } }] });
+    f.db.rows('sendIntent')[0].platform = 'reddit';
+    const execution = await f.service.reserveApi('org', 'root', 'reddit-original', sendNow);
+    await f.service.authorizeApiSegment('org', execution.id, 0, { id: '123', idNamespace: 'x.rest_id' }, sendNow);
+    await f.service.apiOutcome('org', execution.id, 0, { eventId: 'unknown-reddit', status: 'unknown', evidence: 'Unknown' }, sendNow);
+    Object.assign(f.db.rows('sendExecution')[0], { kind: 'EXTENSION', extensionNodeId: 'node' });
+    f.db.seed('extensionNode', { id: 'node', organizationId: 'org', registeredByUserId: 'user' });
+    vi.setSystemTime(new Date(sendNow.getTime() + 180000));
+    const observedAt = new Date().toISOString();
+    f.db.seed('engageTrackedAccount', { id: 'channel', organizationId: 'org', platform: 'reddit', username: 'test', metadata: { reddit: {
+      flairs: [{ label: 'Discussion' }, { label: 'Question' }], flairTemplates: [{ id: 'new-id', label: 'Discussion' }, { id: 'question-id', label: 'Question' }], flairsObservedAt: observedAt, flairRequired: true, flairRequiredObservedAt: observedAt,
+    } } });
+    const body = { requestId: 'flair-retry', expectedResolutionRevision: 0, redditFlair: { subreddit: 'test', flairLabel: 'Discussion', flairRequired: true, reviewedNotSent: true as const } };
+    return { ...f, execution, body, submit: () => f.service.retryUnconfirmedPost('org', 'user', execution.id, 'root', body) };
+  }
+  it('advertises the Reddit Flair retry contract only for a Reddit review', async () => {
+    const f = await fixture();
+    expect(await f.service.postReview('org', 'user', f.execution.id, 'root')).toMatchObject({ supportsRedditFlairRetry: true });
+    const other = await uncertainPost();
+    expect(await other.service.postReview('org', 'user', other.execution.id, 'root')).not.toHaveProperty('supportsRedditFlairRetry');
+  });
+  it('atomically preserves content and original evidence, and replays the same request without a second enqueue', async () => {
+    const f = await fixture();
+    const before = structuredClone(f.db.rows('post')[0]);
+    const originalPayload = structuredClone(f.db.rows('sendExecution')[0].payload);
+    const result = await f.submit();
+    expect(result).toMatchObject({ status: 'QUEUED' });
+    const post = f.db.rows('post')[0];
+    expect(post).toMatchObject({ id: before.id, content: before.content, image: before.image, contentRevision: before.contentRevision + 1 });
+    expect(JSON.parse(post.settings).subreddit[0].value).toMatchObject({ subreddit: 'test', title: 'Title', flairLabel: 'Discussion', flairRequired: true });
+    expect(f.db.rows('sendIntent')[0].contentRevision).toBe(post.contentRevision);
+    expect(f.db.rows('sendExecution')[0]).toMatchObject({ status: 'RETRY_REQUESTED', payload: originalPayload });
+    expect(f.db.rows('sendSegment')[0].status).toBe('UNKNOWN');
+    expect(await f.submit()).toEqual(result);
+    expect(f.db.rows('sendMutationReceipt').filter(row => row.operation.startsWith('owner-send-retry:'))).toHaveLength(1);
+  });
+  it.each(['owner', 'lease', 'permit', 'confirmed', 'selected', 'changed-options', 'missing-channel', 'wrong-community', 'required', 'stale', 'other-platform'] as const)(
+    'does not modify or queue when %s', async scenario => {
+      const f = await fixture();
+      const post = f.db.rows('post')[0];
+      if (scenario === 'owner') { f.db.rows('sendIntent')[0].policySnapshot.policyOwnerUserId = 'other'; f.db.rows('extensionNode')[0].registeredByUserId = 'other'; }
+      if (scenario === 'lease') f.db.rows('sendExecution')[0].leaseExpiresAt = new Date(Date.now() + 1000);
+      if (scenario === 'permit') f.db.rows('sendSegment')[0].submitBefore = new Date(Date.now() + 1000);
+      if (scenario === 'confirmed') f.db.rows('sendSegment')[0].status = 'CONFIRMED';
+      if (scenario === 'selected') { const settings = JSON.parse(post.settings); settings.subreddit[0].value.flairLabel = 'Question'; post.settings = JSON.stringify(settings); }
+      if (scenario === 'changed-options') f.db.rows('engageTrackedAccount')[0].metadata.reddit.flairs = [{ label: 'Question' }];
+      if (scenario === 'missing-channel') f.db.rows('engageTrackedAccount')[0].username = 'other';
+      if (scenario === 'wrong-community') f.body.redditFlair.subreddit = 'different';
+      if (scenario === 'required') (f.body.redditFlair as any).flairLabel = null;
+      if (scenario === 'stale') f.db.rows('engageTrackedAccount')[0].metadata.reddit.flairsObservedAt = '2000-01-01T00:00:00Z';
+      if (scenario === 'other-platform') f.db.rows('sendExecution')[0].platform = 'x';
+      const before = structuredClone(post);
+      await expect(f.submit()).rejects.toThrow();
+      expect(f.db.rows('post')[0]).toEqual(before);
+      expect(f.db.rows('sendIntent')[0].activeExecutionId).toBe(f.execution.id);
+    },
+  );
+  it('updates a previously saved Flair after explicit selection with the original snapshot', async () => {
+    const f = await fixture('Discussion');
+    Object.assign(f.body.redditFlair, { flairId: 'new-id', expectedFlair: { id: '', name: 'Discussion', label: '' } });
+    await f.submit();
+    const value = JSON.parse(f.db.rows('post')[0].settings).subreddit[0].value;
+    expect(value.flair).toEqual({ id: 'new-id', name: 'Discussion' });
+    expect(value.flairLabel).toBe('Discussion');
+    expect(f.db.rows('sendIntent')[0].contentRevision).toBe(f.db.rows('post')[0].contentRevision);
+  });
+  it.each(['changed-snapshot', 'missing-id', 'confirmed', 'stale-options'] as const)('never replaces or queues a saved Flair when %s', async scenario => {
+    const f = await fixture('Discussion');
+    Object.assign(f.body.redditFlair, { flairId: scenario === 'missing-id' ? '' : 'new-id',
+      expectedFlair: { id: '', name: scenario === 'changed-snapshot' ? 'Another' : 'Discussion', label: '' } });
+    if (scenario === 'confirmed') f.db.rows('sendSegment')[0].status = 'CONFIRMED';
+    if (scenario === 'stale-options') { const reddit = f.db.rows('engageTrackedAccount')[0].metadata.reddit; reddit.flairs = [{ label: 'Question' }]; delete reddit.flairTemplates; }
+    const before = structuredClone(f.db.rows('post')[0]);
+    await expect(f.submit()).rejects.toThrow();
+    expect(f.db.rows('post')[0]).toEqual(before);
+    expect(f.db.rows('sendIntent')[0].activeExecutionId).toBe(f.execution.id);
+  });
+  it('validates an attended selection by current ID when labels are identical', async () => {
+    const f = await fixture('Discussion');
+    const reddit = f.db.rows('engageTrackedAccount')[0].metadata.reddit;
+    reddit.flairs = [];
+    reddit.flairTemplates = [{ id: 'new-id', label: 'Discussion' }, { id: 'another-id', label: 'Discussion' }];
+    Object.assign(f.body.redditFlair, { flairId: 'new-id', expectedFlair: { id: '', name: 'Discussion', label: '' } });
+    await f.submit();
+    expect(JSON.parse(f.db.rows('post')[0].settings).subreddit[0].value.flair).toEqual({ id: 'new-id', name: 'Discussion' });
+  });
+  it('records an explicitly requested Flair reselection without queuing the original', async () => {
+    const f = await fixture('Discussion');
+    Object.assign(f.body.redditFlair, { flairId: 'new-id', selectionRequired: true, expectedFlair: { id: '', name: 'Discussion', label: '' } });
+    const before = structuredClone(f.db.rows('post')[0]);
+    await expect(f.submit()).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+    expect(f.db.rows('post')[0]).toEqual(before);
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ status:'RECONCILING', activeExecutionId:f.execution.id,
+      context: { redditFlairSelectionExecutionId:f.execution.id } });
+    expect(f.db.rows('sendMutationReceipt')).toHaveLength(0);
+  });
+  it('records a deferred selection requirement after the original stop arrives first', async () => {
+    const f = await fixture('Discussion');
+    await f.db.$transaction((tx:any) => f.service.outcomeIn(tx, f.db.rows('sendExecution')[0], 0,
+      { eventId:'late-stop-first', status:'definitely_not_submitted', stopped:true, evidence:'Stopped before submission' }, new Date()));
+    expect(await f.service.postReview('org','user',f.execution.id,'root')).toMatchObject({ supportsRedditFlairSelectionNotice:true, canRetryUnconfirmed:false });
+    Object.assign(f.body.redditFlair,{flairLabel:null,selectionRequired:true,expectedFlair:{id:'',name:'Discussion',label:''}});
+    await expect(f.submit()).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({status:'FAILED_FINAL',activeExecutionId:null,context:{redditFlairSelectionExecutionId:f.execution.id}});
+    expect(f.db.rows('sendSegment')[0].status).toBe('NOT_SUBMITTED');
+    expect(f.db.rows('sendMutationReceipt')).toHaveLength(0);
+  });
+  it('allows an attended Flair choice after a late stopped receipt settles the original', async () => {
+    const f = await fixture('Discussion');
+    const intent = f.db.rows('sendIntent')[0];
+    intent.context = { redditFlairSelectionExecutionId:f.execution.id };
+    await f.db.$transaction((tx:any) => f.service.outcomeIn(tx, f.db.rows('sendExecution')[0], 0,
+      { eventId:'late-stop', status:'definitely_not_submitted', stopped:true, evidence:'Stopped before submission' }, new Date()));
+    expect(intent.status).toBe('FAILED_FINAL');
+    expect(sendBusinessSummary(f.db.rows('post')[0], intent, f.db.rows('sendExecution'), f.db.rows('sendSegment'), null, true))
+      .toMatchObject({ status:'FAILED_FINAL', redditFlairSelectionRequired:true, execution:{ id:f.execution.id } });
+    expect(await f.service.postReview('org','user',f.execution.id,'root')).toMatchObject({ canRetryUnconfirmed:true });
+    await expect(f.service.retryUnconfirmedPost('org','user',f.execution.id,'root',
+      { requestId:'without-choice', expectedResolutionRevision:0 })).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+    Object.assign(f.body.redditFlair, { flairId:'new-id', expectedFlair:{id:'',name:'Discussion',label:''}, selectionConfirmed:true });
+    await expect(f.submit()).resolves.toMatchObject({ status:'QUEUED' });
+    await expect(f.submit()).resolves.toMatchObject({ status:'QUEUED' });
+    expect(f.db.rows('sendMutationReceipt').filter(row => row.operation.startsWith('owner-send-retry:'))).toHaveLength(1);
+    expect(f.db.rows('sendIntent')[0].context?.redditFlairSelectionExecutionId).toBeUndefined();
+    expect(f.db.rows('sendSegment')[0].status).toBe('NOT_SUBMITTED');
+  });
+  it('persists explicit Flair selection after a changed snapshot until an attended retry succeeds', async () => {
+    const f = await fixture('Discussion');
+    const reddit = f.db.rows('engageTrackedAccount')[0].metadata.reddit;
+    delete reddit.flairTemplates;
+    Object.assign(f.body.redditFlair, { flairId: 'new-id', expectedFlair: { id: '', name: 'Discussion', label: '' } });
+    const account = structuredClone(f.db.rows('accountWriteState')[0]);
+    const post = structuredClone(f.db.rows('post')[0]);
+    await expect(f.submit()).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+    expect(f.db.rows('accountWriteState')[0]).toEqual(account);
+    expect(f.db.rows('post')[0]).toEqual(post);
+    expect(f.db.rows('sendIntent')[0].context).toMatchObject({ redditFlairSelectionExecutionId: f.execution.id });
+    reddit.flairTemplates = [{ id: 'new-id', label: 'Discussion' }];
+    await expect(f.submit()).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+    expect(f.db.rows('sendIntent')[0].activeExecutionId).toBe(f.execution.id);
+    Object.assign(f.body.redditFlair, { selectionConfirmed: true });
+    await expect(f.submit()).resolves.toMatchObject({ status: 'QUEUED' });
+    expect(f.db.rows('sendIntent')[0].context?.redditFlairSelectionExecutionId).toBeUndefined();
+    expect(f.db.rows('sendSegment')[0].status).toBe('UNKNOWN');
+  });
+  it('cannot bypass a persisted Flair selection requirement using an ordinary Retry', async () => {
+    const f = await fixture('Discussion');
+    delete f.db.rows('engageTrackedAccount')[0].metadata.reddit.flairTemplates;
+    Object.assign(f.body.redditFlair, { flairId: 'new-id', expectedFlair: { id: '', name: 'Discussion', label: '' } });
+    await expect(f.submit()).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+    await expect(f.service.retryUnconfirmedPost('org', 'user', f.execution.id, 'root', { requestId: 'plain-retry', expectedResolutionRevision: 0 })).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+    expect(f.db.rows('sendIntent')[0].activeExecutionId).toBe(f.execution.id);
+    expect(f.db.rows('sendSegment')[0].status).toBe('UNKNOWN');
+  });
+  it('leaves legacy label-only Flair retries without a new persistent requirement', async () => {
+    const f = await fixture();
+    f.db.rows('engageTrackedAccount')[0].metadata.reddit.flairs = [{ label: 'Question' }];
+    await expect(f.submit()).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+    expect(f.db.rows('sendIntent')[0].context?.redditFlairSelectionExecutionId).toBeUndefined();
+  });
+  it('does not queue an ID-based retry when another observation clears the template snapshot', async () => {
+    const f = await fixture('Discussion');
+    const reddit = f.db.rows('engageTrackedAccount')[0].metadata.reddit;
+    delete reddit.flairTemplates;
+    Object.assign(f.body.redditFlair, { flairId: 'old-id', expectedFlair: { id: '', name: 'Discussion', label: '' } });
+    const before = structuredClone(f.db.rows('post')[0]);
+    await expect(f.submit()).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+    expect(f.db.rows('post')[0]).toEqual(before);
+    expect(f.db.rows('sendIntent')[0].activeExecutionId).toBe(f.execution.id);
+    expect(f.db.rows('sendMutationReceipt')).toHaveLength(0);
+  });
+  it('rejects an ID not in the latest same-name template observation', async () => {
+    const f = await fixture('Discussion');
+    const reddit = f.db.rows('engageTrackedAccount')[0].metadata.reddit;
+    reddit.flairs = [];
+    reddit.flairTemplates = [{ id: 'valid-id', label: 'Discussion' }];
+    Object.assign(f.body.redditFlair, { flairId: 'removed-id', expectedFlair: { id: '', name: 'Discussion', label: '' } });
+    await expect(f.submit()).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+    expect(f.db.rows('sendIntent')[0].activeExecutionId).toBe(f.execution.id);
+  });
+  it('does not replace a manually saved name when its legacy template ID is empty', async () => {
+    const f = await fixture('Manual discussion');
+    const before = structuredClone(f.db.rows('post')[0]);
+    await expect(f.submit()).rejects.toThrow('REDDIT_FLAIR_RECOVERY_CHANGED');
+    expect(f.db.rows('post')[0]).toEqual(before);
+    expect(f.db.rows('sendIntent')[0].activeExecutionId).toBe(f.execution.id);
+  });
+  it('quarantines the new writer if the original publishes late', async () => {
+    const f = await fixture();
+    await f.submit();
+    const newer = await f.service.reserveApi('org', 'root', 'reddit-newer', new Date());
+    const old = f.db.rows('sendExecution').find(row => row.id === f.execution.id);
+    const result = await f.db.$transaction((tx: any) => f.service.outcomeIn(tx, old, 0, { eventId: 'late-reddit', status: 'confirmed', platformId: 'old-post', url: 'https://www.reddit.com/r/test/comments/old-post' }, new Date()));
+    expect(result.conflict).toBe(true);
+    expect(f.db.rows('sendExecution').find(row => row.id === newer.id).status).toBe('RECONCILING');
+  });
+  it('does not restage an optional no-flair Plan post after owner recovery', async () => {
+    const f = await fixture();
+    const original = f.db.rows('post')[0];
+    const oldSettings = JSON.parse(original.settings);
+    oldSettings.subreddit[0].value.is_flair_required = true;
+    oldSettings.subreddit[0].value.flair = { id: '', name: '' };
+    original.settings = JSON.stringify(oldSettings);
+    original.operationPlanId = 'plan';
+    const { postSendHash } = await import('../send-coordination.utils');
+    f.db.rows('sendExecution')[0].payload[0].contentHash = postSendHash(original);
+    f.db.rows('sendSegment')[0].contentHash = postSendHash(original);
+    f.db.rows('engageTrackedAccount')[0].metadata.reddit.flairRequired = false;
+    f.body.redditFlair.flairRequired = false;
+    (f.body.redditFlair as any).flairLabel = null;
+    await f.submit();
+    const { legacyRedditFlairNeedsResolution } = await import('../../engage/reddit-plan-readiness');
+    expect(legacyRedditFlairNeedsResolution(f.db.rows('post')[0])).toBe(false);
+    expect(JSON.parse(f.db.rows('post')[0].settings).redditLegacyFlairResolution).toBe(true);
+    const node = f.db.rows('extensionNode')[0];
+    Object.assign(node, { nodeId: 'node', capabilities: { reddit: { post: true, reply: true, strictAccountVerification: true } } });
+    f.db.rows('integration')[0].providerIdentifier = 'reddit';
+    f.db.seed('extensionNodeSession', { extensionNodeId: 'node', organizationId: 'org', platform: 'reddit', integrationId: 'account',
+      verificationStatus: 'VERIFIED', verificationExpiresAt: new Date(Date.now() + 300_000), sessionRevision: 1,
+      accountIdentity: { id: '123', namespace: 'x.rest_id' } });
+    const { SendExecutionService } = await import('../send-execution.service');
+    const nodes = { authenticateIn: vi.fn(async () => node) };
+    const service = new SendExecutionService(f.db as any, nodes as any, f.service);
+    const result = await service.claim({ org: 'org', user: 'user', nodeId: 'node', token: 'token' },
+      { requestId: 'optional-flair-next', action: 'POST', rootPostId: 'root' });
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0].segments[0].id).toBe('root');
+    expect(result.items[0].executionId).not.toBe(f.execution.id);
+  });
+
 });
