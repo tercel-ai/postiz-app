@@ -148,6 +148,7 @@ function build(opts: {
   /** enabled flag the `findFirst` row reports; null = row not found. */
   rowEnabled?: boolean | null;
   billingCount?: number;
+  opportunityExists?: boolean;
   orgData?: Record<string, unknown> | null;
 }) {
   const billingRecord = {
@@ -165,10 +166,13 @@ function build(opts: {
     update: vi.fn(async ({ data }: any) => data),
   };
   const organization = { model: { organization: organizationModel } } as any;
-  // PrismaTransaction mock: run the interactive callback with a tx exposing the
-  // same billingRecord mock (count + create), mirroring the real Prisma client.
+  const engageOpportunity = {
+    findUnique: vi.fn(async () =>
+      opts.opportunityExists === false ? null : { id: 'opp1' }
+    ),
+  };
   const tx = {
-    model: { $transaction: vi.fn(async (fn: any) => fn({ billingRecord })) },
+    model: { $transaction: vi.fn(async (fn: any) => fn({ billingRecord, engageOpportunity })) },
   } as any;
   const aisee = aiseeMock({ balance: opts.balance });
   return {
@@ -779,6 +783,14 @@ describe('EngageEntitlementService.assertCanEnable', () => {
 });
 
 describe('EngageEntitlementService.reserveReplyGeneration', () => {
+  it.each([STARTER_LIMITS, null])('does not reserve against a deleted opportunity (%j)', async (limits) => {
+    const { service, billingRecord } = build({ limits, opportunityExists: false });
+    await expect(service.reserveReplyGeneration('org1', 'medium', 'opp1')).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(billingRecord.create).not.toHaveBeenCalled();
+  });
+
   it('hard-blocks Starter at the monthly cap even with credits — and writes no reservation', async () => {
     const { service, billingRecord } = build({ limits: STARTER_LIMITS, balance: 1_000_000, billingCount: 10 });
     await expect(service.reserveReplyGeneration('org1', 'medium', 'opp1')).rejects.toMatchObject({

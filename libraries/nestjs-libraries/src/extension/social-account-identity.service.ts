@@ -30,6 +30,7 @@ const SOCIAL_IDENTITIES: Record<string, SocialIdentityContract> = {
   hackernews: { namespace: 'hackernews.handle', pattern: /^[A-Za-z0-9_-]{2,15}$/ },
   devto: { namespace: 'devto.user_id', pattern: /^[1-9][0-9]*$/ },
   toutiao: { namespace: 'toutiao.user_id', pattern: /^[1-9][0-9]*$/ },
+  youtube: { namespace: 'youtube.channel_id', pattern: /^UC[A-Za-z0-9_-]{22}$/ },
 };
 export function stableSocialIdentity(
   platform: string,

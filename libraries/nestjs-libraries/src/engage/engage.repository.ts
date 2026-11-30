@@ -57,7 +57,11 @@ import {
   scanTypeFor,
   toChannelShape,
 } from '@gitroom/nestjs-libraries/engage/engage-scan-target';
-import { SCANNABLE_PLATFORMS } from '@gitroom/nestjs-libraries/engage/engage-scan-config.service';
+import {
+  EngageScanConfigService,
+  resolveEngageListDefaultMinScore,
+  SCANNABLE_PLATFORMS,
+} from '@gitroom/nestjs-libraries/engage/engage-scan-config.service';
 import {
   pickXReplyIntegration,
   XReplyResolution,
@@ -122,17 +126,6 @@ function laterOf(
 // org's plan scan_interval_hours, passed in by the caller (single interval for
 // keyword/channel/tracked alike); falls back to DEFAULT_SCAN_INTERVAL_HOURS.
 const INITIAL_SCAN_PLATFORMS = ['reddit', 'x'] as const;
-
-// Default minimum score for the opportunities feed (list/locate) when the caller
-// omits `minScore`. Deliberately SEPARATE from the ingest gate ENGAGE_MIN_SCORE
-// (engage-scan-ingest.service.ts): that gate controls what gets persisted (now
-// 0 = persist everything, e.g. for full cost accounting), while this is the
-// display quality bar. Defaults to 60 to preserve the pre-change feed behaviour
-// (when the ingest gate was 60, the unfiltered feed effectively showed >=60).
-// Pass minScore=0 explicitly to surface everything.
-const LIST_DEFAULT_MIN_SCORE = Number(
-  process.env.ENGAGE_LIST_DEFAULT_MIN_SCORE ?? 60
-);
 
 // Only NEW/AUTO_QUEUED opportunities can be replied to. Every other status is a
 // terminal/non-actionable state — map each to a precise, human-readable reason
@@ -462,7 +455,8 @@ export class EngageRepository {
     // the only signal that survives for legacy paid generations, whose
     // EngageOpportunityState.generationHistory is SQL NULL.
     private _billingRecord: PrismaRepository<'billingRecord'>,
-    private _sendModes?: SendModeService
+    private _sendModes?: SendModeService,
+    private _scanConfig?: EngageScanConfigService
   ) {}
 
   // Runs a create that may hit a unique constraint and converts the resulting
@@ -2885,7 +2879,8 @@ export class EngageRepository {
 
   private _opportunityWhere(
     organizationId: string,
-    dto: Omit<ListOpportunitiesDto, 'sortBy' | 'sortOrder' | 'page' | 'limit'>
+    dto: Omit<ListOpportunitiesDto, 'sortBy' | 'sortOrder' | 'page' | 'limit'>,
+    minScore: number
   ): {
     where: Prisma.EngageOpportunityStateWhereInput;
     oppFilter: Prisma.EngageOpportunityWhereInput;
@@ -2935,7 +2930,7 @@ export class EngageRepository {
       projectId: dto.projectId ?? null,
       ...(dto.status?.length && { status: { in: dto.status } }),
       ...(dto.bookmarked !== undefined && { bookmarked: dto.bookmarked }),
-      score: { gte: dto.minScore ?? LIST_DEFAULT_MIN_SCORE },
+      score: { gte: minScore },
       ...(dto.minScoreKeyword !== undefined && {
         scoreKeyword: { gte: dto.minScoreKeyword },
       }),
@@ -2955,12 +2950,24 @@ export class EngageRepository {
     return { where, oppFilter };
   }
 
+  private async _listMinScore(minScore: number | undefined): Promise<number> {
+    return (
+      minScore ??
+      (await this._scanConfig?.getListDefaultMinScore()) ??
+      resolveEngageListDefaultMinScore()
+    );
+  }
+
   async listOpportunities(organizationId: string, dto: ListOpportunitiesDto) {
     const page = dto.page ?? 1;
     const limit = dto.limit ?? 20;
     const offset = (page - 1) * limit;
 
-    const { where } = this._opportunityWhere(organizationId, dto);
+    const { where } = this._opportunityWhere(
+      organizationId,
+      dto,
+      await this._listMinScore(dto.minScore)
+    );
 
     // Route sort field to the table that owns it.
     const stateSortFields = new Set(['score', 'scoreKeyword', 'scoreTracked']);
@@ -3157,11 +3164,12 @@ export class EngageRepository {
     organizationId: string,
     dto: OpportunityCountsSummaryDto
   ) {
+    const minScore = await this._listMinScore(dto.minScore);
     // Every query gets an independently built where-tree: sharing one object
     // across the parallel counts lets anything that mutates its argument bleed
     // filters from one count into another (the exact bug the old structured-
     // Clone guard existed for).
-    const build = () => this._opportunityWhere(organizationId, dto);
+    const build = () => this._opportunityWhere(organizationId, dto, minScore);
 
     const [total, statusGroups, platformCounts] = await Promise.all([
       this._oppState.model.engageOpportunityState.count({
@@ -3200,16 +3208,18 @@ export class EngageRepository {
   // date/etc. all narrow them. Sort/pagination fields on the dto are ignored —
   // they can't change a count.
   async countOpportunities(organizationId: string, dto: ListOpportunitiesDto) {
+    const minScore = await this._listMinScore(dto.minScore);
     const [total, statusGroups] = await Promise.all([
       this._oppState.model.engageOpportunityState.count({
-        where: this._opportunityWhere(organizationId, dto).where,
+        where: this._opportunityWhere(organizationId, dto, minScore).where,
       }),
       this._oppState.model.engageOpportunityState.groupBy({
         by: ['status'],
-        where: this._opportunityWhere(organizationId, {
-          ...dto,
-          status: undefined,
-        }).where,
+        where: this._opportunityWhere(
+          organizationId,
+          { ...dto, status: undefined },
+          minScore
+        ).where,
         _count: { _all: true },
       }),
     ]);
@@ -3235,7 +3245,11 @@ export class EngageRepository {
     const limit = dto.limit ?? 20;
 
     // Mirror the `where` from `listOpportunities` exactly (shared builder).
-    const { where } = this._opportunityWhere(organizationId, dto);
+    const { where } = this._opportunityWhere(
+      organizationId,
+      dto,
+      await this._listMinScore(dto.minScore)
+    );
 
     const stateSortFields = new Set(['score', 'scoreKeyword', 'scoreTracked']);
     const oppSortFields = new Set([
@@ -5358,18 +5372,21 @@ export class EngageRepository {
    * WAS produced, and those are indistinguishable in the data. A draft that
    * exists must never be deleted, so the charge row alone spares the row.
    */
-  private async opportunityIdsWithPaidWork(ids: string[]): Promise<Set<string>> {
+  private async opportunityIdsWithPaidWork(
+    ids: string[],
+    tx?: Prisma.TransactionClient
+  ): Promise<Set<string>> {
     if (!ids.length) return new Set();
     const [replies, states, charges] = await Promise.all([
-      this._sentReply.model.engageSentReply.findMany({
+      (tx?.engageSentReply ?? this._sentReply.model.engageSentReply).findMany({
         where: { opportunityId: { in: ids } },
         select: { opportunityId: true },
       }),
-      this._oppState.model.engageOpportunityState.findMany({
+      (tx?.engageOpportunityState ?? this._oppState.model.engageOpportunityState).findMany({
         where: { opportunityId: { in: ids }, generationHistory: { not: Prisma.DbNull } },
         select: { opportunityId: true, generationHistory: true },
       }),
-      this._billingRecord.model.billingRecord.findMany({
+      (tx?.billingRecord ?? this._billingRecord.model.billingRecord).findMany({
         where: { relatedId: { in: ids }, businessType: 'engage_reply' },
         select: { relatedId: true },
       }),
@@ -5385,6 +5402,60 @@ export class EngageRepository {
     }
     for (const c of charges) if (c.relatedId) paid.add(c.relatedId);
     return paid;
+  }
+
+  async deleteStaleLowScoreOpportunities(
+    cutoff: Date,
+    minScore: number
+  ): Promise<number> {
+    const eligible: Prisma.EngageOpportunityWhereInput = {
+      createdAt: { lt: cutoff },
+      postPublishedAt: { lt: cutoff },
+      sentReplies: { none: {} },
+      referencedByPosts: { none: {} },
+      states: {
+        some: {},
+        none: {
+          OR: [
+            { status: { notIn: ['EXPIRED', 'DISMISSED'] } },
+            { score: { gte: minScore } },
+            { createdAt: { gte: cutoff } },
+            { bookmarked: true },
+          ],
+        },
+      },
+    };
+
+    const limit = 500;
+    let deleted = 0;
+    let afterId: string | undefined;
+    while (deleted < limit) {
+      const take = limit - deleted;
+      const page = await sendTransaction(this._tx.model, async (tx) => {
+        const candidates = await tx.engageOpportunity.findMany({
+          where: { ...eligible, ...(afterId && { id: { gt: afterId } }) },
+          orderBy: { id: 'asc' },
+          take,
+          select: { id: true },
+        });
+        const ids = candidates.map(({ id }) => id);
+        const paid = await this.opportunityIdsWithPaidWork(ids, tx);
+        const ungenerated = ids.filter((id) => !paid.has(id));
+        // This transaction reads the ledger before deleting the target. The
+        // reservation transaction reads the target before inserting a ledger
+        // row, so concurrent generation and deletion cannot both commit.
+        const result = ungenerated.length
+          ? await tx.engageOpportunity.deleteMany({
+              where: { ...eligible, id: { in: ungenerated } },
+            })
+          : { count: 0 };
+        return { count: result.count, ids };
+      });
+      deleted += page.count;
+      if (page.ids.length < take) break;
+      afterId = page.ids[page.ids.length - 1];
+    }
+    return deleted;
   }
 
   async listOpportunitiesForAdmin(query: {

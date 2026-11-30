@@ -64,6 +64,10 @@ export class EngageHousekeepingActivity {
         key: 'engage-orphaned-scan-cursor-cleanup',
         run: () => this._deleteOrphanedScanCursors(),
       },
+      {
+        key: 'engage-low-score-opportunity-cleanup',
+        run: () => this._deleteStaleLowScoreOpportunities(),
+      },
     ];
   }
 
@@ -283,6 +287,21 @@ export class EngageHousekeepingActivity {
       await this._engageRepository.deleteOrphanedScanCursors(cutoff, live);
 
     return `deleted ${deleted} orphaned scan cursors (examined ${examined} older than ${ttlDays}d)`;
+  }
+
+  private async _deleteStaleLowScoreOpportunities(): Promise<string> {
+    const days = await this._scanConfig.getLowScoreRetentionDays();
+    if (!days) return 'skipped (retention disabled)';
+    const minScore = await this._scanConfig.getListDefaultMinScore();
+    if (!minScore) return 'skipped (list minimum score is zero)';
+
+    const cutoff = dayjs.utc().subtract(days, 'day').toDate();
+    if (Number.isNaN(cutoff.getTime())) return 'skipped (invalid retention cutoff)';
+    const deleted = await this._engageRepository.deleteStaleLowScoreOpportunities(
+      cutoff,
+      minScore
+    );
+    return `deleted ${deleted} opportunities older than ${days}d below score ${minScore}`;
   }
 
   // Opportunity TTL is system-wide (not per-org) but per-PLATFORM, so this is

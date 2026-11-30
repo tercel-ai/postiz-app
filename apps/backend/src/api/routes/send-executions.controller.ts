@@ -248,7 +248,9 @@ export class SendProtocolController {
       autonomousAllowed: state.autonomousAllowed,
       controlledDrain: Boolean(state.controlledDrain?.remainingCount),
       redditCapabilityScope: true,
-      cachedActorPreflight: true, sessionBoundActors: true, sessionBoundPlatforms: [...CONTROLLED_SEND_PLATFORMS],
+      cachedActorPreflight: true, sessionBoundActors: true,
+      sessionBoundPlatforms: CONTROLLED_SEND_PLATFORMS.filter(platform => platform !== 'youtube'),
+      localVideoPublishing: controlled,
       coordinationRequired: state.mode !== 'AUTONOMOUS', nodesEnabled: controlled,
       userId: user.id, organizationId: org.id, serverNow: new Date().toISOString() };
   }

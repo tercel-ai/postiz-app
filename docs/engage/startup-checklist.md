@@ -355,11 +355,27 @@ SET
 |---|---|---|
 | `ENGAGE_<PLATFORM>_OPPORTUNITY_TTL_DAYS` | `x=3`, `hackernews=2`, `reddit`/`linkedin`=`7`, `devto`/`medium`/`quora`=`30` | Per-platform opportunity lifetime, in days. Drives BOTH the EXPIRED sweep (state `createdAt` **or** the post's `postPublishedAt`, whichever crosses first) and the ingest gate (a post published before `now - days` is never persisted). Overridden by the `engage_opportunity_ttl_days_by_platform` setting |
 | `ENGAGE_OPPORTUNITY_TTL_DAYS` | `7` | All-platform fallback for the above. The legacy `engage_opportunity_ttl_days` **setting** outranks it, but only while no per-platform map exists at all — once the map is stored, a platform missing from it falls straight through to its own default, so adding a platform later cannot inherit a stale legacy number |
-| `ENGAGE_MIN_SCORE` | `60` | Minimum total score (0–100) for a scored post to become an opportunity. Lower → more (noisier) opportunities; raise → only strong matches |
+| `ENGAGE_MIN_SCORE` | `60` | Minimum total score (0–105) for a keyword-matched post to become an opportunity through unattended scans and back-attribution. Overridden by `engage_min_score`. |
+| `ENGAGE_LIST_DEFAULT_MIN_SCORE` | `60` | Minimum score for list, count and locate requests that omit `minScore`. The hourly cleanup uses this threshold. Overridden by `engage_list_default_min_score`. |
+| `ENGAGE_LOW_SCORE_RETENTION_DAYS` | `30` | Retention window for old, unused opportunities below the list threshold. Set to `0` to turn off cleanup. Overridden by `engage_low_score_retention_days`. |
 | `ENGAGE_X_SEARCH_DELAY_MS` | `1000` | Inter-request pacing for X keyword search (rate-limit guard) |
 | `ENGAGE_REDDIT_SEARCH_DELAY_MS` | `500` | Inter-request pacing for Reddit keyword search (rate-limit guard) |
 
 > These are read once at orchestrator process start — **restart the orchestrator** for changes to take effect.
+
+The existing Engage housekeeping workflow removes up to 500 eligible global
+opportunities per hourly run. The source post's publication time, the global
+record's creation time and every attached project match must be older than the
+retention cutoff. The opportunity must have at least one project match. Every
+match must be expired or dismissed and score strictly below the effective list
+threshold. Any bookmark, reply record,
+generation history, reply billing reservation or reference Post preserves the
+shared opportunity. The current platform expiry sweep still determines when a
+new opportunity becomes expired. A list threshold of `0` skips cleanup.
+
+Deploy the updated backend and orchestrator together. For a staged rollout,
+keep the retention setting at `0` until all workers use the new generation
+reservation check. The change uses existing tables and settings.
 
 **Cold Start Check** (Default Temporal UI: `http://localhost:8233`):
 

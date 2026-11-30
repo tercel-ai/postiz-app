@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setupSend, sendNow as now } from './support/send-fixture';
 import { SendExecutionService } from '../send-execution.service';
 import { confirmSendPreflight } from '../send-preflight';
-import { sendHash } from '../send-coordination.utils';
+import { releaseExpiredAccountWriterIn, sendHash } from '../send-coordination.utils';
 
 const auth = { org: 'org', user: 'user', nodeId: 'node', token: 'node-token' };
 beforeEach(() => {
@@ -741,4 +741,117 @@ it.each([null, new Date('2020-01-01T00:00:00Z')])('claims and authorizes a bound
   await f.proof(item);
   const permit = await f.executions.start(auth, item.executionId, 0, item.leaseToken);
   expect(permit.granted).toBe(true);
+});
+
+describe('local video account occupancy and late receipts', () => {
+  it.each([undefined, 'no'])('requires an explicit audience before converting a saved local draft to a queue: %s', async (audience) => {
+    const { db, service } = fixture();
+    const image = JSON.stringify([{
+      storageType: 'local_opfs', localAssetId: 'b5e59cb0-2914-4fd0-b091-32e9e49289a3',
+      ownerNodeId: 'node', fileSize: 4096, fileName: 'video.mp4', mimeType: 'video/mp4',
+    }]);
+    const settings = JSON.stringify({ title: 'Local video', type: 'unlisted', selfDeclaredMadeForKids: audience });
+    db.seed('post', {
+      id: 'local-draft', organizationId: 'org', projectId: 'project', group: 'local-draft',
+      parentPostId: null, providerIdentifier: 'youtube', state: 'DRAFT',
+      integrationId: 'account', accountSelectionMode: 'EXPLICIT', content: 'Video',
+      contentRevision: 1, routeRevision: 0, releaseId: null, releaseURL: null,
+      deletedAt: null, publishMethod: 'EXTENSION', source: 'calendar', image, settings,
+    });
+    const admission = service.enqueue('org', 'local-draft', { userId: 'user', origin: 'MANUAL', now });
+    if (audience) {
+      await expect(admission).resolves.toMatchObject({ state: 'QUEUE' });
+      expect(db.rows('sendIntent')).toHaveLength(1);
+    } else {
+      await expect(admission).rejects.toThrow('YOUTUBE_VIDEO_SETTINGS_REQUIRED');
+      expect(db.rows('post')[0].state).toBe('DRAFT');
+      expect(db.rows('sendIntent')).toHaveLength(0);
+    }
+  });
+
+  async function upload() {
+    const f = fixture();
+    const item = await f.claim();
+    await f.proof(item);
+    await f.executions.start(auth, item.executionId, 0, item.leaseToken, { authorizationMode: 'NATIVE_FLOW_V1' });
+    const execution = f.db.rows('sendExecution')[0];
+    const segment = f.db.rows('sendSegment')[0];
+    execution.platform = 'youtube';
+    execution.context = { authorizationMode: 'NATIVE_FLOW_V1' };
+    execution.payload[0].image = JSON.stringify([{
+      storageType: 'local_opfs',
+      localAssetId: 'b5e59cb0-2914-4fd0-b091-32e9e49289a3',
+      ownerNodeId: 'node',
+      fileSize: 536870912,
+      fileName: 'video.mp4',
+      mimeType: 'video/mp4',
+    }]);
+    execution.leaseExpiresAt = new Date(now.getTime() + 120_000);
+    return { ...f, item, execution, segment };
+  }
+
+  it('claims a YouTube post on its owner node and grants an independent upload lease', async () => {
+    const f = fixture();
+    const item = await f.claim();
+    const channel = 'UC1234567890123456789012';
+    const image = JSON.stringify([{
+      storageType: 'local_opfs', localAssetId: 'b5e59cb0-2914-4fd0-b091-32e9e49289a3',
+      ownerNodeId: 'node', fileSize: 536870912, fileName: 'video.mp4', mimeType: 'video/mp4',
+    }]);
+    await f.db.sendExecution.deleteMany({});
+    await f.db.sendSegment.deleteMany({});
+    Object.assign(f.db.rows('post')[0], { providerIdentifier: 'youtube', image });
+    Object.assign(f.db.rows('sendIntent')[0], { activeExecutionId: null, status: 'QUEUED',
+      platform: 'youtube', target: { id: channel, idNamespace: 'youtube.channel_id' } });
+    Object.assign(f.db.rows('integration')[0], { providerIdentifier: 'youtube', internalId: channel, identityNamespace: 'youtube.channel_id' });
+    Object.assign(f.db.rows('extensionNodeSession')[0], { platform: 'youtube',
+      accountIdentity: { id: channel, namespace: 'youtube.channel_id' } });
+    f.db.rows('extensionNode')[0].capabilities.youtube = { post: true, strictAccountVerification: true };
+    const options = { action: 'POST' as const, authorizationMode: 'NATIVE_FLOW_V1' as const };
+    f.db.rows('extensionNode')[0].nodeId = 'different-node';
+    await expect(f.executions.claim(auth, { ...options, requestId: 'wrong-node' })).resolves.toMatchObject({ items: [] });
+    f.db.rows('extensionNode')[0].nodeId = 'node';
+    const [video] = (await f.executions.claim(auth, { ...options, requestId: 'owner' })).items;
+    expect(video.executionId).not.toBe(item.executionId);
+    expect(video.segments[0]).toMatchObject({ mediaUrls: [], image });
+    const execution = f.db.rows('sendExecution')[0];
+    const grant = await f.service.authorizeIn(f.db as any, execution, 0, { id: channel, idNamespace: 'youtube.channel_id' }, now, 'NATIVE_FLOW_V1');
+    expect(grant).toMatchObject({
+      occupancyLeaseExpiresAt: new Date(now.getTime() + 120_000).toISOString(),
+      submitBefore: new Date(now.getTime() + 2 * 60 * 60_000).toISOString(),
+    });
+  });
+
+  it('renews only occupancy for the original authorized upload', async () => {
+    const { executions, item, segment } = await upload();
+    const submitBefore = segment.submitBefore;
+    vi.setSystemTime(new Date(now.getTime() + 30_000));
+    await expect(executions.renew(auth, item.executionId, item.leaseToken)).resolves.toMatchObject({
+      leaseExpiresAt: new Date(now.getTime() + 150_000).toISOString(),
+    });
+    expect(segment.submitBefore).toEqual(submitBefore);
+    await expect(executions.renew({ ...auth, nodeId: 'other' }, item.executionId, item.leaseToken)).rejects.toThrow();
+  });
+
+  it('releases an expired upload, retains UNKNOWN, and applies an idempotent late result to the original', async () => {
+    const { db, executions, item } = await upload();
+    const expiredAt = new Date(now.getTime() + 120_001);
+    vi.setSystemTime(expiredAt);
+    await expect(executions.renew(auth, item.executionId, item.leaseToken)).rejects.toThrow('SEND_LEASE_NOT_RENEWABLE');
+    const account = db.rows('accountWriteState')[0];
+    const released = await releaseExpiredAccountWriterIn(db as any, account, expiredAt);
+    expect(released.activeExecutionId).toBeNull();
+    expect(db.rows('sendIntent')[0]).toMatchObject({ status: 'RECONCILING', activeExecutionId: item.executionId });
+    expect(db.rows('sendSegment')[0]).toMatchObject({ status: 'UNKNOWN' });
+    db.rows('accountWriteState')[0].activeExecutionId = 'later-writer';
+    const receipt = {
+      status: 'confirmed' as const, eventId: 'video-confirmed',
+      platformId: 'QXcZud4wqQw', url: 'https://www.youtube.com/watch?v=QXcZud4wqQw',
+    };
+    await executions.outcome(auth, item.executionId, 0, item.leaseToken, receipt);
+    await executions.outcome(auth, item.executionId, 0, item.leaseToken, receipt);
+    expect(db.rows('post')[0]).toMatchObject({ state: 'PUBLISHED', releaseId: receipt.platformId });
+    expect(db.rows('accountWriteState')[0].activeExecutionId).toBe('later-writer');
+    expect(db.rows('sendOutcomeEvent')).toHaveLength(1);
+  });
 });

@@ -1013,6 +1013,13 @@ membership and an idle rollout-ready account. Controlled drain and AUTONOMOUS ca
 execution. The existing pacing and quota checks apply when each remaining part
 is authorized. Uncertain submissions stay in reconciliation.
 
+
+## Controlled local-video upload
+
+YouTube local videos are scheduled as single-segment Posts in Controlled mode. The extension verifies the selected Studio channel and the browser's current account continuity, then consumes the original segment permit before attaching the file. The browser renews only while it observes upload progress. After 90 seconds without progress it ends the upload attempt and the account occupation expires on the last granted lease. The fixed permit and the original content's confirmation are independent of occupancy. A lost uploader leaves the original Post awaiting confirmation. The browser can use the journaled Studio video ID to verify and settle the original execution through its authenticated outcome.
+
+The switch to Autonomous is blocked while a local-video Post is queued or only reserved. Once the browser receives upload authorization, the original execution can finish through the controlled drain with its existing owner and frozen channel. Drafts may remain saved during the switch. Creating or scheduling local-video Posts in Autonomous is unavailable. Existing Autonomous browser sends still use the browser's current session.
+
 An untouched legacy Reddit Plan post may pause at claim for Flair lookup. CONTROLLED keeps its queued intent until resolution and updates its content revision atomically; AUTONOMOUS keeps its original queue and validates the resolved settings revision at browser admission. Known required Flair without a match becomes a draft. A matching autonomous NOT_SUBMITTED claim can be released for lookup while retaining the claim time and receipt; missing or conflicting proof cannot be released. A prior controlled execution is eligible only when existing evidence proves it was not permitted to submit; uncertain or confirmed work continues through existing recovery.
 
 An unbound historical Reddit browser receipt may be reviewed only by its original user after stopping old executors and checking the community for the original post, in AUTONOMOUS or CONTROLLED mode. CONTROLLED recovery removes only that Post from the captured legacy drain and resumes the existing reallocation path. The original NOT_SUBMITTED evidence and audit receipt are retained; UNKNOWN or CONFIRMED never permits this recovery. Switching modes is not a recovery shortcut.

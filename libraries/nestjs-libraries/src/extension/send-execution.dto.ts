@@ -37,6 +37,7 @@ export class EnqueueSendDto {
   @IsOptional() @IsIn(['API', 'EXTENSION']) publishMethod?: 'API' | 'EXTENSION';
 }
 export class StopSendDto {
+  @IsOptional() @IsIn(['LOCAL_MEDIA_MISSING']) failureCode?: 'LOCAL_MEDIA_MISSING';
   @IsString() @MaxLength(200) eventId: string;
   @IsString() @MaxLength(64) journalDigest: string;
   @IsString() @MaxLength(64) permitHash: string;

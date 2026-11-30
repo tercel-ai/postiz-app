@@ -56,6 +56,7 @@ function build(opts: {
     getPacing: vi.fn(async () => DEFAULT_SCAN_PACING),
     getFreshnessWindowMs: vi.fn(async () => 24 * 3_600_000),
     getSupportedScanPlatforms: vi.fn(async () => ['reddit']),
+    getIngestMinScore: vi.fn(async () => 60),
   };
   const entitlement = { getScanIntervalHours: vi.fn(async () => 6) };
   const projectValidation = validation(opts.verdicts ?? {});

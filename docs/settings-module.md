@@ -65,6 +65,24 @@ These keys are initialized automatically on application startup (`OnModuleInit`)
 
 See [admin-api.md](./admin-api.md) for REST endpoints.
 
+### Engage score and retention overrides
+
+Create or update numeric overrides with `PUT /admin/settings/:key` and a
+body such as `{"type":"number","value":10}`. The application reads them at
+runtime. Delete an override to resume using the environment variable and its
+built-in default.
+
+| Settings key | Environment fallback | Built-in default | Effect |
+|---|---|---:|---|
+| `engage_min_score` | `ENGAGE_MIN_SCORE` | 60 | Minimum score for unattended scan results and back-attribution to be stored. |
+| `engage_list_default_min_score` | `ENGAGE_LIST_DEFAULT_MIN_SCORE` | 60 | Minimum score for opportunity list, count and locate when the caller omits `minScore`. The same threshold drives low-score cleanup. |
+| `engage_low_score_retention_days` | `ENGAGE_LOW_SCORE_RETENTION_DAYS` | 30 | Minimum age in days for low-score cleanup. Set to `0` to disable it. |
+
+Scores are integers from 0 through 105. Invalid score values fall through to the
+next source. Retention accepts nonnegative integers and an invalid configured
+retention value disables cleanup. See the [Engage startup checklist](./engage/startup-checklist.md)
+for the housekeeping policy.
+
 ## Key Files
 
 - `libraries/nestjs-libraries/src/database/prisma/settings/settings.repository.ts`

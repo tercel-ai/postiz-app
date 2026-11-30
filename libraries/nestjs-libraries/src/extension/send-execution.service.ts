@@ -21,6 +21,8 @@ import {
   sendJson,
   sendTransaction,
   SEND_PREPARATION_LIMIT_MS,
+  LOCAL_VIDEO_OCCUPANCY_MS,
+  isLongLocalVideoExecution,
   pacedXThreadContinuation,
   untouchedXThreadSuffix,
   isNativeXThread,
@@ -214,6 +216,21 @@ export class SendExecutionService {
       const account = await tx.accountWriteState.findUnique({ where: { organizationId_canonicalAccountKey: {
         organizationId: auth.org, canonicalAccountKey: execution.canonicalAccountKey,
       } } });
+      if (isLongLocalVideoExecution(execution) && execution.status === 'SENDING') {
+        const segment = await tx.sendSegment.findUnique({ where: { executionId_segmentIndex: {
+          executionId: id, segmentIndex: 0,
+        } } });
+        if (execution.leaseExpiresAt <= now || !account?.rolloutReady || account.activeExecutionId !== id ||
+            intent.activeExecutionId !== id || intent.status !== 'SENDING' ||
+            intent.fencingVersion !== execution.fencingVersion ||
+            intent.routeRevision !== execution.routeRevision || intent.contentRevision !== execution.contentRevision ||
+            segment?.status !== 'AUTHORIZED' || !segment.permitHash || !segment.authorizedAt ||
+            !segment.submitBefore || segment.submitBefore <= now)
+          throw new ConflictException('SEND_LEASE_NOT_RENEWABLE');
+        const until = new Date(Math.min(now.getTime() + LOCAL_VIDEO_OCCUPANCY_MS, segment.submitBefore.getTime()));
+        await tx.sendExecution.update({ where: { id }, data: { leaseExpiresAt: until } });
+        return { leaseExpiresAt: until.toISOString(), serverNow: now.toISOString() };
+      }
       // A retained thread may renew between confirmed segments; an exposed draft
       // with an expired lease must instead remain available for attended review.
       const retainedThread = execution.status === 'SENDING' && execution.platform === 'x' && pending && !exposed &&
@@ -441,6 +458,7 @@ export class SendExecutionService {
         eventId: body.eventId,
         stopped: true,
         evidence: JSON.stringify(body),
+        ...(body.failureCode ? { failureCode: body.failureCode } : {}),
       };
       const prior = await tx.sendOutcomeEvent.findUnique({
         where: {
@@ -458,6 +476,8 @@ export class SendExecutionService {
           executionId_segmentIndex: { executionId: id, segmentIndex: index },
         },
       });
+      if (body.failureCode && (!isLongLocalVideoExecution(execution) || body.lastPhase !== 'PREPARED' || segment.permitHash))
+        throw new ConflictException('STOP_CONFIRMATION_REQUIRED');
       if (!segment.permitHash && (segment.result as { status?: string } | null)?.status === 'draft_exposed')
         throw new ConflictException('EXPOSED_DRAFT_REQUIRES_REVIEW');
       const at = new Date(body.executorStoppedAt);

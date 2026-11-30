@@ -344,7 +344,7 @@ export class EngageScanTasksService {
     if (!withKeywords.length) {
       return { accepted: 0, keywordMatched: 0, scoreFiltered: 0, staleFiltered, reason: 'org has no enabled keywords configured' };
     }
-    const minScore = Number(process.env.ENGAGE_MIN_SCORE ?? 60);
+    const minScore = await this._config.getIngestMinScore();
 
     let accepted = 0;
     let keywordMatched = 0;
@@ -356,7 +356,7 @@ export class EngageScanTasksService {
       scoreFiltered += allScored.length - scored.length;
       this.logger.log(`[collected-ingest] projectId=${(ctx as any).projectId ?? null} posts=${posts.length} staleFiltered=${staleFiltered} keywordMatched=${allScored.length} scoreFiltered=${allScored.length - scored.length} minScore=${minScore} keywords=[${ctx.keywords.map((k) => k.keyword).join(', ')}]`);
       if (!scored.length) continue;
-      accepted += await this._ingest.ingestForOrg(ctx as any, posts);
+      accepted += await this._ingest.ingestForOrg(ctx as any, posts, minScore);
     }
     if (!keywordMatched) {
       const configured = [...new Set(withKeywords.flatMap((c) => c.keywords.map((k) => k.keyword)))].join(', ');

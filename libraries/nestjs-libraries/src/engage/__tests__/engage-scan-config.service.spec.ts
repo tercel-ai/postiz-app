@@ -25,6 +25,45 @@ function settingsMock(values: Record<string, unknown> = {}) {
   } as any;
 }
 
+describe('Engage score and retention settings', () => {
+  it('prefers live database settings and honors zero', async () => {
+    const stored = {
+      engage_min_score: 0,
+      engage_list_default_min_score: 10,
+      engage_low_score_retention_days: 0,
+    };
+    const service = new EngageScanConfigService(settingsMock(stored));
+
+    expect(await service.getIngestMinScore()).toBe(0);
+    expect(await service.getListDefaultMinScore()).toBe(10);
+    expect(await service.getLowScoreRetentionDays()).toBe(0);
+
+    stored.engage_list_default_min_score = 20;
+    expect(await service.getListDefaultMinScore()).toBe(20);
+  });
+
+  it('falls back to env for missing or invalid score settings', async () => {
+    vi.stubEnv('ENGAGE_MIN_SCORE', '13');
+    vi.stubEnv('ENGAGE_LIST_DEFAULT_MIN_SCORE', '0');
+    vi.stubEnv('ENGAGE_LOW_SCORE_RETENTION_DAYS', '45');
+    try {
+      const service = new EngageScanConfigService(settingsMock({
+        engage_min_score: false,
+        engage_list_default_min_score: ' ',
+      }));
+      expect(await service.getIngestMinScore()).toBe(13);
+      expect(await service.getListDefaultMinScore()).toBe(0);
+      expect(await service.getLowScoreRetentionDays()).toBe(45);
+      const invalidRetention = new EngageScanConfigService(settingsMock({
+        engage_low_score_retention_days: -1,
+      }));
+      expect(await invalidRetention.getLowScoreRetentionDays()).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe('EngageScanConfigService.onModuleInit', () => {
   it('seeds the default pacing when the key is missing', async () => {
     const settings = settingsMock();

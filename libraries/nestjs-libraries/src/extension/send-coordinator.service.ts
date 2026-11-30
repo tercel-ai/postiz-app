@@ -1,3 +1,4 @@
+import { NODE_ONLINE_MS } from './extension-node.protocol';
 import { ACCOUNT_CHANGE_CANCELLATION, canChangePostAccount, canEditUnsentReply, isAccountChangeRevokedExecution } from './send-account-change';
 import { preserveDispatchTarget, readPublishNowRequestedAt, withPublishNowRequestedAt } from './send-dispatch';
 import { assertAutonomousAccountIn, controlledBlockedPlatformsIn } from './send-mode-handover';
@@ -44,6 +45,10 @@ import {
   pacedXThreadContinuation,
   releaseExpiredAccountWriterIn,
   SEND_PREPARATION_LIMIT_MS,
+  LOCAL_VIDEO_OCCUPANCY_MS,
+  LOCAL_VIDEO_OPERATION_LIMIT_MS,
+  isLongLocalVideoExecution,
+  localOpfsVideo,
   X_THREAD_MIN_PERMIT_MS,
   matchesSendActor,
   postSendHash,
@@ -61,6 +66,7 @@ export interface SendActor {
   observedAt?: string;
 }
 export interface SendOutcome {
+  failureCode?: 'LOCAL_MEDIA_MISSING';
   eventId: string;
   status: 'confirmed' | 'unknown' | 'definitely_not_submitted';
   platformId?: string;
@@ -96,6 +102,22 @@ const active = ['RESERVED', 'SENDING', 'RECONCILING'];
 const reject = (message: string): never => {
   throw new ConflictException(message);
 };
+
+function assertControlledYoutubePost(posts: Pick<Post, 'providerIdentifier' | 'image' | 'settings'>[]) {
+  const root = posts[0];
+  if (root?.providerIdentifier !== 'youtube') return;
+  if (posts.length !== 1 || !localOpfsVideo(root.image))
+    throw new BadRequestException('YOUTUBE_LOCAL_VIDEO_REQUIRED');
+  let settings: { type?: string; selfDeclaredMadeForKids?: string } | null = null;
+  try {
+    settings = JSON.parse(root.settings ?? '{}');
+  } catch {
+    throw new BadRequestException('YOUTUBE_VIDEO_SETTINGS_REQUIRED');
+  }
+  if (!['public', 'unlisted', 'private'].some(value => value === settings?.type) ||
+      !['yes', 'no'].some(value => value === settings?.selfDeclaredMadeForKids))
+    throw new BadRequestException('YOUTUBE_VIDEO_SETTINGS_REQUIRED');
+}
 
 @Injectable()
 export class SendCoordinatorService {
@@ -234,6 +256,23 @@ export class SendCoordinatorService {
       let nextSendNotBefore: Date | null = null;
       let blockingExecutionId: string | null = null;
       let reason: string | null = blockCode ?? (summary.paused ? 'ACCOUNT_BINDINGS_NOT_ENABLED' : null);
+      const localVideo = localOpfsVideo(root.image);
+      if (!reason && localVideo && intent?.status === 'QUEUED' && (!root.publishDate || root.publishDate <= serverNow)) {
+        const owner = await tx.extensionNode.findFirst({
+          where: { organizationId: org, nodeId: localVideo.ownerNodeId, status: 'ACTIVE',
+            lastSeenAt: { gt: new Date(serverNow.getTime() - NODE_ONLINE_MS) } },
+          select: { id: true },
+        });
+        if (!owner) reason = 'LOCAL_VIDEO_OWNER_OFFLINE';
+      }
+      const activeUpload = localVideo && intent?.activeExecutionId
+        ? executions.find(execution => execution.id === intent.activeExecutionId && isLongLocalVideoExecution(execution))
+        : undefined;
+      if (!reason && activeUpload?.status === 'SENDING' && activeUpload.leaseExpiresAt <= serverNow &&
+          segments.some(segment => segment.executionId === activeUpload.id && segment.status === 'AUTHORIZED')) {
+        summary.status = 'RECONCILING';
+      }
+      if (!reason && root.error === 'LOCAL_MEDIA_MISSING' && summary.status === 'FAILED_FINAL') reason = root.error;
       const activeThread = summary.status === 'PARTIAL_SUCCESS' && intent?.status === 'SENDING'
         ? executions.find(execution => execution.id === intent.activeExecutionId) : undefined;
       if (!reason && activeThread && isNativeXThread(activeThread)) {
@@ -608,6 +647,7 @@ export class SendCoordinatorService {
           root.routeRevision !== expectedRouteRevision || root.contentRevision !== expectedContentRevision ||
           intent.routeRevision !== expectedRouteRevision || intent.contentRevision !== expectedContentRevision)
         reject('SEND_CONTENT_REVISION_CONFLICT');
+      assertControlledYoutubePost(posts);
       if (!selection && (await tx.sendExecution.count({ where: { organizationId: org, sendIntentId: intent.id,
         status: { notIn: ['FAILED_FINAL', 'CANCELLED', 'EXPIRED'] } } }) ||
           await tx.sendSegment.count({ where: { organizationId: org, execution: { sendIntentId: intent.id }, status: { not: 'NOT_SUBMITTED' } } })))
@@ -1045,6 +1085,7 @@ export class SendCoordinatorService {
       const written = await write(tx, root);
       if (!written.length || written[0].id !== rootId)
         reject('INVALID_SEND_CHAIN');
+      if (body.type !== 'draft') assertControlledYoutubePost(written);
       if (recovering && (written.length !== posts.length || written.some((post, index) => post.id !== posts[index].id)))
         reject('SEND_EDIT_SEGMENT_SCOPE_MISMATCH');
       const removed = posts.filter((p) => !written.some((w) => w.id === p.id));
@@ -1382,6 +1423,7 @@ export class SendCoordinatorService {
         throw new BadRequestException('SEND_BINDING_RECONFIRMATION_REQUIRED');
       if (!((reply ? CONTROLLED_REPLY_PLATFORMS : CONTROLLED_SEND_PLATFORMS) as readonly string[]).includes(canonicalControlledPlatform(first.providerIdentifier!)))
         throw new BadRequestException('CONTROLLED_PLATFORM_UNSUPPORTED');
+      assertControlledYoutubePost(posts);
       if (posts.length > 1 && ['medium', 'quora', 'devto', 'toutiao'].includes(canonicalControlledPlatform(first.providerIdentifier!)))
         throw new BadRequestException('CONTROLLED_PLATFORM_THREAD_UNSUPPORTED');
       const policy = await this.policies.snapshotInTransaction(
@@ -1895,7 +1937,9 @@ export class SendCoordinatorService {
         ...(kind === 'EXTENSION'
           ? {
               text: stripHtmlValidation('normal', p.content || '', true),
-              mediaUrls: await this.extensionMedia(tx, org, p.image),
+              mediaUrls: localOpfsVideo(p.image)
+                ? []
+                : await this.extensionMedia(tx, org, p.image),
             }
           : {}),
         settings: p.settings,
@@ -1977,6 +2021,7 @@ export class SendCoordinatorService {
     authorizationMode?: 'NATIVE_FLOW_V1'
   ) {
     const nativeFlow = authorizationMode === 'NATIVE_FLOW_V1';
+    const localVideo = nativeFlow && isLongLocalVideoExecution(execution);
     if (nativeFlow && execution.kind !== 'EXTENSION') reject('INVALID_SEND_AUTHORIZATION_MODE');
     const org = execution.organizationId;
     await this.assertControlledIn(tx, org, { executionId: execution.id });
@@ -2129,16 +2174,20 @@ export class SendCoordinatorService {
     const windowEnd = currentContinuation?.windowEnd?.getTime();
     const preparationDeadline = currentContinuation?.deadline ??
       execution.createdAt.getTime() + SEND_PREPARATION_LIMIT_MS;
+    if (localVideo && preparationDeadline <= now.getTime()) reject('SEND_PREPARATION_DEADLINE');
     const submitBefore = new Date(
       Math.min(
-        now.getTime() + (nativeFlow ? 10 * 60_000 : 30_000),
-        ...(nativeFlow ? [preparationDeadline] : []),
+        now.getTime() + (localVideo ? LOCAL_VIDEO_OPERATION_LIMIT_MS : nativeFlow ? 10 * 60_000 : 30_000),
+        ...(nativeFlow && !localVideo ? [preparationDeadline] : []),
         ...(windowEnd === undefined ? [] : [windowEnd]),
         ...plan.budgets.map((b) => b.windowEnd.getTime() - 1_000)
       )
     );
     if (submitBefore.getTime() - now.getTime() < (currentContinuation ? X_THREAD_MIN_PERMIT_MS : 1_000))
       reject('SEND_QUOTA_WINDOW_CLOSING');
+    const occupancyLeaseExpiresAt = localVideo
+      ? new Date(Math.min(submitBefore.getTime(), now.getTime() + LOCAL_VIDEO_OCCUPANCY_MS))
+      : undefined;
     await this.quotas.reserve(tx, org, execution.id, index, plan.budgets, now);
     const permit = randomBytes(32).toString('base64url');
     const changed = await tx.sendSegment.updateMany({
@@ -2162,7 +2211,8 @@ export class SendCoordinatorService {
         startedAt: execution.startedAt ?? now,
         lastProgressAt: now,
         gapMs: plan.gapMs,
-        ...(nativeFlow ? { leaseExpiresAt: new Date(Math.max(execution.leaseExpiresAt.getTime(), submitBefore.getTime())) } : {}),
+        ...(nativeFlow ? { leaseExpiresAt: occupancyLeaseExpiresAt ??
+          new Date(Math.max(execution.leaseExpiresAt.getTime(), submitBefore.getTime())) } : {}),
       },
     });
     await tx.sendIntent.update({
@@ -2185,6 +2235,7 @@ export class SendCoordinatorService {
       permit,
       submitBefore: submitBefore.toISOString(),
       ...(nativeFlow ? { authorizationMode: 'NATIVE_FLOW_V1' as const, executionDeadline: submitBefore.toISOString() } : {}),
+      ...(occupancyLeaseExpiresAt ? { occupancyLeaseExpiresAt: occupancyLeaseExpiresAt.toISOString() } : {}),
       serverNow: now.toISOString(),
     };
   }
@@ -2408,6 +2459,9 @@ export class SendCoordinatorService {
       if (prior.requestHash !== hash) reject('SEND_OUTCOME_EVENT_CONFLICT');
       return prior.result as { status: string; conflict?: boolean };
     }
+    if (isLongLocalVideoExecution(execution) && outcome.status === 'confirmed' &&
+        (!/^[A-Za-z0-9_-]{11}$/.test(outcome.platformId ?? '') || outcome.url !== `https://www.youtube.com/watch?v=${outcome.platformId}`))
+      throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
     const previousResult = segment.result as { platformId?: string; url?: string } | null;
     if (outcome.status === 'confirmed' && !outcome.platformId?.trim()) {
       // A verified permalink identifies a single browser publication. Threads
@@ -2598,7 +2652,9 @@ export class SendCoordinatorService {
         });
         await tx.post.updateMany({
           where: { organizationId: org, id: segment.postId, releaseId: null, releaseURL: null },
-          data: { state: 'ERROR', error: 'SEND_DEFINITELY_NOT_SUBMITTED' },
+          data: { state: 'ERROR', error: isLongLocalVideoExecution(execution) && segment.status === 'PENDING' &&
+            outcome.failureCode === 'LOCAL_MEDIA_MISSING'
+            ? 'LOCAL_MEDIA_MISSING' : 'SEND_DEFINITELY_NOT_SUBMITTED' },
         });
       } else if (outcome.status === 'unknown') {
         if (unpermittedUnknown) await tx.accountWriteState.update({ where: { id: account.id }, data: { activeExecutionId: execution.id } });
@@ -3142,6 +3198,7 @@ export class SendCoordinatorService {
         return { status: 'review-required' as const, reason: 'The previous attempt may already have posted this reply. Retrying could create a duplicate.' };
       // Read-only retry decisions do not need to update the shared sending mode rows.
       await this.assertControlledIn(tx, org);
+      assertControlledYoutubePost(posts);
       if (body.redditFlair && account.activeExecutionId === executionId && original.status === 'RECONCILING')
         account = await releaseExpiredAccountWriterIn(tx, account, now);
       const locked = await tx.accountWriteState.updateMany({ where: { id: account.id, revision: account.revision }, data: { revision: { increment: 1 } } });
@@ -3381,11 +3438,13 @@ export class SendCoordinatorService {
       }) : [];
       if (!sendBusinessSummary(post!, intent, executions, segments, null, true).allowedActions.retry.allowed)
         reject('SEND_RETRY_UNSAFE');
+      const posts = await tx.post.findMany({ where: { organizationId: org, sendIntentId: intent.id } });
+      if (post!.providerIdentifier === 'youtube')
+        assertControlledYoutubePost([post!, ...posts.filter(item => item.id !== rootId && !item.deletedAt)]);
       await tx.sendIntent.update({
         where: { id: intent.id },
         data: { status: 'QUEUED', revision: { increment: 1 }, context: publishNow && intent.action === 'POST' ? sendJson({ ...(intent.context as Record<string, unknown> | null), manualPostNow: true }) : this.manualReplyRetryContext(intent) },
       });
-      const posts = await tx.post.findMany({ where: { organizationId: org, sendIntentId: intent.id } });
       for (const item of posts) await tx.post.updateMany({
         where: { organizationId: org, id: item.id, sendIntentId: intent.id },
         data: { state: 'QUEUE', error: null, publishDate: now, ...(publishNow && intent.action === 'POST'

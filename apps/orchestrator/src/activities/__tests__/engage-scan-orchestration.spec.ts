@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EngageScanActivity } from '../engage-scan.activity';
 import { TokenPool } from '@gitroom/nestjs-libraries/engage/scan/token-pool';
 import type { ScanResult } from '@gitroom/nestjs-libraries/engage/scan/platform-scan-adapter';
@@ -340,7 +340,13 @@ describe('EngageScanActivity keyword initial scans', () => {
     });
   });
 
+  afterEach(() => vi.unstubAllEnvs());
+
   it('loads initial scan config from Settings with env/default fallback', async () => {
+    // This case asserts defaults; local dotenv overrides belong to other tests.
+    for (const key of ['ENGAGE_REDDIT_KEYWORD_INITIAL_SCAN_MAX_UNITS', 'ENGAGE_REDDIT_KEYWORD_INITIAL_SCAN_MAX_CALLS',
+      'ENGAGE_X_KEYWORD_INITIAL_SCAN_MAX_UNITS', 'ENGAGE_X_KEYWORD_INITIAL_SCAN_MAX_CALLS',
+      'ENGAGE_KEYWORD_INITIAL_SCAN_MAX_UNITS', 'ENGAGE_KEYWORD_INITIAL_SCAN_MAX_CALLS']) vi.stubEnv(key, '');
     const { activity } = build(IDLE_ROW);
     (activity as any)._settingsService = {
       listByPrefix: vi.fn().mockResolvedValue([

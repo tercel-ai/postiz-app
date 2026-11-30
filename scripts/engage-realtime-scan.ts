@@ -48,7 +48,11 @@ import { getRedditToken } from '@gitroom/nestjs-libraries/engage/reddit-auth';
 import { RedditScanAdapter } from '@gitroom/nestjs-libraries/engage/scan/reddit-scan-adapter';
 import { XScanAdapter } from '@gitroom/nestjs-libraries/engage/scan/x-scan-adapter';
 import {
-  KEYWORD_GLOBAL_SCAN_KEY,
+  ENGAGE_MIN_SCORE_KEY,
+  resolveEngageIngestMinScore,
+} from '@gitroom/nestjs-libraries/engage/engage-scan-config.service';
+import { normalizeKeyword } from '@gitroom/nestjs-libraries/engage/engage-scan-lease.service';
+import {
   ScanCursor,
   ScanScope,
   ScanType,
@@ -87,6 +91,7 @@ interface ScanUnit {
   scanType: ScanType;
   scanKey: string;
   scope: ScanScope;
+  keyword?: string;
 }
 
 interface AnalyzedPost {
@@ -104,8 +109,6 @@ interface AnalyzedPost {
       }
     | null;
 }
-
-const MIN_SCORE = Number(process.env.ENGAGE_MIN_SCORE ?? 60);
 
 function usage(exitCode = 0): never {
   console.log(`Usage: engage-realtime-scan.ts --org <orgId> [--platform reddit|x|all] [--scope all|keyword|channel|tracked]
@@ -311,16 +314,36 @@ function shouldRunScope(scope: ScopeArg, scanType: ScanType): boolean {
   return scope === 'all' || scope === scanType;
 }
 
-function buildUnits(args: CliArgs, channels: Array<{ channelId: string }>, tracked: Array<{ username: string }>): ScanUnit[] {
+function buildUnits(
+  args: CliArgs,
+  channels: Array<{ channelId: string }>,
+  tracked: Array<{ username: string }>,
+  keywords: string[]
+): ScanUnit[] {
   const units: ScanUnit[] = [];
+  const addKeywordUnits = (platform: ScanUnit['platform']) => {
+    if (!args.useCursor) {
+      units.push({
+        platform,
+        scanType: 'keyword',
+        scanKey: 'all-keywords',
+        scope: { type: 'keyword' },
+      });
+      return;
+    }
+    for (const keyword of keywords) {
+      units.push({
+        platform,
+        scanType: 'keyword',
+        scanKey: normalizeKeyword(keyword),
+        scope: { type: 'keyword' },
+        keyword,
+      });
+    }
+  };
 
   if ((args.platform === 'reddit' || args.platform === 'all') && shouldRunScope(args.scope, 'keyword')) {
-    units.push({
-      platform: 'reddit',
-      scanType: 'keyword',
-      scanKey: KEYWORD_GLOBAL_SCAN_KEY,
-      scope: { type: 'keyword' },
-    });
+    addKeywordUnits('reddit');
   }
   if ((args.platform === 'reddit' || args.platform === 'all') && shouldRunScope(args.scope, 'channel')) {
     for (const channel of channels) {
@@ -333,12 +356,7 @@ function buildUnits(args: CliArgs, channels: Array<{ channelId: string }>, track
     }
   }
   if ((args.platform === 'x' || args.platform === 'all') && shouldRunScope(args.scope, 'keyword')) {
-    units.push({
-      platform: 'x',
-      scanType: 'keyword',
-      scanKey: KEYWORD_GLOBAL_SCAN_KEY,
-      scope: { type: 'keyword' },
-    });
+    addKeywordUnits('x');
   }
   if ((args.platform === 'x' || args.platform === 'all') && shouldRunScope(args.scope, 'tracked')) {
     for (const account of tracked) {
@@ -515,7 +533,7 @@ function truncate(value: string, len: number): string {
   return oneLine.length <= len ? oneLine : `${oneLine.slice(0, len - 3)}...`;
 }
 
-function printAnalyzed(analyzed: AnalyzedPost[]): void {
+function printAnalyzed(analyzed: AnalyzedPost[], minScore: number): void {
   console.log('\n== Candidate posts ==');
   if (!analyzed.length) {
     console.log('  No posts returned by the realtime scan.');
@@ -527,8 +545,8 @@ function printAnalyzed(analyzed: AnalyzedPost[]): void {
     const reason =
       !item.scored
         ? 'NO_KEYWORD_MATCH'
-        : score < MIN_SCORE
-          ? `BELOW_MIN_SCORE(${score}<${MIN_SCORE})`
+        : score < minScore
+          ? `BELOW_MIN_SCORE(${score}<${minScore})`
           : item.state
             ? `ALREADY_IN_DB(${item.state.status}, score=${item.state.score})`
             : `WOULD_SURFACE(score=${score})`;
@@ -557,12 +575,17 @@ async function main(): Promise<void> {
   const prisma = new PrismaClient();
 
   try {
+    const setting = await prisma.settings.findUnique({
+      where: { key: ENGAGE_MIN_SCORE_KEY },
+      select: { value: true, default: true },
+    });
+    const minScore = resolveEngageIngestMinScore(setting?.value ?? setting?.default);
     console.log('=== Engage realtime scan diagnostic ===');
     console.log(`orgId     : ${args.orgId}`);
     console.log(`platform  : ${args.platform}`);
     console.log(`scope     : ${args.scope}`);
     console.log(`maxCalls  : ${args.maxCalls}`);
-    console.log(`minScore  : ${MIN_SCORE}`);
+    console.log(`minScore  : ${minScore}`);
     console.log(`database  : ${maskDbUrl(process.env.DATABASE_URL)}`);
 
     // findFirst, not findUnique: EngageConfig's unique key is
@@ -651,7 +674,8 @@ async function main(): Promise<void> {
       `x tracked : ${trackedAccounts.length ? trackedAccounts.map((a) => `@${a.username}`).join(', ') : '(none)'}`
     );
 
-    const units = buildUnits(args, monitoredChannels, trackedAccounts);
+    const keywords = config.keywords.map((kw) => kw.keyword);
+    const units = buildUnits(args, monitoredChannels, trackedAccounts, keywords);
     if (!units.length) {
       console.log('\nNo scan units for the selected platform/scope.');
       return;
@@ -684,7 +708,7 @@ async function main(): Promise<void> {
     const posts: RawPost[] = [];
     for (const unit of units) {
       posts.push(
-        ...(await scanUnit(prisma, unit, config.keywords.map((kw) => kw.keyword), args, {
+        ...(await scanUnit(prisma, unit, unit.keyword ? [unit.keyword] : keywords, args, {
           reddit: redditToken.token,
           x: xToken.token,
         }))
@@ -702,9 +726,9 @@ async function main(): Promise<void> {
     );
 
     const keywordMatched = analyzed.filter((p) => p.scored).length;
-    const passScore = analyzed.filter((p) => (p.scored?.score ?? 0) >= MIN_SCORE).length;
+    const passScore = analyzed.filter((p) => p.scored && p.scored.score >= minScore).length;
     const alreadyInDb = analyzed.filter((p) => p.state).length;
-    const wouldSurface = analyzed.filter((p) => (p.scored?.score ?? 0) >= MIN_SCORE && !p.state).length;
+    const wouldSurface = analyzed.filter((p) => p.scored && p.scored.score >= minScore && !p.state).length;
 
     console.log('\n== Summary ==');
     console.log(`raw posts       : ${posts.length}`);
@@ -714,7 +738,7 @@ async function main(): Promise<void> {
     console.log(`already in DB   : ${alreadyInDb}`);
     console.log(`would surface   : ${wouldSurface}`);
 
-    printAnalyzed(analyzed);
+    printAnalyzed(analyzed, minScore);
 
     if (args.json) {
       console.log('\n== JSON ==');

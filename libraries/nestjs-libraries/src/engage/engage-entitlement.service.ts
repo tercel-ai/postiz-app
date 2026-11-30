@@ -2,8 +2,10 @@ import {
   ForbiddenException,
   Injectable,
   Logger,
+  NotFoundException,
   OnModuleInit,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { AiUsageInfo } from '@gitroom/nestjs-libraries/openai/openai.service';
 import dayjs from 'dayjs';
@@ -1183,28 +1185,30 @@ export class EngageEntitlementService implements OnModuleInit {
     };
 
     const cap = entitlement.replyMonthlyCap;
-    if (cap === null) {
-      // Unlimited: no cap to enforce; still write the reservation as the
-      // up-front billing/ledger row so settle/release have a row to update.
-      await this._billingRecord.model.billingRecord.create({ data: reservation });
-      return { cost, taskId };
-    }
-
-    const plan = await this._resolvePlan(orgId);
+    const plan = cap === null ? null : await this._resolvePlan(orgId);
     const windowStart =
-      plan.periodStart ?? dayjs.utc().startOf('month').toDate();
+      plan?.periodStart ?? dayjs.utc().startOf('month').toDate();
 
-    await this._runSerializable(async (tx: any) => {
-      const used = await tx.billingRecord.count({
-        where: this._capWindowWhere(orgId, windowStart),
+    await this._runSerializable(async (tx) => {
+      // Housekeeping may retire the target after the initial eligibility read.
+      // Check existence in the same transaction as the generation reservation.
+      const opportunity = await tx.engageOpportunity.findUnique({
+        where: { id: opportunityId },
+        select: { id: true },
       });
-      if (used >= cap) {
-        throw new ForbiddenException({
-          code: 'engage_reply_cap_reached',
-          cap,
-          used,
-          message: `You have reached your monthly limit of ${cap} reply drafts. Upgrade your plan to generate more.`,
+      if (!opportunity) throw new NotFoundException('Opportunity not found');
+      if (cap !== null) {
+        const used = await tx.billingRecord.count({
+          where: this._capWindowWhere(orgId, windowStart),
         });
+        if (used >= cap) {
+          throw new ForbiddenException({
+            code: 'engage_reply_cap_reached',
+            cap,
+            used,
+            message: `You have reached your monthly limit of ${cap} reply drafts. Upgrade your plan to generate more.`,
+          });
+        }
       }
       await tx.billingRecord.create({ data: reservation });
     });
@@ -1298,7 +1302,7 @@ export class EngageEntitlementService implements OnModuleInit {
    * count+insert atomic against concurrent reservations).
    */
   private async _runSerializable<T>(
-    fn: (tx: any) => Promise<T>
+    fn: (tx: Prisma.TransactionClient) => Promise<T>
   ): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       try {

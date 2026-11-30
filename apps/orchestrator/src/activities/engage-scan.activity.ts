@@ -23,6 +23,7 @@ import {
   SCANNABLE_PLATFORMS,
   fallbackOpportunityTtlDaysMap,
   opportunityExpiryCutoff,
+  resolveEngageIngestMinScore,
 } from '@gitroom/nestjs-libraries/engage/engage-scan-config.service';
 import { ProjectValidationService } from '@gitroom/nestjs-libraries/projects/project-validation.service';
 import { EngageScanIngestService } from '@gitroom/nestjs-libraries/engage/engage-scan-ingest.service';
@@ -52,9 +53,6 @@ import utc from 'dayjs/plugin/utc';
 
 dayjs.extend(utc);
 
-// Minimum total score for a scored post to become an opportunity. Lower it to
-// surface more (noisier) opportunities; raise it to keep only strong matches.
-const MIN_SCORE = Number(process.env.ENGAGE_MIN_SCORE ?? 60);
 // Max upstream API calls per scan unit per run — caps pagination so a large
 // backlog (or a runaway loop) cannot drain the rate-limit budget in one run.
 const SCAN_MAX_CALLS = Number(process.env.ENGAGE_SCAN_MAX_CALLS ?? 5);
@@ -1223,7 +1221,9 @@ export class EngageScanActivity {
     const matched = orgPosts
       .map((p) => scorePost(p, orgKeywords))
       .filter((p): p is ScoredPost => p !== null);
-    const gated = matched.filter((p) => p.score >= MIN_SCORE);
+    const minScore =
+      (await this._scanConfig?.getIngestMinScore()) ?? resolveEngageIngestMinScore();
+    const gated = matched.filter((p) => p.score >= minScore);
     // TTL gate on THIS path too, not only in persistOpportunities. Leaving it
     // to the persist call would still charge intent classification for posts
     // that are then dropped, inflate the 'persisted' score distribution, and —
@@ -1232,7 +1232,7 @@ export class EngageScanActivity {
     const { kept: scored, dropped: staleFiltered } =
       await this._ingest.filterExpiredByPublishTime(gated);
     this.logger.log(
-      `Fan-out org=${ctx.organizationId}: ${orgPosts.length} raw → ${matched.length} keyword-matched → ${gated.length} scored>=${MIN_SCORE} → ${scored.length} within TTL (staleFiltered=${staleFiltered})` +
+      `Fan-out org=${ctx.organizationId}: ${orgPosts.length} raw → ${matched.length} keyword-matched → ${gated.length} scored>=${minScore} → ${scored.length} within TTL (staleFiltered=${staleFiltered})` +
       (matched.length && !gated.length
         ? ` (top score ${Math.max(...matched.map((p) => p.score))})`
         : '')
@@ -1241,7 +1241,7 @@ export class EngageScanActivity {
     // Score-distribution telemetry (EngageScoreTick), mirroring ingestForOrg so
     // the workflow scan populates it too. 'scanned' = every keyword-matched post
     // (incl. below the gate → the low buckets); recorded even when nothing
-    // reaches MIN_SCORE so an empty-yield window is still visible.
+    // reaches minScore so an empty-yield window is still visible.
     this._ingest.recordScoreDistribution(ctx.organizationId, 'scanned', matched);
 
     if (scored.length) {

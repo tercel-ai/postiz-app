@@ -242,6 +242,19 @@ describe('claimDueExtensionPublishPosts (lease)', () => {
 });
 
 describe('schedulePostGroupToQueue', () => {
+  it('rejects an OPFS draft read inside the scheduling transaction before updating the group', async () => {
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const repo = createRepo({});
+    const tx = { post: {
+      findMany: vi.fn().mockResolvedValue([{ image: '[{"storageType":"local_opfs"}]' }]),
+      updateMany,
+    } } as any;
+
+    await expect(repo.schedulePostGroupToQueue('org-1', 'local-video-group', 'API', undefined, tx))
+      .rejects.toThrow('LOCAL_VIDEO_CONTROLLED_REQUIRED');
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
   it('flips DRAFT->QUEUE for the whole group and stamps the send method', async () => {
     const updateMany = vi.fn().mockResolvedValue({ count: 2 });
     const repo = createRepo({ updateMany });

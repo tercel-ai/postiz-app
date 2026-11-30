@@ -42,7 +42,7 @@ function makeScoredPost(n: number): any {
   };
 }
 
-function build() {
+function build(scanConfig?: { getIngestMinScore: () => Promise<number> }) {
   const oppFindFirst = vi.fn(async () => null);
   const oppUpsert = vi.fn(async (args: any) => ({
     id: `opp_${args.where.platform_externalPostId.externalPostId}`,
@@ -84,7 +84,8 @@ function build() {
     } as any,
     { model: { engageKeyword: { findMany: kwFindMany, update: kwUpdate } } } as any,
     { classifyBatch: vi.fn(async () => ({})) } as any,
-    { model: { $transaction: txRun } } as any
+    { model: { $transaction: txRun } } as any,
+    scanConfig as any
   );
   return {
     svc,
@@ -422,20 +423,20 @@ const ctx = {
 } as any;
 
 describe('EngageScanIngestService.scoreForOrg', () => {
-  it('drops posts that match no keyword', () => {
+  it('drops posts that match no keyword', async () => {
     const { svc } = build();
-    const out = svc.scoreForOrg([rawPost({ postContent: 'unrelated chatter' })], ctx);
+    const out = await svc.scoreForOrg([rawPost({ postContent: 'unrelated chatter' })], ctx);
     expect(out).toEqual([]);
   });
 
-  it('returns [] when the org has no keywords', () => {
+  it('returns [] when the org has no keywords', async () => {
     const { svc } = build();
-    expect(svc.scoreForOrg([rawPost()], { ...ctx, keywords: [] })).toEqual([]);
+    expect(await svc.scoreForOrg([rawPost()], { ...ctx, keywords: [] })).toEqual([]);
   });
 
-  it('marks a post in a monitored subreddit as tracked', () => {
+  it('marks a post in a monitored subreddit as tracked', async () => {
     const { svc } = build();
-    const out = svc.scoreForOrg([rawPost()], ctx);
+    const out = await svc.scoreForOrg([rawPost()], ctx);
     // high-engagement post matching "react" in a monitored subreddit → scored
     expect(out.length).toBe(1);
     expect(out[0].isFromTrackedAccount).toBe(true);
@@ -445,6 +446,15 @@ describe('EngageScanIngestService.scoreForOrg', () => {
 
 describe('EngageScanIngestService.ingestForOrg', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it('applies the latest configured ingest score before persisting scan results', async () => {
+    const getIngestMinScore = vi.fn().mockResolvedValueOnce(105).mockResolvedValueOnce(0);
+    const { svc, oppUpsert } = build({ getIngestMinScore });
+    expect(await svc.ingestForOrg(ctx, [rawPost()])).toBe(0);
+    expect(oppUpsert).not.toHaveBeenCalled();
+    expect(await svc.ingestForOrg(ctx, [rawPost()])).toBe(1);
+    expect(oppUpsert).toHaveBeenCalledOnce();
+  });
 
   it('returns 0 and persists nothing when nothing scores', async () => {
     const { svc, oppUpsert } = build();

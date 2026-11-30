@@ -816,3 +816,10 @@ sender checks status and verifies the live thread on X. The backend reopens only
 old reconciled native X Post with confirmed receipts and an untouched suffix,
 then reacquires the original account slot. The same manifest and segment loop
 continue from the first pending part when its permit becomes eligible.
+
+
+## Local video in the controlled queue
+
+A YouTube local-video Post uses existing discovery, account admission, one segment and the original outcome journal. Discovery filters by the asset owner in the storage reference. A due post stays queued when that browser is offline. The execution has a bounded rolling occupancy lease during upload. A missing file stops before authorization, while an expired upload remains unconfirmed and can still receive an original-execution receipt.
+
+Moving a saved local-video draft to the queue requires Controlled mode, explicit visibility and an explicit made-for-kids choice. The configured mode stays Controlled while any local-video Post is queued or only reserved. Authorized uploads can finish through the original controlled drain.

@@ -194,7 +194,10 @@ function buildIngest(ttl?: Record<string, number>) {
   const stateFindFirst = vi.fn(async () => null);
   const stateCreate = vi.fn(async () => ({ id: 'st1' }));
   const scanConfig = ttl
-    ? ({ getOpportunityTtlDaysMap: vi.fn(async () => ttl) } as any)
+    ? ({
+        getOpportunityTtlDaysMap: vi.fn(async () => ttl),
+        getIngestMinScore: vi.fn(async () => 0),
+      } as any)
     : undefined;
   const svc = new EngageScanIngestService(
     { model: { engageOpportunity: { findFirst: oppFindFirst, upsert: oppUpsert, update: vi.fn() } } } as any,

@@ -22,6 +22,38 @@ function setup() {
     });
   return { ...fixture, modes, reverse };
 }
+const localVideo = JSON.stringify([{
+  storageType: 'local_opfs', localAssetId: 'b5e59cb0-2914-4fd0-b091-32e9e49289a3',
+  ownerNodeId: 'node', fileName: 'video.mp4', mimeType: 'video/mp4', fileSize: 4096,
+}]);
+
+it('keeps Controlled mode active when a local video is queued without upload authority', async () => {
+  const { db, create, modes, reverse } = setup();
+  await create('root', 'EXTENSION');
+  Object.assign(db.rows('post')[0], { providerIdentifier: 'youtube', image: localVideo });
+  Object.assign(db.rows('sendIntent')[0], { platform: 'youtube' });
+
+  await expect(reverse()).rejects.toThrow('LOCAL_VIDEO_QUEUE_REQUIRES_CONTROLLED');
+  expect(await modes.get('org', 'user')).toMatchObject({ mode: 'CONTROLLED', revision: 1 });
+  expect(db.rows('post')[0]).toMatchObject({ state: 'QUEUE', executionProtocol: 'ACCOUNT_BOUND_V1' });
+  expect(db.rows('sendIntent')[0]).toMatchObject({ status: 'QUEUED' });
+});
+
+it('keeps an already sending local video on its original Controlled execution during handover', async () => {
+  const { db, service, create, reverse } = setup();
+  await create();
+  const execution = await service.reserveApi('org', 'root', 'worker', sendNow);
+  await service.authorizeApiSegment('org', execution.id, 0, { id: '123', idNamespace: 'x.rest_id' }, sendNow);
+  Object.assign(db.rows('post')[0], { providerIdentifier: 'youtube', image: localVideo });
+  Object.assign(db.rows('sendIntent')[0], { platform: 'youtube' });
+  Object.assign(db.rows('sendExecution')[0], { platform: 'youtube', kind: 'EXTENSION' });
+
+  await expect(reverse()).resolves.toMatchObject({
+    mode: 'AUTONOMOUS',
+    controlledDrain: { remainingCount: 1 },
+  });
+  expect(db.rows('sendIntent')[0]).toMatchObject({ status: 'SENDING', activeExecutionId: execution.id });
+});
 it('hands over an untouched browser queue with its current session while preserving content and schedule', async () => {
   const { db, create, modes, reverse } = setup();
   await create();

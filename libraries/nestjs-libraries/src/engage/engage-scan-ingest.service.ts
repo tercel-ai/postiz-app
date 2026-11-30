@@ -21,15 +21,12 @@ import {
   OpportunityTtlDays,
   fallbackOpportunityTtlDaysMap,
   opportunityExpiryCutoff,
+  resolveEngageIngestMinScore,
 } from '@gitroom/nestjs-libraries/engage/engage-scan-config.service';
 
 // Max concurrent upserts per phase. The posts array is unbounded (a scan unit's
 // full yield), so an un-chunked Promise.all can exhaust the Prisma pool.
 const PERSIST_BATCH_SIZE = 25;
-
-// Minimum total score for a scored post to become an opportunity (spec §). Kept
-// in sync with the orchestrator's ENGAGE_MIN_SCORE.
-const MIN_SCORE = Number(process.env.ENGAGE_MIN_SCORE ?? 60);
 
 // Platforms with no title concept: their postContent is ALWAYS the plain body,
 // never the "title\nbody" concatenation older rows can hold. With no pair to
@@ -262,8 +259,13 @@ export class EngageScanIngestService {
    * opportunities. For channel/tracked scope-firehose results (fetched without
    * keywords), this is where the per-org keyword match happens server-side.
    */
-  scoreForOrg(posts: RawPost[], ctx: OrgScanContext): ScoredPost[] {
-    return this.scoreAllForOrg(posts, ctx).filter((p) => p.score >= MIN_SCORE);
+  async scoreForOrg(posts: RawPost[], ctx: OrgScanContext): Promise<ScoredPost[]> {
+    const minScore = await this._ingestMinScore();
+    return this.scoreAllForOrg(posts, ctx).filter((p) => p.score >= minScore);
+  }
+
+  private async _ingestMinScore(): Promise<number> {
+    return this._scanConfig?.getIngestMinScore() ?? resolveEngageIngestMinScore();
   }
 
   /**
@@ -363,18 +365,24 @@ export class EngageScanIngestService {
    * extension scan-ingest endpoint calls this per subscribing org; the scorer is
    * the per-org keyword gate so channel/tracked firehose noise is dropped here.
    */
-  async ingestForOrg(ctx: OrgScanContext, posts: RawPost[]): Promise<number> {
+  async ingestForOrg(
+    ctx: OrgScanContext,
+    posts: RawPost[],
+    minScore?: number
+  ): Promise<number> {
     // Score everything first so the 'scanned' distribution captures posts that
     // the MIN_SCORE gate will drop (the low buckets), then gate for persistence.
     const allScored = this.scoreAllForOrg(posts, ctx);
     this.recordScoreDistribution(ctx.organizationId, 'scanned', allScored);
+    if (!allScored.length) return 0;
+    const threshold = minScore ?? (await this._ingestMinScore());
     // Addresslessness gate BEFORE intent classification, for the same reason as
     // the TTL gate below: a post with no address can never be replied to, so
     // paying an LLM to classify it buys nothing. persistOpportunities repeats
     // this as the authoritative gate — but it would then see nothing to report,
     // so the drop is logged HERE, where the extension path actually loses rows.
     const { kept: gated, dropped: addressless } = this.filterAddressless(
-      allScored.filter((p) => p.score >= MIN_SCORE)
+      allScored.filter((p) => p.score >= threshold)
     );
     if (addressless) {
       console.warn('[engage][ingest] dropped addressless posts', {
@@ -524,7 +532,7 @@ export class EngageScanIngestService {
     const idByExternal = new Map(
       opportunities.map((o) => [`${o.platform}:${o.externalPostId}`, o.id])
     );
-    const scored = this.scoreForOrg(opportunities.map(opportunityToRawPost), ctx);
+    const scored = await this.scoreForOrg(opportunities.map(opportunityToRawPost), ctx);
     // Only rows whose opportunity id resolves are actually written; the returned
     // count must reflect writes, not scored candidates (it surfaces as the
     // backfill total), so filter up front and count the filtered set.

@@ -114,7 +114,7 @@ describe('legacy execution isolation', () => {
   });
   it('guards scheduling at the database write even when route binding races the old read', async () => {
     const repo = Object.create(PostsRepository.prototype) as PostsRepository;
-    const post = { updateMany: vi.fn().mockResolvedValue({ count: 0 }) };
+    const post = { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn().mockResolvedValue({ count: 0 }) };
     Object.assign(repo, { _post: { model: { post } } });
     await repo.schedulePostGroupToQueue('org', 'group', 'EXTENSION');
     expect(post.updateMany.mock.calls[0][0].where.AND).toContainEqual({

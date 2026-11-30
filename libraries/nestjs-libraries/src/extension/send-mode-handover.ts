@@ -2,7 +2,7 @@ import { preserveDispatchTarget } from './send-dispatch';
 import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { CONTROLLED_SEND_PLATFORMS, canonicalControlledPlatform } from './controlled-platforms';
-import { canonicalSendAccount, sendHash, uncertainWriterExpiredIn, releaseExpiredAccountWriterIn } from './send-coordination.utils';
+import { canonicalSendAccount, hasLocalOpfsMedia, sendHash, uncertainWriterExpiredIn, releaseExpiredAccountWriterIn } from './send-coordination.utils';
 import type {
   SendModeBlockers,
   SendModeTransitionState,
@@ -137,6 +137,8 @@ export async function handoverControlledIn(
   for (const intent of intents) {
     const history = executed.has(intent.id);
     const posts = postsByIntent.get(intent.id) ?? [];
+    if (['QUEUED', 'RESERVED'].includes(intent.status) && posts.some(post => hasLocalOpfsMedia(post.image)))
+      throw new ConflictException('LOCAL_VIDEO_QUEUE_REQUIRES_CONTROLLED');
     const target = intent.target as {
       id?: string;
       idNamespace?: string;
@@ -238,6 +240,10 @@ export async function handoverControlledIn(
     { target: Prisma.JsonObject | null; ids: string[]; browser: boolean }
   >();
   for (const post of drafts) {
+    if (hasLocalOpfsMedia(post.image)) {
+      if (post.state === 'QUEUE') throw new ConflictException('LOCAL_VIDEO_QUEUE_REQUIRES_CONTROLLED');
+      continue;
+    }
     let ancestor = post;
     const seen = new Set([post.id]);
     while (

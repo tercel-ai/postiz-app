@@ -60,7 +60,8 @@ npx ts-node --project scripts/tsconfig.json scripts/engage-scan.ts --targets   #
 
 ### `engage-realtime-scan.ts` — direct platform scan diagnostic
 Read-only diagnostic for answering "did the platform return posts, did this org's
-keywords match, did score pass `ENGAGE_MIN_SCORE`, and is the opportunity already
+keywords match, did score pass the effective `engage_min_score` setting or
+`ENGAGE_MIN_SCORE` fallback, and is the opportunity already
 in DB?" It calls the same scan adapters as the orchestrator and installs the same
 Reddit proxy dispatcher (`REDDIT_PROXY`, falling back to `HTTPS_PROXY` /
 `HTTP_PROXY` where applicable).

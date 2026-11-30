@@ -3,7 +3,7 @@ export const canonicalControlledPlatform = (platform: string) => platform === 'l
 export const CONTROLLED_REPLY_PLATFORMS = [
   'x', 'reddit', 'linkedin', 'medium', 'quora', 'hackernews', 'devto', 'toutiao',
 ] as const;
-export const CONTROLLED_SEND_PLATFORMS = [...CONTROLLED_REPLY_PLATFORMS] as const;
+export const CONTROLLED_SEND_PLATFORMS = [...CONTROLLED_REPLY_PLATFORMS, 'youtube'] as const;
 
 export function controlledReplySettings(platform: string, id: string, url?: string) {
   platform = canonicalControlledPlatform(platform);

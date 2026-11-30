@@ -7,6 +7,30 @@ import {
 
 // ─── Settings key (admin-configurable via /admin/settings, no redeploy) ───────
 export const ENGAGE_SCAN_PACING_KEY = 'engage_scan_pacing';
+export const ENGAGE_MIN_SCORE_KEY = 'engage_min_score';
+export const ENGAGE_LIST_DEFAULT_MIN_SCORE_KEY = 'engage_list_default_min_score';
+export const ENGAGE_LOW_SCORE_RETENTION_DAYS_KEY = 'engage_low_score_retention_days';
+
+function nonNegativeInteger(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) {
+    return undefined;
+  }
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function engageScore(raw: unknown): number | undefined {
+  const value = nonNegativeInteger(raw);
+  return value !== undefined && value <= 105 ? value : undefined;
+}
+
+export function resolveEngageIngestMinScore(stored?: unknown): number {
+  return engageScore(stored) ?? engageScore(process.env.ENGAGE_MIN_SCORE) ?? 60;
+}
+
+export function resolveEngageListDefaultMinScore(stored?: unknown): number {
+  return engageScore(stored) ?? engageScore(process.env.ENGAGE_LIST_DEFAULT_MIN_SCORE) ?? 60;
+}
 
 // Freshness window (hours) per platform: a scan never surfaces a post older than
 // `now - hours`. Used as the `start_time` floor on a first scan / long gap and as
@@ -457,6 +481,23 @@ export class EngageScanConfigService implements OnModuleInit {
   private readonly logger = new Logger(EngageScanConfigService.name);
 
   constructor(private readonly _settings: SettingsService) {}
+
+  async getIngestMinScore(): Promise<number> {
+    return resolveEngageIngestMinScore(await this._settings.get(ENGAGE_MIN_SCORE_KEY));
+  }
+
+  async getListDefaultMinScore(): Promise<number> {
+    return resolveEngageListDefaultMinScore(
+      await this._settings.get(ENGAGE_LIST_DEFAULT_MIN_SCORE_KEY)
+    );
+  }
+
+  async getLowScoreRetentionDays(): Promise<number> {
+    const stored = await this._settings.get(ENGAGE_LOW_SCORE_RETENTION_DAYS_KEY);
+    const configured = stored ?? process.env.ENGAGE_LOW_SCORE_RETENTION_DAYS ?? 30;
+    // An invalid retention setting must never authorize deletion.
+    return nonNegativeInteger(configured) ?? 0;
+  }
 
   async onModuleInit(): Promise<void> {
     const existing = await this._settings.get(ENGAGE_SCAN_PACING_KEY);

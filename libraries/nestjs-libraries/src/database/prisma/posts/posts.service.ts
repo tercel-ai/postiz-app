@@ -7,7 +7,7 @@ import { ProjectInactiveException } from '@gitroom/nestjs-libraries/projects/pro
 import { SendModeService } from '../../../extension/send-mode.service';
 import { isAccountBoundSendingEnabled } from '@gitroom/nestjs-libraries/extension/account-bound-sending.config';
 import { v5 as sendUuid } from 'uuid';
-import { sendHash } from '../../../extension/send-coordination.utils';
+import { hasLocalOpfsMedia, localOpfsVideo, sendHash } from '../../../extension/send-coordination.utils';
 import { SendCoordinatorService, EnqueueSend } from '../../../extension/send-coordinator.service';
 import { isLegacyExecution, legacyPostLeaseCutoff } from '../../../extension/legacy-execution';
 import { canonicalControlledPlatform, CONTROLLED_SEND_PLATFORMS } from '../../../extension/controlled-platforms';
@@ -1351,6 +1351,7 @@ export class PostsService {
   }
 
   async updateMedia(id: string, imagesList: any[], convertToJPEG = false, persist = true) {
+    if (Array.isArray(imagesList) && imagesList.some(media => media?.storageType === 'local_opfs')) return imagesList;
     try {
       let imageUpdateNeeded = false;
       const getImageList = await Promise.all(
@@ -2011,6 +2012,15 @@ export class PostsService {
 
     const controlledMode = await this.isControlled(orgId);
     const coordinated = controlledMode && body.type !== 'draft';
+    for (const post of body.posts) {
+      if (!post.value.some(value => value.image?.some(media => media.storageType === 'local_opfs'))) continue;
+      if (!controlledMode) throw new BadRequestException('LOCAL_VIDEO_CONTROLLED_REQUIRED');
+      if (body.source === 'engage' || post.publishMethod === 'api' ||
+          (post.providerIdentifier || post.settings.__type) !== 'youtube' || post.value.length !== 1)
+        throw new BadRequestException('LOCAL_VIDEO_YOUTUBE_POST_REQUIRED');
+      if (!localOpfsVideo(JSON.stringify(post.value[0].image)))
+        throw new BadRequestException('INVALID_LOCAL_VIDEO_REFERENCE');
+    }
     if (coordinated && (!this._sendCoordinator || !userId)) throw new BadRequestException('SEND_POLICY_OWNER_REQUIRED');
     if (coordinated && new Set(body.posts.map((p, i) => p.itemKey ?? String(i))).size !== body.posts.length) throw new BadRequestException('DUPLICATE_SEND_ITEM_KEY');
     const suppliedRoots = body.posts.map(p => p.value?.[0]?.id).filter(Boolean);
@@ -2035,7 +2045,8 @@ export class PostsService {
       if (editingOriginal?.sendIntentId && !creationReplay) {
         if (!this._sendCoordinator || !userId || body.posts.length !== 1) throw new BadRequestException('SEND_EDIT_UNSAFE');
         let editMethod = editingOriginal.publishMethod ?? undefined;
-        if (post.publishMethod) {
+        if (post.value[0]?.image?.some(media => media.storageType === 'local_opfs')) editMethod = 'EXTENSION';
+        else if (post.publishMethod) {
           try { editMethod = resolvePublishMethod({platform:post.providerIdentifier || (post.settings as any).__type,hasBoundIntegration:!!(post.integration?.id ?? editingOriginal.integrationId),choice:post.publishMethod}) === 'api' ? 'API' : 'EXTENSION'; }
           catch(error) { throw new BadRequestException((error as Error).message); }
         }
@@ -3050,6 +3061,10 @@ export class PostsService {
         }
         continue;
       }
+      if (hasLocalOpfsMedia(post.image)) {
+        failed.push({ id, code: 'LOCAL_VIDEO_CONTROLLED_REQUIRED', message: 'LOCAL_VIDEO_CONTROLLED_REQUIRED' });
+        continue;
+      }
       if (!isLegacyExecution(post.executionProtocol)) {
         failed.push({ id, code: 'ACCOUNT_BOUND_SEND_NOT_ENABLED', message: 'Account-bound sending is not enabled' });
         continue;
@@ -3145,14 +3160,22 @@ export class PostsService {
       const publishDate = newDate ? dayjs(newDate).toDate() : undefined;
       const publishNow = item.type === undefined ? undefined : item.type === 'now';
       const plannedReddit = post.operationPlanId && platform === 'reddit';
-      const queued = plannedReddit
-        ? await this._postRepository.schedulePostGroupToQueue(
-            orgId, post.group, publishMethod, publishDate, undefined, publishNow,
-            { id: post.id, settings: post.settings }
-          )
-        : publishNow === undefined
-          ? await this._postRepository.schedulePostGroupToQueue(orgId, post.group, publishMethod, publishDate)
-          : await this._postRepository.schedulePostGroupToQueue(orgId, post.group, publishMethod, publishDate, undefined, publishNow);
+      let queued: { count: number };
+      try {
+        queued = plannedReddit
+          ? await this._postRepository.schedulePostGroupToQueue(
+              orgId, post.group, publishMethod, publishDate, undefined, publishNow,
+              { id: post.id, settings: post.settings }
+            )
+          : publishNow === undefined
+            ? await this._postRepository.schedulePostGroupToQueue(orgId, post.group, publishMethod, publishDate)
+            : await this._postRepository.schedulePostGroupToQueue(orgId, post.group, publishMethod, publishDate, undefined, publishNow);
+      } catch (error) {
+        if (!(error instanceof BadRequestException) || error.message !== 'LOCAL_VIDEO_CONTROLLED_REQUIRED')
+          throw error;
+        failed.push({ id, code: error.message, message: error.message });
+        continue;
+      }
 
       if (!queued.count) {
         failed.push({ id, code: 'SCHEDULE_CONFLICT', message: 'Post changed before scheduling; reload and retry' });

@@ -192,6 +192,21 @@ const draft = (over: Partial<any>) => ({
 describe('PostsService.schedulePosts', () => {
   beforeEach(() => vi.restoreAllMocks());
 
+  it('reports an OPFS draft as blocked in Autonomous mode without queueing an API upload', async () => {
+    const { service, schedulePostGroupToQueue, startWorkflow } = makeService([draft({
+      providerIdentifier: 'youtube', integrationId: 'channel',
+      integration: { providerIdentifier: 'youtube', disabled: false },
+      image: '[{"storageType":"local_opfs"}]',
+    })]);
+    vi.spyOn(service, 'isControlled').mockResolvedValue(false);
+
+    const result = await service.schedulePosts('org-1', [{ id: 'p1', publishMethod: 'api' }]);
+
+    expect(result).toMatchObject({ scheduled: [], failed: [{ id: 'p1', code: 'LOCAL_VIDEO_CONTROLLED_REQUIRED' }] });
+    expect(schedulePostGroupToQueue).not.toHaveBeenCalled();
+    expect(startWorkflow).not.toHaveBeenCalled();
+  });
+
   it('extension post: flips to QUEUE(EXTENSION) and does NOT start Temporal', async () => {
     const { service, schedulePostGroupToQueue, startWorkflow } = makeService([
       draft({

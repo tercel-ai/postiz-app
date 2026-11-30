@@ -40,7 +40,7 @@ const ctx: any = {
   monitoredChannels: [],
 };
 
-function build() {
+function build(scanConfig?: { getIngestMinScore: () => Promise<number> }) {
   const ingest = {
     recordScoreDistribution: vi.fn(),
     classifyIntents: vi.fn(async (p: any[]) => p),
@@ -57,7 +57,8 @@ function build() {
   };
   const activity = new EngageScanActivity(
     {} as any, {} as any, {} as any, {} as any, {} as any,
-    {} as any, {} as any, {} as any, {} as any, {} as any, {} as any
+    {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+    undefined, scanConfig as any
   );
   // Pre-seed the lazily-built shared pipeline so the fan-out uses this fake.
   (activity as any)._ingestService = ingest;
@@ -65,6 +66,15 @@ function build() {
 }
 
 describe('EngageScanActivity._fanOutToOrg — TTL gate', () => {
+  it('uses the configured score before classification in the workflow path', async () => {
+    const getIngestMinScore = vi.fn(async () => 105);
+    const { activity, ingest } = build({ getIngestMinScore });
+    await (activity as any)._fanOutToOrg(ctx, [rawPost(new Date())]);
+    expect(getIngestMinScore).toHaveBeenCalledOnce();
+    expect(ingest.classifyIntents).not.toHaveBeenCalled();
+    expect(ingest.persistOpportunities).not.toHaveBeenCalled();
+  });
+
   it('drops an expired post before classification, telemetry and hit counts', async () => {
     const { activity, ingest } = build();
     await (activity as any)._fanOutToOrg(ctx, [

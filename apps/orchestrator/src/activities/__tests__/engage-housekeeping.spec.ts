@@ -20,6 +20,8 @@ function build(
     orphanTtlDays?: number;
     live?: { keywords: Set<string>; targets: Set<string> };
     deleted?: { deleted: number; examined: number };
+    lowScoreRetentionDays?: number;
+    listMinScore?: number;
   } = {}
 ) {
   const updateMany = vi.fn(async () => ({ count: 0 }));
@@ -27,6 +29,7 @@ function build(
   // Stale-reply sweep reads candidates before writing and the closed rows after.
   const postFindMany = vi.fn(async () => [] as any[]);
   const notify = vi.fn(async () => true);
+  const deleteStaleLowScoreOpportunities = vi.fn(async (_cutoff: Date, _minScore: number) => 3);
   const getLiveScanUnitKeys = vi.fn(async () => ({
     keywords: new Set<string>(),
     targets: new Set<string>(),
@@ -46,8 +49,10 @@ function build(
     {
       getOpportunityTtlDaysMap: vi.fn(async () => ttl),
       getScanCursorOrphanTtlDays: vi.fn(async () => cursors.orphanTtlDays ?? 30),
+      getLowScoreRetentionDays: vi.fn(async () => cursors.lowScoreRetentionDays ?? 30),
+      getListDefaultMinScore: vi.fn(async () => cursors.listMinScore ?? 10),
     } as any,
-    { getLiveScanUnitKeys, deleteOrphanedScanCursors } as any,
+    { getLiveScanUnitKeys, deleteOrphanedScanCursors, deleteStaleLowScoreOpportunities } as any,
     { notify } as any
   );
   return {
@@ -58,8 +63,39 @@ function build(
     notify,
     getLiveScanUnitKeys,
     deleteOrphanedScanCursors,
+    deleteStaleLowScoreOpportunities,
   };
 }
+
+describe('EngageHousekeepingActivity low-score cleanup', () => {
+  it('uses the configured retention period and default feed score', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = new Date('2026-11-26T00:00:00Z');
+      vi.setSystemTime(now);
+      const { activity, deleteStaleLowScoreOpportunities } = build({}, {
+        lowScoreRetentionDays: 45,
+        listMinScore: 10,
+      });
+      await activity.runDueMaintenanceJobs();
+      expect(deleteStaleLowScoreOpportunities).toHaveBeenCalledWith(
+        new Date(now.getTime() - 45 * DAY),
+        10
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([{ lowScoreRetentionDays: 0 }, { listMinScore: 0 }])(
+    'skips cleanup with %j',
+    async (settings) => {
+      const { activity, deleteStaleLowScoreOpportunities } = build({}, settings);
+      await activity.runDueMaintenanceJobs();
+      expect(deleteStaleLowScoreOpportunities).not.toHaveBeenCalled();
+    }
+  );
+});
 
 /** The stale-queued-reply sweep's call for one platform. */
 function replyCallFor(postUpdateMany: any, platform: string) {

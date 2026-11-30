@@ -113,3 +113,22 @@ describe('EngageController ingest quota gate', () => {
     );
   });
 });
+
+
+describe('Reddit capability observation scope', () => {
+  it.each(['organization', 'user'])('rejects a changed %s before writing', mismatch => {
+    const controller = Object.create(EngageController.prototype) as any;
+    controller._engageService = { reportRedditChannelCapability: vi.fn() };
+    const body = { subreddit: 'test', expectedOrganizationId: mismatch === 'organization' ? 'other' : 'org1',
+      expectedUserId: mismatch === 'user' ? 'other' : 'user1' };
+    expect(() => controller.reportRedditChannelCapability(ORG, body, { id: 'user1' })).toThrow('REDDIT_CAPABILITY_OWNER_CHANGED');
+    expect(controller._engageService.reportRedditChannelCapability).not.toHaveBeenCalled();
+  });
+  it('accepts a matching scope and legacy unscoped observations', () => {
+    const controller = Object.create(EngageController.prototype) as any;
+    controller._engageService = { reportRedditChannelCapability: vi.fn() };
+    controller.reportRedditChannelCapability(ORG, { subreddit: 'test', expectedOrganizationId: 'org1', expectedUserId: 'user1' }, { id: 'user1' });
+    controller.reportRedditChannelCapability(ORG, { subreddit: 'test' }, { id: 'user1' });
+    expect(controller._engageService.reportRedditChannelCapability).toHaveBeenCalledTimes(2);
+  });
+});

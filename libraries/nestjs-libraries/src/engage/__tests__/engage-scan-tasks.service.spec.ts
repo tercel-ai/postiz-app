@@ -70,6 +70,7 @@ function build(opts: {
     // Resolves `settings.operation_plan.allowed_platforms || ENGAGE_SUPPORTED_PLATFORMS`
     // in prod; the mock lets a test drive the effective allowlist directly.
     getSupportedScanPlatforms: vi.fn(async () => opts.scanPlatforms ?? ['x', 'reddit']),
+    getIngestMinScore: vi.fn(async () => 60),
   };
   const entitlement = { getScanIntervalHours: vi.fn(async () => 6) };
 

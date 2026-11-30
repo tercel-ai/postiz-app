@@ -13,9 +13,12 @@ const findManyCharges = vi.fn();
 const findManyOpps = vi.fn();
 const countOpps = vi.fn();
 const updateMany = vi.fn();
+const countStates = vi.fn(async (_query: unknown) => 0);
+const groupStates = vi.fn(async (_query: unknown) => []);
+const transaction = vi.fn();
 
 /** EngageRepository with only the four models this triage touches wired up. */
-function buildRepo(): EngageRepository {
+function buildRepo(scanConfig?: { getListDefaultMinScore: () => Promise<number> }): EngageRepository {
   const opportunity = {
     model: {
       engageOpportunity: {
@@ -27,7 +30,11 @@ function buildRepo(): EngageRepository {
     },
   };
   const oppState = {
-    model: { engageOpportunityState: { findMany: findManyStates } },
+    model: { engageOpportunityState: {
+      findMany: findManyStates,
+      count: countStates,
+      groupBy: groupStates,
+    } },
   };
   const sentReply = {
     model: { engageSentReply: { findMany: findManyReplies } },
@@ -47,10 +54,12 @@ function buildRepo(): EngageRepository {
     unused, // _integration
     unused, // _integrationProject
     unused, // _post
-    unused, // _tx
+    { model: { $transaction: transaction } } as never,
     unused, // _scanCursor
     unused, // _keywordInitialScan
-    billingRecord as never
+    billingRecord as never,
+    undefined,
+    scanConfig as never
   );
 }
 
@@ -59,7 +68,81 @@ beforeEach(() => {
   findManyReplies.mockResolvedValue([]);
   findManyStates.mockResolvedValue([]);
   findManyCharges.mockResolvedValue([]);
+  findManyOpps.mockResolvedValue([]);
   deleteMany.mockResolvedValue({ count: 0 });
+  transaction.mockImplementation(async (run) => run({
+    engageOpportunity: { findMany: findManyOpps, deleteMany },
+    engageOpportunityState: { findMany: findManyStates },
+    engageSentReply: { findMany: findManyReplies },
+    billingRecord: { findMany: findManyCharges },
+  }));
+});
+
+describe('default opportunity list score', () => {
+  it('applies the same configured threshold to total and breakdown, with an explicit zero override', async () => {
+    const getListDefaultMinScore = vi.fn(async () => 10);
+    const repo = buildRepo({ getListDefaultMinScore });
+    await repo.countOpportunities('org', {});
+    expect(countStates).toHaveBeenLastCalledWith({
+      where: expect.objectContaining({ score: { gte: 10 } }),
+    });
+    expect(groupStates).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ score: { gte: 10 } }),
+    }));
+    await repo.countOpportunities('org', { minScore: 0 });
+    expect(countStates).toHaveBeenLastCalledWith({
+      where: expect.objectContaining({ score: { gte: 0 } }),
+    });
+    expect(getListDefaultMinScore).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('periodic low-score cleanup', () => {
+  it('requires all project matches to be old, low-scored and inactive and preserves generation evidence', async () => {
+    const cutoff = new Date('2026-10-27T00:00:00Z');
+    findManyOpps.mockResolvedValue([
+      { id: 'unused' }, { id: 'history' }, { id: 'legacy' }, { id: 'reply' },
+    ]);
+    findManyStates.mockResolvedValue([
+      { opportunityId: 'unused', generationHistory: [] },
+      { opportunityId: 'history', generationHistory: [{ source: 'ai' }] },
+    ]);
+    findManyCharges.mockResolvedValue([{ relatedId: 'legacy' }]);
+    findManyReplies.mockResolvedValue([{ opportunityId: 'reply' }]);
+    deleteMany.mockResolvedValue({ count: 1 });
+    const eligible = {
+      createdAt: { lt: cutoff },
+      postPublishedAt: { lt: cutoff },
+      sentReplies: { none: {} },
+      referencedByPosts: { none: {} },
+      states: { some: {}, none: { OR: [
+        { status: { notIn: ['EXPIRED', 'DISMISSED'] } },
+        { score: { gte: 10 } },
+        { createdAt: { gte: cutoff } },
+        { bookmarked: true },
+      ] } },
+    };
+
+    expect(await buildRepo().deleteStaleLowScoreOpportunities(cutoff, 10)).toBe(1);
+    expect(transaction).toHaveBeenCalledWith(
+      expect.any(Function), { isolationLevel: 'Serializable' }
+    );
+    expect(findManyOpps).toHaveBeenCalledWith(expect.objectContaining({ where: eligible }));
+    expect(findManyCharges).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ businessType: 'engage_reply' }),
+    }));
+    expect(deleteMany).toHaveBeenCalledWith({ where: { ...eligible, id: { in: ['unused'] } } });
+  });
+
+  it('checks the ledger again when a concurrent reservation forces a retry', async () => {
+    findManyOpps.mockResolvedValue([{ id: 'racing' }]);
+    findManyCharges.mockResolvedValue([{ relatedId: 'racing' }]);
+    transaction.mockRejectedValueOnce({ code: 'P2034' });
+
+    expect(await buildRepo().deleteStaleLowScoreOpportunities(new Date(0), 10)).toBe(0);
+    expect(transaction).toHaveBeenCalledTimes(2);
+    expect(deleteMany).not.toHaveBeenCalled();
+  });
 });
 
 describe('deleteOpportunitiesForAdmin — what is spared', () => {

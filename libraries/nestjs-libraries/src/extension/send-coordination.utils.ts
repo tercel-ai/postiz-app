@@ -142,6 +142,59 @@ export async function sendTransaction<T>(
 
 
 export const SEND_PREPARATION_LIMIT_MS = 30 * 60_000;
+export const LOCAL_VIDEO_OCCUPANCY_MS = 120_000;
+export const LOCAL_VIDEO_OPERATION_LIMIT_MS = 2 * 60 * 60_000;
+
+export interface LocalOpfsVideo {
+  storageType: 'local_opfs';
+  localAssetId: string;
+  ownerNodeId: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  coverUrl?: string;
+}
+
+function storedPostMedia(image: string | null | undefined) {
+  try {
+    const media = JSON.parse(image ?? '[]');
+    return Array.isArray(media) ? media : [];
+  } catch {
+    return [];
+  }
+}
+
+export function hasLocalOpfsMedia(image: string | null | undefined): boolean {
+  return storedPostMedia(image).some(item => item?.storageType === 'local_opfs');
+}
+
+export function localOpfsVideo(image: string | null | undefined): LocalOpfsVideo | undefined {
+  const media = storedPostMedia(image);
+  const item = media.length === 1 ? media[0] : undefined;
+  if (item?.storageType !== 'local_opfs' ||
+      typeof item.localAssetId !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(item.localAssetId) ||
+      typeof item.ownerNodeId !== 'string' || !item.ownerNodeId.trim() || item.ownerNodeId.length > 128 ||
+      typeof item.fileName !== 'string' || !item.fileName.trim() || item.fileName.length > 255 ||
+      typeof item.mimeType !== 'string' || item.mimeType.length > 128 ||
+      !Number.isSafeInteger(item.fileSize) || item.fileSize <= 0) return;
+  return item as LocalOpfsVideo;
+}
+
+export function isLongLocalVideoExecution(execution: SendExecution): boolean {
+  if (execution.kind !== 'EXTENSION' || execution.platform !== 'youtube' || execution.action !== 'POST' ||
+      (execution.context as { authorizationMode?: string } | null)?.authorizationMode !== 'NATIVE_FLOW_V1' ||
+      !Array.isArray(execution.payload) || execution.payload.length !== 1) return false;
+  const { image } = execution.payload[0] as { image?: string };
+  return !!localOpfsVideo(image);
+}
+
+function localVideoOccupancySegments(segments: SendSegment[], now: Date, execution: SendExecution): SendSegment[] {
+  if (execution.leaseExpiresAt > now) return [];
+  return segments.filter(segment =>
+    ['AUTHORIZED', 'UNKNOWN'].includes(segment.status) && segment.authorizedAt && segment.permitHash && segment.submitBefore
+  );
+}
 // X must round-trip the grant and load its composer before it can consume the permit.
 export const X_THREAD_MIN_PERMIT_MS = 30_000;
 
@@ -235,7 +288,8 @@ export async function uncertainWriterExpiredIn(
     organizationId: execution.organizationId, executionId: execution.id,
   } });
   return !!expiredXDraftBoundary(execution, segments, now) || expiredUnexposedPartialThread(execution, segments, now) ||
-    expiredPermitSegments(segments, now).some(segment => segment.status === 'UNKNOWN');
+    (isLongLocalVideoExecution(execution) ? localVideoOccupancySegments(segments, now, execution) : expiredPermitSegments(segments, now))
+      .some(segment => segment.status === 'UNKNOWN');
 }
 
 /** Clear only an expired reconciliation mutex, preserving the original task and held quota. */
@@ -257,7 +311,8 @@ export async function releaseExpiredAccountWriterIn(
     where: { organizationId: account.organizationId, executionId: execution.id },
   });
   const draftBoundary = expiredXDraftBoundary(execution, segments, now);
-  const permits = draftBoundary
+  const localVideo = isLongLocalVideoExecution(execution);
+  const permits = localVideo ? localVideoOccupancySegments(segments, now, execution) : draftBoundary
     ? segments.filter(segment => ['AUTHORIZED', 'UNKNOWN'].includes(segment.status) && segment.submitBefore)
     : expiredPermitSegments(segments, now);
   const continuation = expiredSender ? await pacedXThreadContinuation(tx, execution, segments, account, now) : undefined;
@@ -280,7 +335,8 @@ export async function releaseExpiredAccountWriterIn(
 
   // A submit may have happened just before the permit expired, regardless of how uncertainty was recorded.
   const nextWriteNotBefore = draftBoundary ? confirmationCooldown(account, draftBoundary, execution.gapMs ?? 0) : permits.length
-    ? confirmationCooldown(account, new Date(Math.max(...permits.map(segment => segment.submitBefore!.getTime()))), execution.gapMs)
+    ? confirmationCooldown(account, new Date(localVideo ? execution.leaseExpiresAt.getTime() :
+        Math.max(...permits.map(segment => segment.submitBefore!.getTime()))), execution.gapMs)
     : account.nextWriteNotBefore;
   const changed = await tx.accountWriteState.updateMany({ where: {
     id: account.id, organizationId: account.organizationId,

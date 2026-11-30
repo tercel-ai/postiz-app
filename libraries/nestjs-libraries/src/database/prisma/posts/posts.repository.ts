@@ -3,7 +3,7 @@ import { SendModeService } from '../../../extension/send-mode.service';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { isLegacyExecution, legacyExecutionWhere } from '../../../extension/legacy-execution';
 import { PrismaRepository, PrismaTransaction } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
-import { sendHash, sendTransaction } from '../../../extension/send-coordination.utils';
+import { hasLocalOpfsMedia, sendHash, sendTransaction } from '../../../extension/send-coordination.utils';
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { Post as PostBody } from '@gitroom/nestjs-libraries/dtos/posts/create.post.dto';
 import { APPROVED_SUBMIT_FOR_ORDER, Post, Prisma, PublishMethod, State } from '@prisma/client';
@@ -2317,6 +2317,8 @@ export class PostsRepository {
         : state !== 'draft' || admissionMode === 'AUTONOMOUS'
           ? await this._sendModes.assertAutonomousIn(tx, orgId)
           : await this._sendModes.lockModeIn(tx, orgId);
+      if (mode.mode !== 'CONTROLLED' && body.value.some(value => value.image?.some(media => media.storageType === 'local_opfs')))
+        throw new BadRequestException('LOCAL_VIDEO_CONTROLLED_REQUIRED');
       if (!admissionMode && state === 'draft') {
         restrictToUnclaimedDrafts = !!(mode.transition || mode.legacyDrain);
       }
@@ -3574,6 +3576,7 @@ export class PostsRepository {
         executionProtocol: true,
         sendIntentId: true,
         settings: true,
+        image: true,
         providerIdentifier: true,
         operationPlanId: true,
         // The send path already persisted on the post — an explicit choice the
@@ -3889,6 +3892,8 @@ export class PostsRepository {
       !post.intervalInDays && (!post.releaseId || (publishNow && post.releaseId.startsWith('ext_') && !!post.claimedAt));
     if (!root || !safe(root)) throw new ConflictException('LEGACY_SCHEDULE_NOT_RESCHEDULABLE');
     const chain = await tx.post.findMany({ where: { organizationId, group: root.group, deletedAt: null } });
+    if (chain.some(post => hasLocalOpfsMedia(post.image)))
+      throw new BadRequestException('LOCAL_VIDEO_CONTROLLED_REQUIRED');
     if (!chain.length || chain.some(post => !safe(post) || post.projectId !== root.projectId ||
         post.providerIdentifier !== root.providerIdentifier)) throw new ConflictException('LEGACY_SCHEDULE_NOT_RESCHEDULABLE');
     const reachable = new Set([root.id]);
@@ -3943,6 +3948,9 @@ export class PostsRepository {
       });
     }
     const model = tx?.post ?? this._post.model.post;
+    const draftWhere: Prisma.PostWhereInput = {
+      organizationId, group, state: State.DRAFT, deletedAt: null, AND: [legacyExecutionWhere()],
+    };
     if (expectedRedditDraft) {
       // The parent call uses the existing autonomous serializable transaction.
       // Recheck that the ready settings still belong to the root before changing the group.
@@ -3953,15 +3961,15 @@ export class PostsRepository {
       });
       if (!original) return { count: 0 };
     }
-    const schedulingRows = publishNow !== undefined || publishDate ? await model.findMany({ where: { organizationId, group, state: State.DRAFT, deletedAt: null, AND: [legacyExecutionWhere()] }, select: { id: true, parentPostId: true, sendTarget: true } }) : [];
+    const updateDispatch = publishNow !== undefined || !!publishDate;
+    const schedulingRows = await model.findMany({
+      where: updateDispatch ? draftWhere : { ...draftWhere, image: { contains: '"local_opfs"' } },
+      select: { id: true, parentPostId: true, sendTarget: true, image: true },
+    });
+    if (schedulingRows.some(post => hasLocalOpfsMedia(post.image)))
+      throw new BadRequestException('LOCAL_VIDEO_CONTROLLED_REQUIRED');
     const result = await model.updateMany({
-      where: {
-        organizationId,
-        AND: [legacyExecutionWhere()],
-        group,
-        state: State.DRAFT,
-        deletedAt: null,
-      },
+      where: draftWhere,
       data: {
         state: State.QUEUE,
         publishMethod,
@@ -3979,7 +3987,7 @@ export class PostsRepository {
       if (cleared.count !== 1) throw new ConflictException('SEND_DRAFT_CHANGED');
     }
     const requestedAt = publishNow ? publishDate ?? new Date() : null;
-    if (result.count) for (const row of schedulingRows) {
+    if (result.count && updateDispatch) for (const row of schedulingRows) {
       const changed = await model.updateMany({
         where: { id: row.id, organizationId, group, state: State.QUEUE, deletedAt: null, AND: [legacyExecutionWhere()], sendTarget: { equals: row.sendTarget ?? Prisma.AnyNull } },
         data: { sendTarget: withPublishNowRequestedAt(row.sendTarget, !row.parentPostId ? requestedAt : null) },

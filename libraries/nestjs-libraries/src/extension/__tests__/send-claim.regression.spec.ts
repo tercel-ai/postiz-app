@@ -820,6 +820,22 @@ it.each(['UNKNOWN'])('requires duplicate-risk acknowledgement before retrying an
   expect(await f.service.retryUnconfirmedReply('org', 'user', old.executionId, 'reply', { ...request, confirmDuplicateRisk: true })).toMatchObject({ status: 'requeued' });
 });
 
+it('does not repeatedly claim an uncertain Reddit Post awaiting Flair selection', async () => {
+  const f = fixture(); await f.create('old');
+  const old = (await f.claim('initial', 'old')).items[0];
+  await f.executions.draftExposure(auth, old.executionId, 0, old.leaseToken);
+  await f.executions.outcome(auth, old.executionId, 0, old.leaseToken, { status: 'unknown', eventId: 'unknown' });
+  const intent = f.db.rows('sendIntent')[0];
+  intent.platform = 'reddit'; intent.context = { redditFlairSelectionExecutionId: old.executionId };
+  f.db.rows('post')[0].providerIdentifier = 'reddit';
+  vi.setSystemTime(new Date(sendNow.getTime() + 180_000));
+  await expect(f.service.rescheduleQueuedPost('org', 'old', 'user', new Date(), 0, 1, true,
+    { integrationId: 'account', requestId: 'post-now' })).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+  for (let i = 0; i < 3; i++) expect((await f.claim(`retry-poll-${i}`, 'old')).items).toEqual([]);
+  expect(f.db.rows('sendExecution')).toHaveLength(1);
+  expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'RECONCILING', activeExecutionId: old.executionId });
+});
+
 it('commits a late no-permit receipt after an attended absence review', async () => {
   const f = fixture(); await f.create('old'); const old = (await f.claim('old', 'old')).items[0];
   await f.executions.draftExposure(auth, old.executionId, 0, old.leaseToken);

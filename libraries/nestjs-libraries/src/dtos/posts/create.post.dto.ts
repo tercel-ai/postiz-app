@@ -19,7 +19,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { MediaDto } from '@gitroom/nestjs-libraries/dtos/media/media.dto';
+import { PostMediaDto } from '@gitroom/nestjs-libraries/dtos/media/media.dto';
 import {
   allProviders,
   type AllProvidersSettings,
@@ -52,9 +52,9 @@ export class PostContent {
   delay: number;
 
   @IsArray()
-  @Type(() => MediaDto)
+  @Type(() => PostMediaDto)
   @ValidateNested({ each: true })
-  image: MediaDto[];
+  image: PostMediaDto[];
 }
 
 export class Post {
