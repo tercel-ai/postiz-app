@@ -476,8 +476,15 @@ export class SendExecutionService {
           executionId_segmentIndex: { executionId: id, segmentIndex: index },
         },
       });
-      if (body.failureCode && (!isLongLocalVideoExecution(execution) || body.lastPhase !== 'PREPARED' || segment.permitHash))
-        throw new ConflictException('STOP_CONFIRMATION_REQUIRED');
+      if (body.failureCode) {
+        const redditFlairStop = body.failureCode === 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' &&
+          execution.kind === 'EXTENSION' && execution.platform === 'reddit' && execution.action === 'POST' &&
+          index === 0 && Array.isArray(execution.payload) && execution.payload.length === 1;
+        const localVideoStop = body.failureCode === 'LOCAL_MEDIA_MISSING' && isLongLocalVideoExecution(execution);
+        if ((!redditFlairStop && !localVideoStop) || body.lastPhase !== 'PREPARED' || segment.permitHash ||
+            (redditFlairStop && (segment.authorizedAt || segment.submitBefore)))
+          throw new ConflictException('STOP_CONFIRMATION_REQUIRED');
+      }
       if (!segment.permitHash && (segment.result as { status?: string } | null)?.status === 'draft_exposed')
         throw new ConflictException('EXPOSED_DRAFT_REQUIRES_REVIEW');
       const at = new Date(body.executorStoppedAt);

@@ -2852,6 +2852,10 @@ export class PostsService {
         p.integration?.providerIdentifier ||
         settings.__type;
       const segmentGap = segmentGaps[platform as PublishPlatform];
+      const redditTarget = platform === 'reddit' ? settings.subreddit?.[0]?.value : undefined;
+      const flairLabel = [redditTarget?.flairLabel, redditTarget?.flair?.name].find(
+        value => typeof value === 'string' && value.trim());
+      const flairId = redditTarget?.flair?.id;
       return {
         id: p.id,
         publishNowRequestedAt: readPublishNowRequestedAt(p.sendTarget)?.toISOString() ?? null,
@@ -2874,17 +2878,9 @@ export class PostsService {
         // silently swallowed by publish.runner's caller — the post stayed in
         // QUEUE and was re-offered every cycle without ever publishing.
         subreddit: settings.subreddit?.[0]?.value?.subreddit || undefined,
-        // Reddit post flair as a LABEL, not an id — the extension matches it
-        // against the options Reddit renders on the submit page (see
-        // PublishPostItem.flairLabel). Absent for every other platform.
-        ...(settings.subreddit?.[0]?.value?.flairLabel
-          ? { flairLabel: settings.subreddit[0].value.flairLabel }
-          : {}),
-        // Whether this community was OBSERVED to force flair. Lets the executor
-        // skip a submit that is guaranteed to bounce — see
-        // PublishPostItem.flairRequired. Absent for every other platform, and
-        // absent here too when nothing has been observed.
-        ...(settings.subreddit?.[0]?.value?.flairRequired
+        ...(flairLabel ? { flairLabel } : {}),
+        ...(typeof flairId === 'string' && flairId.trim() ? { flairId } : {}),
+        ...(redditTarget?.flairRequired === true || redditTarget?.is_flair_required === true
           ? { flairRequired: true }
           : {}),
         // Dev.to tags. settings.tags holds DevToSettingsDto's {value,label}

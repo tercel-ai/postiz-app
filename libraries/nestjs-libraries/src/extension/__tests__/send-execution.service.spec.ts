@@ -332,7 +332,19 @@ describe('preparation leases and immutable browser payloads', () => {
 });
 
 describe('review regressions: stopped and revoked executors', () => {
- it('accepts the same unstarted stop receipt after the first response was lost', async () => {
+ it('rejects a Reddit Flair stop code for a claimed X post', async () => {
+  const { db, executions, claim } = fixture();
+  const item = await claim();
+  await expect(executions.stop(auth, item.executionId, 0, item.leaseToken, {
+    eventId: 'invalid-flair-stop', journalDigest: sendHash('journal'), permitHash: '',
+    lastPhase: 'PREPARED', noPendingSubmit: true, executorStoppedAt: now.toISOString(),
+    failureCode: 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED',
+  })).rejects.toThrow('STOP_CONFIRMATION_REQUIRED');
+  expect(db.rows('sendExecution')[0].status).toBe('RESERVED');
+  expect(db.rows('sendSegment')[0].status).toBe('PENDING');
+});
+
+it('accepts the same unstarted stop receipt after the first response was lost', async () => {
   const { claim, executions, db } = fixture(); const item = await claim();
   const stop = { eventId: 'stop-before-start', journalDigest: sendHash('journal'), permitHash: '', lastPhase: 'PREPARED', noPendingSubmit: true as const, executorStoppedAt: now.toISOString() };
   await executions.stop(auth, item.executionId, 0, item.leaseToken, stop);

@@ -6,7 +6,7 @@ import { SendModeService } from './send-mode.service';
 import { redditPlanScheduleBlock } from '../engage/reddit-plan-readiness';
 import { readRedditCapability } from '../engage/reddit-channel-capability';
 import { isRuleObservationFresh, normalizeSubreddit } from '../database/prisma/operation-plan/reddit-target-resolver';
-import { hasSavedRedditFlairSelection, readRedditTargetPending, readSavedRedditSubreddit } from '../engage/reddit-pending-target';
+import { readRedditTargetPending } from '../engage/reddit-pending-target';
 import { clearRedditPlanSchedulePending, hasLegacyRedditFlairResolution, hasRedditPlanSchedulePending } from '../engage/reddit-pending-target';
 import { CONTROLLED_SEND_PLATFORMS, CONTROLLED_REPLY_PLATFORMS, canonicalControlledPlatform, controlledReplySettings, hasControlledReplyTarget } from './controlled-platforms';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
@@ -66,7 +66,7 @@ export interface SendActor {
   observedAt?: string;
 }
 export interface SendOutcome {
-  failureCode?: 'LOCAL_MEDIA_MISSING';
+  failureCode?: 'LOCAL_MEDIA_MISSING' | 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED';
   eventId: string;
   status: 'confirmed' | 'unknown' | 'definitely_not_submitted';
   platformId?: string;
@@ -2629,6 +2629,10 @@ export class SendCoordinatorService {
           (segment.submitBefore && segment.submitBefore > now)
         )
           reject('STOP_CONFIRMATION_REQUIRED');
+        const redditFlairStop = outcome.failureCode === 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' &&
+          execution.kind === 'EXTENSION' && execution.action === 'POST' && execution.platform === 'reddit' &&
+          index === 0 && Array.isArray(execution.payload) && execution.payload.length === 1 &&
+          segment.status === 'PENDING' && !segment.permitHash && !segment.authorizedAt && !segment.submitBefore;
         await this.quotas.settle(tx, org, execution.id, index, false, now);
         await tx.sendSegment.update({
           where: { id: segment.id },
@@ -2644,6 +2648,10 @@ export class SendCoordinatorService {
             status: 'FAILED_FINAL',
             activeExecutionId: null,
             revision: { increment: 1 },
+            ...(redditFlairStop ? { context: sendJson({
+              ...(intent.context as Record<string, unknown> | null),
+              redditFlairSelectionExecutionId: execution.id,
+            }) } : {}),
           },
         });
         await tx.accountWriteState.updateMany({
@@ -2652,9 +2660,9 @@ export class SendCoordinatorService {
         });
         await tx.post.updateMany({
           where: { organizationId: org, id: segment.postId, releaseId: null, releaseURL: null },
-          data: { state: 'ERROR', error: isLongLocalVideoExecution(execution) && segment.status === 'PENDING' &&
-            outcome.failureCode === 'LOCAL_MEDIA_MISSING'
-            ? 'LOCAL_MEDIA_MISSING' : 'SEND_DEFINITELY_NOT_SUBMITTED' },
+          data: { state: 'ERROR', error: redditFlairStop ? 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED'
+            : isLongLocalVideoExecution(execution) && segment.status === 'PENDING' && outcome.failureCode === 'LOCAL_MEDIA_MISSING'
+              ? 'LOCAL_MEDIA_MISSING' : 'SEND_DEFINITELY_NOT_SUBMITTED' },
         });
       } else if (outcome.status === 'unknown') {
         if (unpermittedUnknown) await tx.accountWriteState.update({ where: { id: account.id }, data: { activeExecutionId: execution.id } });
@@ -3030,7 +3038,11 @@ export class SendCoordinatorService {
       segments.every(segment => segment.status === 'NOT_SUBMITTED' &&
         (segment.result as { status?: string; stopped?: boolean } | null)?.status === 'definitely_not_submitted' &&
         (segment.result as { stopped?: boolean } | null)?.stopped === true);
-    if ((!stoppedFlairReview && (!uncertain || intent.activeExecutionId !== execution.id)) || execution.leaseExpiresAt > now ||
+    const stoppedBeforeFlairPermit = stoppedFlairReview && segments.every(segment =>
+      !segment.submitBefore && !segment.authorizedAt && !segment.permitHash &&
+      (segment.result as { failureCode?: string } | null)?.failureCode === 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED');
+    if ((!stoppedFlairReview && (!uncertain || intent.activeExecutionId !== execution.id)) ||
+        (!stoppedBeforeFlairPermit && execution.leaseExpiresAt > now) ||
         (requireIdleAccount && account.activeExecutionId && account.activeExecutionId !== execution.id))
       reject('SEND_POST_REVIEW_NOT_SETTLED');
     return account;
@@ -3131,18 +3143,21 @@ export class SendCoordinatorService {
         const chosen = body.redditFlair;
         const root = posts[0];
         const subreddit = normalizeSubreddit(chosen.subreddit);
+        let settings: any;
+        try { settings = JSON.parse(root.settings ?? ''); } catch { reject('REDDIT_FLAIR_RECOVERY_CHANGED'); }
+        const targets = settings?.subreddit;
+        const target = Array.isArray(targets) ? (targets.length === 1 ? targets[0]?.value : undefined) : settings;
+        const saved = { id: String(target?.flair?.id ?? ''), name: String(target?.flair?.name ?? ''), label: String(target?.flairLabel ?? '') };
         if (reply || execution.platform !== 'reddit' || posts.length !== 1 ||
-            chosen.reviewedNotSent !== true || !subreddit || subreddit !== normalizeSubreddit(readSavedRedditSubreddit(root.settings)) ||
-            (hasSavedRedditFlairSelection(root.settings) && !chosen.expectedFlair) || readRedditTargetPending(root.settings))
+            chosen.reviewedNotSent !== true || !subreddit || typeof target?.subreddit !== 'string' ||
+            subreddit !== normalizeSubreddit(target.subreddit) ||
+            (Object.values(saved).some(value => value.trim()) && !chosen.expectedFlair) || readRedditTargetPending(root.settings))
+          reject('REDDIT_FLAIR_RECOVERY_CHANGED');
+        const expected = chosen.expectedFlair;
+        if (expected && (saved.id !== expected.id || saved.name !== expected.name || saved.label !== expected.label))
           reject('REDDIT_FLAIR_RECOVERY_CHANGED');
         if (chosen.selectionRequired) {
-          let settings: any;
-          try { settings = JSON.parse(root.settings ?? ''); } catch { reject('REDDIT_FLAIR_RECOVERY_CHANGED'); }
-          const target = settings?.subreddit?.[0]?.value;
-          const saved = { id: String(target?.flair?.id ?? ''), name: String(target?.flair?.name ?? ''), label: String(target?.flairLabel ?? '') };
-          if (!chosen.expectedFlair || !Array.isArray(settings?.subreddit) || settings.subreddit.length !== 1 || !target ||
-              saved.id !== chosen.expectedFlair.id || saved.name !== chosen.expectedFlair.name || saved.label !== chosen.expectedFlair.label)
-            reject('REDDIT_FLAIR_RECOVERY_CHANGED');
+          if (!expected) reject('REDDIT_FLAIR_RECOVERY_CHANGED');
           await this.assertControlledIn(tx, org);
           await tx.sendIntent.update({ where: { id: intent.id }, data: {
             context: sendJson({ ...(intent.context as Record<string, unknown> | null), redditFlairSelectionExecutionId: executionId }),
@@ -3169,18 +3184,16 @@ export class SendCoordinatorService {
           } });
           return { flairSelectionRequired: true as const };
         }
-        let settings: any;
-        try { settings = JSON.parse(root.settings ?? ''); } catch { reject('REDDIT_FLAIR_RECOVERY_CHANGED'); }
-        const target = settings?.subreddit?.[0]?.value;
-        if (!target || !Array.isArray(settings.subreddit) || settings.subreddit.length !== 1) reject('REDDIT_FLAIR_RECOVERY_CHANGED');
-        if (chosen.expectedFlair) {
-          const existing = { id: String(target.flair?.id ?? ''), name: String(target.flair?.name ?? ''), label: String(target.flairLabel ?? '') };
-          if (existing.id !== chosen.expectedFlair.id || existing.name !== chosen.expectedFlair.name || existing.label !== chosen.expectedFlair.label ||
-              (chosen.flairLabel !== null && (!chosen.flairId || !/^[a-z0-9-]{1,36}$/i.test(chosen.flairId))))
+        delete target.flairSelectionConfirmed;
+        if (expected) {
+          if (chosen.flairLabel !== null && (!chosen.flairId || !/^[a-z0-9-]{1,36}$/i.test(chosen.flairId)))
             reject('REDDIT_FLAIR_RECOVERY_CHANGED');
           delete target.flair;
           delete target.flairLabel;
-          if (chosen.flairLabel !== null) target.flair = { id: chosen.flairId, name: chosen.flairLabel };
+          if (chosen.flairLabel !== null) {
+            target.flair = { id: chosen.flairId, name: chosen.flairLabel };
+            if (chosen.selectionConfirmed === true) target.flairSelectionConfirmed = true;
+          }
         }
         if (target.flair && !String(target.flair.id ?? '').trim() && !String(target.flair.name ?? '').trim())
           delete target.flair;

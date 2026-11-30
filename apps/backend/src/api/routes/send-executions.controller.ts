@@ -247,7 +247,7 @@ export class SendProtocolController {
       sendingMode: state.mode, modeRevision: state.revision,
       autonomousAllowed: state.autonomousAllowed,
       controlledDrain: Boolean(state.controlledDrain?.remainingCount),
-      redditCapabilityScope: true,
+      redditCapabilityScope: true, redditFlairPreflightStop: true,
       cachedActorPreflight: true, sessionBoundActors: true,
       sessionBoundPlatforms: CONTROLLED_SEND_PLATFORMS.filter(platform => platform !== 'youtube'),
       localVideoPublishing: controlled,

@@ -571,19 +571,23 @@ describe('Reddit owner recovery with a selected flair', () => {
 });
 
 describe('user-selected Reddit flair during uncertain owner retry', () => {
-  async function fixture(savedName?: string) {
+  async function fixture(savedName?: string, beforeSubmit = false, flat = false) {
     const f = setupSend();
     await f.create('root', 'EXTENSION');
     const post = f.db.rows('post')[0];
     post.providerIdentifier = 'reddit';
-    post.settings = JSON.stringify({ __type: 'reddit', subreddit: [{ value: { subreddit: 'test', title: 'Title', type: 'self', is_flair_required: false, ...(savedName ? { flair: { id: '', name: savedName } } : {}) } }] });
+    const value = { subreddit: 'test', title: 'Title', type: 'self', is_flair_required: false,
+      ...(savedName ? { flair: { id: '', name: savedName } } : {}) };
+    post.settings = JSON.stringify({ __type: 'reddit', ...(flat ? value : { subreddit: [{ value }] }) });
     f.db.rows('sendIntent')[0].platform = 'reddit';
     const execution = await f.service.reserveApi('org', 'root', 'reddit-original', sendNow);
-    await f.service.authorizeApiSegment('org', execution.id, 0, { id: '123', idNamespace: 'x.rest_id' }, sendNow);
-    await f.service.apiOutcome('org', execution.id, 0, { eventId: 'unknown-reddit', status: 'unknown', evidence: 'Unknown' }, sendNow);
+    if (!beforeSubmit) {
+      await f.service.authorizeApiSegment('org', execution.id, 0, { id: '123', idNamespace: 'x.rest_id' }, sendNow);
+      await f.service.apiOutcome('org', execution.id, 0, { eventId: 'unknown-reddit', status: 'unknown', evidence: 'Unknown' }, sendNow);
+    }
     Object.assign(f.db.rows('sendExecution')[0], { kind: 'EXTENSION', extensionNodeId: 'node' });
     f.db.seed('extensionNode', { id: 'node', organizationId: 'org', registeredByUserId: 'user' });
-    vi.setSystemTime(new Date(sendNow.getTime() + 180000));
+    if (!beforeSubmit) vi.setSystemTime(new Date(sendNow.getTime() + 180000));
     const observedAt = new Date().toISOString();
     f.db.seed('engageTrackedAccount', { id: 'channel', organizationId: 'org', platform: 'reddit', username: 'test', metadata: { reddit: {
       flairs: [{ label: 'Discussion' }, { label: 'Question' }], flairTemplates: [{ id: 'new-id', label: 'Discussion' }, { id: 'question-id', label: 'Question' }], flairsObservedAt: observedAt, flairRequired: true, flairRequiredObservedAt: observedAt,
@@ -671,6 +675,49 @@ describe('user-selected Reddit flair during uncertain owner retry', () => {
     expect(f.db.rows('sendIntent')[0]).toMatchObject({ status:'RECONCILING', activeExecutionId:f.execution.id,
       context: { redditFlairSelectionExecutionId:f.execution.id } });
     expect(f.db.rows('sendMutationReceipt')).toHaveLength(0);
+  });
+  it.each([undefined, 'Discussion'])('accepts the original flat Reddit target in the existing selection notice and retry (saved: %s)', async savedName => {
+    const f = await fixture(savedName, false, true);
+    const post = f.db.rows('post')[0];
+    const originalSettings = post.settings;
+    Object.assign(f.body.redditFlair, { flairLabel: null, selectionRequired: true, expectedFlair: { id: '', name: savedName ?? '', label: '' } });
+    await expect(f.submit()).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+    expect(post.settings).toBe(originalSettings);
+    Object.assign(f.body, { requestId: 'flat-reddit-choice', expectedResolutionRevision: f.db.rows('sendExecution')[0].resolutionRevision });
+    Object.assign(f.body.redditFlair, { flairLabel: 'Discussion', flairId: 'new-id', selectionConfirmed: true, selectionRequired: false });
+    const result = await f.submit();
+    expect(result).toMatchObject({ status: 'QUEUED' });
+    expect(JSON.parse(f.db.rows('post')[0].settings)).toMatchObject({
+      subreddit: 'test', title: 'Title', flair: { id: 'new-id', name: 'Discussion' }, flairSelectionConfirmed: true,
+    });
+    expect(f.db.rows('sendSegment')[0].status).toBe('UNKNOWN');
+    await expect(f.submit()).resolves.toEqual(result);
+    expect(f.db.rows('sendMutationReceipt')).toHaveLength(1);
+  });
+
+  it('parks a Reddit preflight stop for immediate Flair selection without requeueing it', async () => {
+    const f = await fixture(undefined, true);
+    const original = f.db.rows('sendExecution')[0];
+    const receipt = { eventId: 'flair-preflight-stop', status: 'definitely_not_submitted' as const,
+      stopped: true, evidence: 'Preparation stopped before authorization',
+      failureCode: 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' as const };
+    const stop = () => f.db.$transaction((tx: any) => f.service.outcomeIn(tx, original, 0, receipt, new Date()));
+    await stop();
+    await stop();
+    expect(original.leaseExpiresAt.getTime()).toBeGreaterThan(Date.now());
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'FAILED_FINAL', activeExecutionId: null,
+      context: { redditFlairSelectionExecutionId: original.id } });
+    expect(f.db.rows('sendSegment')[0]).toMatchObject({ status: 'NOT_SUBMITTED', result: receipt });
+    expect(f.db.rows('accountWriteState')[0].activeExecutionId).toBeNull();
+    await expect(f.service.postReview('org', 'user', original.id, 'root')).resolves.toMatchObject({ canRetryUnconfirmed: true });
+    await expect(f.submit()).rejects.toThrow('REDDIT_FLAIR_OPTIONS_CHANGED');
+    Object.assign(f.body.redditFlair, { flairId: 'new-id', expectedFlair: { id: '', name: '', label: '' }, selectionConfirmed: true });
+    const queued = await f.submit();
+    expect(queued).toMatchObject({ status: 'QUEUED' });
+    // The same request must replay its receipt even after the marker was cleared.
+    await expect(f.submit()).resolves.toEqual(queued);
+    expect(f.db.rows('sendSegment')[0].status).toBe('NOT_SUBMITTED');
+    expect(f.db.rows('sendMutationReceipt')).toHaveLength(1);
   });
   it('records a deferred selection requirement after the original stop arrives first', async () => {
     const f = await fixture('Discussion');

@@ -358,6 +358,17 @@ describe('PostsService.getDuePublishPosts', () => {
     expect(due[0].flairLabel).toBe('Discussion');
   });
 
+  it('forwards an explicit Reddit Flair saved in the nested template fields', async () => {
+    const settings = JSON.stringify({ subreddit: [{ value: {
+      subreddit: 'test', title: 'Title', flairLabel: '', is_flair_required: true,
+      flair: { id: 'original-template-id', name: 'Discussion' },
+    } }] });
+    const { svc } = makeService({ rows: [{ id: 'post', content: 'body', image: '[]', settings,
+      title: 'Title', publishDate: new Date('2026-07-01T00:00:00Z'), providerIdentifier: 'reddit', integration: null }] });
+    const { due } = await svc.getDuePublishPosts('org-1');
+    expect(due[0]).toMatchObject({ flairId: 'original-template-id', flairLabel: 'Discussion', flairRequired: true });
+  });
+
   it('forwards the resolved legacy Flair revision for browser admission', async () => {
     const settings = JSON.stringify({ redditLegacyFlairResolution: true, subreddit: [{ value: {
       subreddit: 'test', title: 'Title', flairLabel: 'Discussion', flairRequired: true,

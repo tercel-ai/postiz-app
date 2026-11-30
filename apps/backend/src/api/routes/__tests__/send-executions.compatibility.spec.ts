@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { validateSync } from 'class-validator';
 import { StartSendDto } from '@gitroom/nestjs-libraries/extension/send-execution.dto';
 import { SendExecutionsController } from '../send-executions.controller';
