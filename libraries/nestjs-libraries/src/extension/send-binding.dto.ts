@@ -6,6 +6,7 @@ import {
   ValidationOptions,
 } from 'class-validator';
 import { EXTENSION_PUBLISHABLE_PLATFORMS } from '@gitroom/helpers/extension/post-publish';
+import { CONTROLLED_SEND_PLATFORMS, CONTROLLED_REPLY_PLATFORMS } from './controlled-platforms';
 
 export type SendAction = 'POST' | 'REPLY';
 export interface SendingAccountInput {
@@ -24,13 +25,13 @@ export function isAccountBindingMap(
   return validBindingMap(value, true);
 }
 
-function validBindingMap(value: unknown, requireRevision: boolean): boolean {
+function validBindingMap(value: unknown, requireRevision: boolean, platforms: readonly string[] = EXTENSION_PUBLISHABLE_PLATFORMS): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const entries = Object.entries(value);
-  if (entries.length > EXTENSION_PUBLISHABLE_PLATFORMS.length) return false;
+  if (entries.length > platforms.length) return false;
   return entries.every(([platform, raw]) => {
     if (
-      !(EXTENSION_PUBLISHABLE_PLATFORMS as readonly string[]).includes(platform)
+      !platforms.includes(platform)
     )
       return false;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
@@ -72,7 +73,8 @@ export function isSendingAccountMap(
         items.every(
           ([action, choice]) =>
             ['POST', 'REPLY'].includes(action) &&
-            validBindingMap({ [platform]: choice }, false)
+            (action !== 'REPLY' || (CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(platform)) &&
+            validBindingMap({ [platform]: choice }, false, CONTROLLED_SEND_PLATFORMS)
         )
       );
     })

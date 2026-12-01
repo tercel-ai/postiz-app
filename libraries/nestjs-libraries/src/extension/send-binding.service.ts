@@ -7,7 +7,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { EXTENSION_PUBLISHABLE_PLATFORMS } from '@gitroom/helpers/extension/post-publish';
+import { CONTROLLED_SEND_PLATFORMS, CONTROLLED_REPLY_PLATFORMS } from './controlled-platforms';
 import { createHash } from 'node:crypto';
 import { PrismaService } from '../database/prisma/prisma.service';
 import { ProjectValidationService } from '../projects/project-validation.service';
@@ -381,7 +381,7 @@ export class SendBindingService {
           >
         >
       > = {};
-      for (const platform of EXTENSION_PUBLISHABLE_PLATFORMS) {
+      for (const platform of CONTROLLED_SEND_PLATFORMS) {
         accounts[platform] = {};
         for (const action of ['POST', 'REPLY'] as const) {
           const parent = global.find(
@@ -402,7 +402,9 @@ export class SendBindingService {
                 : 'ORGANIZATION'
               : 'UNBOUND',
             sourceRevision: id ? effective!.revision : null,
-            blockCode: id
+            blockCode: action === 'REPLY' && !(CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(platform)
+              ? 'CONTROLLED_PLATFORM_UNSUPPORTED'
+              : id
               ? accountBindingError(
                   byActor.get(id),
                   byRelation.get(id),

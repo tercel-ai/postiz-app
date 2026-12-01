@@ -989,6 +989,8 @@ server retry decision after a complete lookup supports absence.
 
 ## Controlled YouTube local-video execution
 
+YouTube POST defaults use the existing project or organization sending-account binding API. The account defaults DTO and read response use the controlled sending platform catalog, while YouTube REPLY remains unsupported. This is a backend compatibility fix: deploy the updated backend before the website attempts to save a YouTube default. Existing bindings require no migration.
+
 The website stores a single `local_opfs` media reference in the original Post. The reference contains its installation owner, asset ID and file metadata. The YouTube claim transaction authenticates the node before checking that the public node ID equals the owner in the frozen content. Other nodes leave the Post queued. Post status returns `LOCAL_VIDEO_OWNER_OFFLINE` through the existing timing reason once the Post is due and the owner is offline.
 
 Only Post attachments accept an OPFS reference. Provider settings, including a remote YouTube thumbnail, keep the existing remote media validation. Controlled YouTube enqueue requires explicit visibility and an explicit made-for-kids choice. This applies to saved drafts and content requeued through the edit or retry paths. Incomplete settings return `YOUTUBE_VIDEO_SETTINGS_REQUIRED` before the Post enters the queue. Autonomous draft scheduling checks the stored attachments under the mode lock and returns `LOCAL_VIDEO_CONTROLLED_REQUIRED` for a local video.

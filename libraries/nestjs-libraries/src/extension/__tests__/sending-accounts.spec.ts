@@ -64,6 +64,26 @@ function setup() {
 }
 
 describe('independent sending account resources', () => {
+  it('accepts YouTube post defaults without enabling YouTube replies', async () => {
+    const payload = (action: string) => plainToInstance(SaveSendingAccountsDto, {
+      accounts: { youtube: { [action]: { integrationId: 'youtube-channel' } } }, requestId: 'youtube-save',
+    });
+    expect(await validate(payload('POST'))).toEqual([]);
+    expect((await validate(payload('REPLY'))).length).toBeGreaterThan(0);
+  });
+  it('saves and reads a YouTube post default through the existing account bindings', async () => {
+    const { service, db } = setup();
+    const youtube = { ...actor, id: 'yt1', providerIdentifier: 'youtube', internalId: 'UC1234567890123456789012', identityNamespace: 'youtube.channel_id' };
+    db.integrationProject.findFirst.mockResolvedValue({ disabled: false, engageEnabled: true, integration: youtube });
+    const saved = await service.saveDefaults('org', 'user', { accounts: { youtube: { POST: { integrationId: 'yt1' } } }, requestId: 'youtube-save' }, 'project');
+    expect(saved.bindings).toMatchObject([{ platform: 'youtube', action: 'POST', integrationId: 'yt1' }]);
+    db.projectSendBinding.findMany.mockResolvedValue([{ platform: 'youtube', action: 'POST', integrationId: 'yt1', revision: 1 }]);
+    db.integration.findMany.mockResolvedValue([youtube]);
+    db.integrationProject.findMany.mockResolvedValue([{ integrationId: 'yt1', disabled: false, engageEnabled: true }]);
+    const defaults = await service.getDefaults('org', 'user', 'project');
+    expect(defaults.accounts.youtube.POST).toMatchObject({ effectiveIntegrationId: 'yt1', source: 'PROJECT', blockCode: null });
+    expect(defaults.accounts.youtube.REPLY?.blockCode).toBe('CONTROLLED_PLATFORM_UNSUPPORTED');
+  });
   it('accepts account choices without client revisions', async () => {
     expect(await validate(plainToInstance(SaveSendingAccountsDto, {
       accounts: { x: { POST: { integrationId: 'x1' }, REPLY: { integrationId: null } } }, requestId: 'save',
