@@ -42,7 +42,7 @@ POST /projects/{projectId}/operation-plans
 Content-Type: application/json
 ```
 
-Creates or returns the operation plan for one completed Aisee task. `taskId` is the idempotency key for the organization: a retry with the same `taskId`, `projectId`, date range, and platform set returns the same plan without regenerating content or charging again.
+Creates an operation plan for a completed Aisee task. Within the organization, a request reuses an existing plan when the task, project, UTC start and end instants, and platform set all match. Reuse skips generation and a new charge. The same task can have other plans for different windows or platform sets.
 
 **Generation is asynchronous.** On the real (non-`dryRun`) path the endpoint persists a stub row and returns it **immediately** with `status: "GENERATING"` and empty content (`contentItems`, `engagePolicies`, `data` not yet filled). LLM generation and billing then run in a background job that advances the row `GENERATING → BILLING_PENDING → READY` (or a terminal failure). Clients take the returned `id` and **poll [`GET /operation-plans/{id}`](#get-operation-plan-overview)** until `status` reaches a terminal state — do not treat the POST response as the finished plan. (`dryRun` is the exception: it runs generation inline and returns the finished preview in one call.)
 
@@ -58,7 +58,7 @@ Creates or returns the operation plan for one completed Aisee task. `taskId` is 
 |---|---|---|---|
 | `dryRun` | `"true"` \| `"1"` | off | **Preview mode.** Runs input validation, task resolution, and LLM generation + plan validation, then returns the generated plan **without** billing, persistence, or Post materialization. Use it to eyeball generation quality (and estimated token usage) before committing credits + DB rows. The LLM call still runs (real token cost to the platform), but **no user credit is deducted and nothing is written**. Any other value = the real flow. |
 
-> **Dry-run response.** Same shape as the normal response plus `"dryRun": true`, `"status": "PREVIEW"`, `"id": null` (not persisted), and `"estimatedUsage"` — the **summed** token usage across the whole generation: the main structured-output call **plus every content-shrink call** (see [Billing & token accounting](#billing--token-accounting)). If the task already has a persisted plan, dry-run returns that existing plan read-only (with `dryRun: true`) — it never regenerates, reconciles billing, or re-materializes.
+> **Dry-run response.** Same shape as the normal response plus `"dryRun": true`, `"status": "PREVIEW"`, `"id": null` (not persisted), and `"estimatedUsage"` — the **summed** token usage across the whole generation: the main structured-output call **plus every content-shrink call** (see [Billing & token accounting](#billing--token-accounting)). If a persisted plan matches every input used for idempotency, dry-run returns that existing plan read-only (with `dryRun: true`) — it never regenerates, reconciles billing, or re-materializes.
 
 ### Request Body
 
@@ -69,6 +69,8 @@ Creates or returns the operation plan for one completed Aisee task. `taskId` is 
 | `endAt` | string | Yes | UTC ISO 8601 instant. Must be after `startAt`. |
 | `platforms` | string[] | Yes | Non-empty list of requested platforms. Each must pass the `operation_plan.allowed_platforms` admin allowlist (empty allowlist = no restriction). A connected OAuth integration is **not** required — publishing is by-platform via the plugin, so a platform without an integration still yields DRAFT posts with a null `integrationId`. |
 | `keywords` | string[] | No | Curated Engage keyword set for the plan's reply policies. When non-empty, these are used verbatim as the candidate keywords. When omitted or empty, the generator falls back — in priority order — to the AI-analyzed `result.code_web_analyzer.keywords` (semantic, analysis-derived), then to `product_snapshot.keywords` (short SEO/brand tags). Each keyword the generator actually targets is created as an `EngageKeyword` on the persist path (see the `keywordTargets` note below). |
+| `executionRoutes` | object | No | Initial mapping of supported platform and `POST`/`REPLY` action to `{ integrationId: string | null }`. See [Update Operation Plan Execution Routes](#update-operation-plan-execution-routes). |
+
 
 ```json
 {
@@ -108,7 +110,7 @@ Creates or returns the operation plan for one completed Aisee task. `taskId` is 
 }
 ```
 
-**Completed shape.** Once the background job reaches `READY`, the same fields are populated. You get this exact (flat) shape by **re-POSTing the same `taskId`** — the request is idempotent and returns the existing plan in whatever status it currently holds, so a repeat POST of an already-finished task returns the full plan below directly. (To *poll* for readiness use `GET /operation-plans/{id}`, which returns a different `{ plan, posts, engageStats }` envelope — see [Get Operation Plan Overview](#get-operation-plan-overview) — not this flat record.)
+**Completed shape.** Once the background job reaches `READY`, the same fields are populated. You get this exact (flat) shape by **re-POSTing the same task, project, window and platform set** — the request is idempotent and returns the existing plan in whatever status it currently holds, so a matching repeat POST for an already-finished plan returns the full plan below directly. (To *poll* for readiness use `GET /operation-plans/{id}`, which returns a different `{ plan, posts, engageStats }` envelope — see [Get Operation Plan Overview](#get-operation-plan-overview) — not this flat record.)
 
 ```json
 {
@@ -283,7 +285,6 @@ These are **synchronous** rejections raised during request validation (task reso
 | `402` | `INSUFFICIENT_CREDIT` | The organization cannot be charged for generation. |
 | `404` | `TASK_NOT_FOUND` | Task is missing, belongs to a different Aisee user, or belongs to a different project. |
 | `409` | `TASK_NOT_READY` | Task is not completed or has no usable result. |
-| `409` | `TASK_ALREADY_PLANNED` | The same task already has a plan with different project/range/platform inputs. |
 | `503` | `AISEE_UNAVAILABLE` | Aisee task lookup is unavailable. |
 | `503` | `OPERATION_PLAN_UNAVAILABLE` | Required generation or billing dependencies are not configured. |
 
@@ -331,6 +332,24 @@ generated, or between plans), never a `404`. Follow up with
 > resolves the project's active one server-side.
 
 ---
+
+## Update Operation Plan Execution Routes
+
+```http
+POST /projects/{projectId}/operation-plans/{id}/execution-routes
+Content-Type: application/json
+```
+
+Updates the plan's saved sending routes and explicitly selected drafts. The caller needs access to the active project and account-bound sending must be enabled.
+
+| Field | Type | Description |
+|---|---|---|
+| `executionRoutes` | object | Map each supported platform and `POST` or `REPLY` action to `{ integrationId: string | null }`. |
+| `expectedRevision` | integer | Current plan execution revision used for optimistic concurrency. |
+| `drafts` | array | Up to 500 distinct drafts with `id` and `expectedRouteRevision`. Drafts must still be editable. |
+| `requestId` | string, optional | Idempotency key for the route update. Reusing the same key with the same payload reuses the recorded result. |
+
+The response contains `executionRevision`, `executionRoutes`, and `updatedDraftIds`. A stale plan or draft revision is a conflict. The endpoint returns `503 PROJECT_ACCOUNT_BINDINGS_DISABLED` when the capability is disabled.
 
 ## Get Operation Plan Overview
 
@@ -531,7 +550,7 @@ Existing settings are preserved on backend boot. For example, if the database co
 
 When updating through `PUT /admin/settings/operation_plan.platform_cadence`, send `{ "type": "json", "value": { ... } }`; the stored value is the platform map, not the GET response's `{ key, value }` envelope. PUT still replaces the stored map: send only the overrides you intend to persist. Saving the entire effective GET map makes its fallback entries explicit database overrides. Updates affect subsequent GET responses and generation calls, not content already generated or an idempotent request returning an existing plan.
 
-**Save and apply.** After PUT succeeds, each new plan generation reads the setting again (no cadence cache) and forwards the saved `cadence`, `citationWeight`, and `notes` for its requested platforms as `platformPlaybook`. This applies to dry-run previews and newly created asynchronous plans. Use a new task to test the update: repeating a task that already has a plan returns that plan without regenerating it. An asynchronous generation already started keeps the rules resolved for that request; saving new rules does not rewrite an in-flight or completed plan. Removing a platform override from the saved map restores its default on the next generation.
+**Save and apply.** After PUT succeeds, each new plan generation reads the setting again (no cadence cache) and forwards the saved `cadence`, `citationWeight`, and `notes` for its requested platforms as `platformPlaybook`. This applies to dry-run previews and newly created asynchronous plans. Use a new task or a different valid window or platform set to test the update. Retrying the original request reuses the existing plan. An asynchronous generation already started keeps the rules resolved for that request; saving new rules does not rewrite an in-flight or completed plan. Removing a platform override from the saved map restores its default on the next generation.
 
 Publishing frequency is separate from Engage reply pacing (`engagePolicies[].targetRepliesPerDay` / `dailyTargets`). Changing `platform_cadence` does not set a daily reply quota. Likewise, `operation_plan.max_thread_parts` limits follow-ups **per thread**, not threads per week. Inspect a new task's `dryRun` preview to see the actual per-platform counts produced for the requested range.
 
@@ -608,12 +627,7 @@ Check `plan.data` (goal), `posts` (DRAFT, each carrying `projectId` + `settings.
 
 ### 4. Idempotency
 
-`taskId` is the idempotency key (`UNIQUE(organizationId, taskId)`):
-
-- **Same** `taskId` + same params → returns the existing plan instantly (no LLM call, no second charge; same `id`/`billingTransactionId`/`creditAmount`).
-- Same `taskId` + **different** range/platforms → `409 TASK_ALREADY_PLANNED`.
-
-To generate a genuinely new plan, use a different source task — or delete the existing `OperationPlan` row in a test DB.
+`OperationPlan` has a non-unique index on `(organizationId, taskId)`. Requests with the same task, project, UTC start/end instants and platform set reuse the same plan. The platform order has no effect. A new window or platform set can create another plan for the same task. Billing is idempotent per plan under `operation_plan:{id}`.
 
 ### Troubleshooting
 
