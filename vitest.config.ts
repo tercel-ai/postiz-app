@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import path from 'path';
 
 export default defineConfig({
@@ -22,5 +22,13 @@ export default defineConfig({
     globals: false,
     environment: 'node',
     setupFiles: ['dotenv/config'],
+    // Keep the default test command offline and exclude the frozen extension.
+    exclude: [
+      ...configDefaults.exclude,
+      'apps/extension/**',
+      '**/*.sql.spec.ts',
+      '**/probe-flairs.spec.ts',
+      '**/engage-normalize-sql-parity.spec.ts',
+    ],
   },
 });
