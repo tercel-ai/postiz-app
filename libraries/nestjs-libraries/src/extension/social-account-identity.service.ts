@@ -84,6 +84,7 @@ export interface IdentityOptions {
   maxChannels?: number | null;
   handle?: string;
   name?: string;
+  nameObserved?: true;
   legacyProof?: {
     integrationId: string;
     credentialHash: string;
@@ -263,12 +264,15 @@ export class SocialAccountIdentityService {
         !Array.isArray(account.metadata)
           ? account.metadata
           : {};
+      const observedName = options.source === 'EXTENSION' && options.nameObserved === true
+        ? options.name?.trim() : undefined;
       const updated = await tx.integration.update({
         where: { id: account.id, organizationId: org },
         data: {
           identityNamespace: identity.namespace,
           internalId: identity.id,
           ...(canRestore && account.deletedAt ? { deletedAt: null } : {}),
+          ...(observedName ? { name: observedName } : {}),
           ...(options.handle?.trim() ? { profile: options.handle.trim() } : {}),
           metadata: {
             ...metadata,

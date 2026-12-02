@@ -38,6 +38,14 @@ The two frontend integration documents remain in `aisee-app/docs` and focus on f
 
 “Not part of this integration” does not remove existing functionality or change permissions. The table classifies integration responsibilities; controllers and services remain authoritative for authorization.
 
+All controlled browser platforms report through `POST /integrations/extension-session`.
+A fresh verified actor report with `nameObserved: true` replaces the matched
+integration's `name` with the nonblank name read in that probe. Blank, cached,
+replayed or unmarked names preserve the existing value. Older clients use the
+existing report contract and can still synchronize handles. The optional flag
+is compatible with older servers. The account keeps its ID and bindings, and
+`sending-context` returns the stored fields through its existing contract.
+
 ## Safety Information Retained by the Frontend
 
 Requirements differ by API. Enqueuing a saved Reply needs only `sentReplyId` and optional `integrationId`. The backend prevents duplicates using the original draft/task and uses the content currently stored on the server for the first enqueue; the frontend does not supply a revision or request identifier. Post creation, Project default saves, and mode saves still carry identifiers or revisions automatically according to their own contracts. Do not remove those fields globally or add them indiscriminately to every request. The frontend preserves original record IDs and business `allowedActions`, distinguishes request retries from another send attempt, and never creates new content to bypass an outcome awaiting confirmation.

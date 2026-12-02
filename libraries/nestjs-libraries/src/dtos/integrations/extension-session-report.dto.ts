@@ -58,6 +58,11 @@ export class ExtensionSessionPlatformDto {
   @MaxLength(256)
   name?: string;
 
+  /** This live actor probe read the supplied name from the platform. */
+  @IsOptional()
+  @Equals(true)
+  nameObserved?: true;
+
   /**
    * Avatar url as the extension read it from the platform, http(s) only. Used
    * to picture a channel CREATED from this report, and to backfill one whose

@@ -568,6 +568,7 @@ export class ExtensionNodeService {
             maxChannels: creation.maxChannels,
             handle: entry.handle,
             name: entry.name,
+            nameObserved: entry.nameObserved,
             ...(entry.accountRecovery
               ? {
                   extensionRecovery: {

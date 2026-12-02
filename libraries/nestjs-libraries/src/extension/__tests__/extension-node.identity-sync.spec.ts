@@ -66,6 +66,37 @@ function fixture() {
   return { db, service, report };
 }
 describe('terminal identity synchronization', () => {
+  it.each([
+    { platform: 'youtube', id: 'UC1234567890123456789012', identityNamespace: 'youtube.channel_id', handle: 'tercelyi', evidenceKind: 'LIVE_PAGE_ACTOR' },
+    { platform: 'x', id: '123', identityNamespace: 'x.rest_id', handle: 'alice', evidenceKind: 'LIVE_COOKIE_ID' },
+  ])('updates the stored $platform name on each fresh explicit name observation', async (actor) => {
+    const f = fixture();
+    const integrationId = 'existing-account';
+    f.db.seed('integration', {
+      id: integrationId, organizationId: 'org', providerIdentifier: actor.platform,
+      type: 'social', internalId: actor.id, identityNamespace: actor.identityNamespace,
+      name: actor.id, profile: actor.handle,
+    });
+
+    await f.report('node-a', { ...actor, name: 'unmarked name' });
+    expect(f.db.rows('integration')[0].name).toBe(actor.id);
+
+    const refreshed = await f.report('node-a', { ...actor, name: actor.handle, nameObserved: true });
+    expect(refreshed.results[0]).toMatchObject({ integrationId, verificationStatus: 'VERIFIED' });
+    expect(f.db.rows('integration')[0].name).toBe(actor.handle);
+
+    await f.report('node-b', { ...actor, name: '  New Name  ', nameObserved: true, probeId: 'rename' });
+    await f.report('node-b', { ...actor, name: 'replayed name', nameObserved: true, probeId: 'rename' });
+    await f.report('node-b', { ...actor, name: 'cached name', nameObserved: true, evidenceKind: 'CACHED' });
+    await f.report('node-b', { ...actor, name: 'unmarked name' });
+    await f.report('node-b', { ...actor, name: '  ', nameObserved: true });
+    expect(f.db.rows('integration')).toMatchObject([{
+      id: integrationId, internalId: actor.id, identityNamespace: actor.identityNamespace,
+      name: 'New Name', profile: actor.handle,
+    }]);
+    expect(f.db.rows('accountWriteState')).toHaveLength(0);
+  });
+
   it('registers a Toutiao account without enrolling it for sending', async () => {
     const f = fixture();
     const result: any = await f.report('node-a', { platform: 'toutiao', id: '1234567890123456', identityNamespace: 'toutiao.user_id', handle: '1234567890123456', name: '示例用户', evidenceKind: 'LIVE_PAGE_ACTOR' });
