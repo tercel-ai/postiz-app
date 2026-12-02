@@ -2,7 +2,7 @@
 
 Updated: 2026-10-23.
 
-Based on the [account, content uniqueness, and extension node binding design](project-account-extension-node-binding-design.md), this document compares the runtime models, call relationships, and code responsibilities before and after the upgrade across `postiz-app`, `aisee-browser-extension`, and `aisee-app`.
+Based on the [account, content uniqueness, and extension node binding design](../../aisee-dev-workspace/architecture/project-account-extension-node-binding-design.md), this document compares the runtime models, call relationships, and code responsibilities before and after the upgrade across `postiz-app`, `aisee-browser-extension`, and `aisee-app`.
 
 “Single-node” here means that the previous business flow treated the current browser extension as the executor for a send. It does not mean that only one extension could be installed. Multiple browser instances could exist, but they lacked unified account-level node coordination, one-shot submission permits, and content uniqueness protection across executors.
 

@@ -10,8 +10,8 @@ Updated: 2026-10-20. This index supports integration across the backend, extensi
 | [aisee-app frontend integration guide](../../aisee-app/docs/aisee-app-multi-node-integration.md) | Page changes, call order, code entry points, and acceptance criteria |
 | [aisee-app frontend API reference](../../aisee-app/docs/aisee-app-multi-node-integration-reference.md) | Actual frontend business calls, field sources, and response handling; not the complete backend protocol |
 | [Organization sending modes](organization-sending-modes.md) | System capability, organization state machine, transition safeguards, platform-write receipts, and exception handling |
-| [Account and node design](project-account-extension-node-binding-design.md) | Account binding, node and execution protocols, concurrency, permits, quotas, and storage design |
-| [Optional account selection policy](project-account-optional-identity-implementation.md) | REQUIRED/OPTIONAL, first-claim binding, and server-side safeguards |
+| [Account and node design](../../aisee-dev-workspace/architecture/project-account-extension-node-binding-design.md) | Account binding, node and execution protocols, concurrency, permits, quotas, and storage design |
+| [Optional account selection policy](../../aisee-dev-workspace/architecture/project-account-optional-identity-implementation.md) | REQUIRED/OPTIONAL, first-claim binding, and server-side safeguards |
 | [Administration page](../../aisee-manage/app/pages/post/config/sending/index.tsx) | Display and modification of the system capability switch and account selection policy |
 
 The two frontend integration documents remain in `aisee-app/docs` and focus on frontend delivery. Backend design stays in its owning repository; frontend developers should not have to infer the current call order from historical protocols.
@@ -310,7 +310,7 @@ Deploy the backend before repacking/reloading the extension. Older clients that 
 
 `diagnose-send-attempts.ts` runs locally against the configured PostgreSQL connection; it does not call the backend HTTP API. After validating `DATABASE_URL`, the script passes that exact URL as the Prisma datasource override. A generated client may contain an embedded test datasource, so its implicit default is not proof that the operator-selected remote database is used. The script performs bounded ORM reads only and never repairs, requeues or submits content. Initialization and query failures print safe Prisma error categories, including `errorCode` on initialization errors, without printing connection URLs, credentials or raw queries. Local TCP reachability and a client initialization failure can therefore describe different targets until this explicit override is applied. Verification: the repaired CLI completed a scoped read against the explicitly verified remote `aisee_postiz_dev` database. The focused diagnostic suite passed 36 tests; the full permitted backend suite passed 5483 tests with 0 failures and 15 existing skips. Frozen `apps/extension/**` and the two documented database-dependent test files remain excluded. The diagnostic script and tests passed their isolated TypeScript check. No business records were changed.
 
-The extension's [Chrome verification record](../../aisee-browser-extension/docs/native-browser-verification-2026-11-12.md)
+The extension's [Chrome verification record](../../aisee-dev-workspace/reviews/native-browser-verification-2026-11-12.md)
 distinguishes a verified new LinkedIn Post from DOM-only checks and Medium's CDN
 403 failure. Medium now waits for its empty article editor before requesting
 backend preparation or consuming local permission; an absent editor settles via

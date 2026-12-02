@@ -204,5 +204,5 @@ depth stay behind `more` stubs (we count only the first level, by design).
   vote fuzzing, not a sync bug.
 - Related: [sync-metrics-script.md](./sync-metrics-script.md),
   [reddit-loid-waf-bypass.md](./reddit-loid-waf-bypass.md),
-  `scripts/engage-diagnose-x-reply.ts`, and `tech-design.md` →
+  `scripts/engage-diagnose-x-reply.ts`, and `../../../aisee-dev-workspace/architecture/engage-tech-design.md` →
   "Metric fields & the token fallback chain".

@@ -1,7 +1,7 @@
 # Engage Feature Manifest
 
 **Project**: AISEE Engage  
-**Source**: `docs/engage/tech-design.md`  
+**Source**: `../../../aisee-dev-workspace/architecture/engage-tech-design.md`  
 **Generated**: 2026-05-20  
 **Decision**: SPLIT — 9 sub-features, sequential + parallel execution  
 

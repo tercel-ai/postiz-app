@@ -28,7 +28,7 @@ Modules with a dedicated, parameter-level API reference:
 | Settings | [settings-module.md](./settings-module.md) | `/settings/*` key-value store |
 | Admin | [admin-api.md](./admin-api.md) | `/admin/settings` + `/admin/ai-pricing` |
 | Admin — AI pricing | [ai-pricing-module.md](./ai-pricing-module.md) | AI cost/pricing model behind `/admin/ai-pricing` |
-| Billing / credits | [aisee-integration.md](./aisee-integration.md) | Credit billing model behind `/billing` + `/stripe` |
+| Billing / credits | [aisee-integration.md](../../aisee-dev-workspace/architecture/aisee-integration.md) | Credit billing model behind `/billing` + `/stripe` |
 | Billing — what calls cost | [credits-api-billing.md](./credits-api-billing.md) | Per-endpoint credit cost, statement, running out, what is not charged |
 | Copilot / agents | [agents-module-technical-guide.md](./agents-module-technical-guide.md) | Agent graph behind `/copilot` |
 | DataTicks (internal) | [data-ticks-module.md](./data-ticks-module.md) | Analytics aggregation feeding the dashboards |
@@ -343,7 +343,7 @@ Ordinary web clients use business creation/enqueue APIs and do not obtain node c
 | POST | `/projects/:projectId/automation/replies` |
 
 ### [billing.controller.ts](../apps/backend/src/api/routes/billing.controller.ts) — `/billing`
-📖 credit model → [aisee-integration.md](./aisee-integration.md) · 📝 endpoint-level reference TODO
+📖 credit model → [aisee-integration.md](../../aisee-dev-workspace/architecture/aisee-integration.md) · 📝 endpoint-level reference TODO
 | Method | Path |
 | --- | --- |
 | GET | `/billing/check/:id` |
@@ -362,7 +362,7 @@ Ordinary web clients use business creation/enqueue APIs and do not obtain node c
 | GET | `/billing/crypto` |
 
 ### [stripe.controller.ts](../apps/backend/src/api/routes/stripe.controller.ts) — `/stripe`
-📝 Stripe webhook receiver. See [aisee-integration.md](./aisee-integration.md).
+📝 Stripe webhook receiver. See [aisee-integration.md](../../aisee-dev-workspace/architecture/aisee-integration.md).
 | Method | Path |
 | --- | --- |
 | POST | `/stripe/` |

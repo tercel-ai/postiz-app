@@ -1,8 +1,6 @@
 # Write-Path Limits — what bounds how much a subscriber can push in
 
-**Status**: all five gaps closed. Two follow-ups are noted inline (§5.4 needs
-`prisma db push`; drafts have no TTL, which the row cap bounds but does not
-solve).
+**Status**: all five gaps closed and schema migrations (`RiskControlTick`, `EngageScanCursor.claimedByOrgId`) are live in `schema.prisma`. Only remaining follow-up: drafts have no TTL (bounded by row cap).
 
 Every subscriber-facing write path in Postiz is one of three things: *governed*
 (a real server-side bound), *metered* (a charge that blocks when the balance runs
@@ -25,10 +23,10 @@ way engage data enters the system.
 |---|:--:|:--:|---|---|---|
 | `POST /engage/scan-tasks/ingest` | yes (intent) | yes | no | 300/h/user | **`engage_ingest_quota`** + array cap (500) |
 | `POST /engage/scan-posts/ingest` | yes (intent) | yes | no | 300/h/user | **`engage_ingest_quota`** + array cap (200) |
-| `POST /engage/opportunities/:id/draft` | yes | no (streamed) | **yes, up front** | 20/h/user | credit balance |
+| `POST /engage/opportunities/:id/draft` | yes | no (streamed) | **yes, up front** | 100/h/user (`engageDraft`) | credit balance |
 | engage reply send | no | yes | reply credits | — | monthly cap, per-poll cap, min gap, account daily cap, platform pacing |
 | `POST /engage/opportunities/:id/save-draft` | no | upsert, 1/opportunity | no | no | opportunity count (natural) |
-| `POST /engage/opportunities/:id/generate-post` | yes | yes | yes, **post-hoc on actual tokens** + pre-flight balance gate | 20/h/user | credit balance |
+| `POST /engage/opportunities/:id/generate-post` | yes | yes | yes, **post-hoc on actual tokens** + pre-flight balance gate | 100/h/user (`engageGeneratePost`) | credit balance |
 | `POST /posts/` type `schedule`/`now` | no | yes | overage, **post-hoc** | 300/h/user | ⚠️ subscription check only |
 | `POST /posts/` type `draft` | no | yes | no (free by design) | 300/h/user | live-DRAFT row cap |
 | `POST /posts/metrics/ingest` | no | updates only | no | no | array cap (100) |
@@ -118,12 +116,7 @@ generation is the one path here that legitimately bursts — the unattended loop
 cannot (maxPerPoll 1, minGapMinutes 25), but a person working a feed lands a
 day's worth inside an hour. It was 20, which is under that peak; a throttle
 tighter than the quota it guards (engage_reply_account_daily_cap, 50/account/day)
-only refuses requests the customer pays credits for. `engageGeneratePost` is MATCHED to it rather than
-measured: it has no frontend entry point yet, so 30 days of billing records show
-zero calls and there is nothing to tune it from. Matching the one path of the
-same shape beat inventing a third number — but it is the weakest of these values,
-and `scripts/analyze-write-limits.ts` now reports that endpoint separately so it
-can be set from its own data once the UI ships. The two may burst differently: a
+only refuses requests the customer pays credits for. `engageGeneratePost` was initially matched to `engageDraft` (100/h) before its frontend entry points shipped (now live in `aisee-app` via `turn-into-post-panel` and `dialog-create-post-rewrite`), and `scripts/analyze-write-limits.ts` reports that endpoint separately so it can be tuned from real usage data. The two may burst differently: a
 reply is clicked while working a feed, an original post tends to be composed
 deliberately.
 

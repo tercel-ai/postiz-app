@@ -7,8 +7,8 @@ X and Reddit. This is the entry point to all Engage docs.
 
 | Doc | Audience | What's in it |
 |-----|----------|--------------|
-| [`prd.md`](./prd.md) | Product | Requirements, goals, scope of the Engage module. |
-| [`tech-design.md`](./tech-design.md) | **Dev** | Architecture, the 5 Prisma models, Temporal workflows, scan/reply/metrics design. The authoritative engineering reference. |
+| [`prd.md`](../../../aisee-dev-workspace/prd/engage-prd.md) | Product | Requirements, goals, scope of the Engage module. |
+| [`tech-design.md`](../../../aisee-dev-workspace/architecture/engage-tech-design.md) | **Dev** | Architecture, the 5 Prisma models, Temporal workflows, scan/reply/metrics design. The authoritative engineering reference. |
 | [`api.md`](./api.md) | Dev / Integrators | All `/engage/*` REST endpoints with request/response shapes. |
 | [`../operation-plan-api.md`](../operation-plan-api.md) | Dev / Integrators | `POST /projects/{projectId}/operation-plans` and `GET /operation-plans/{id}` request/response contracts. |
 | [`config-response-reference.md`](./config-response-reference.md) | Dev / Frontend | Field-by-field reference for `GET /engage/config` — plan limits, usage, reply credits, scan timing. |
@@ -25,13 +25,13 @@ X and Reddit. This is the entry point to all Engage docs.
 | [`author-followers-null.md`](./author-followers-null.md) | Dev | Why `authorFollowers` was null on every X row — three independent causes, two fixed, one open. |
 | [`reference-post-generation.md`](./reference-post-generation.md) | **Dev** | Backend implemented, frontend not built: generate + save an original `Post` (account-less DRAFT) from a user-picked Engage opportunity as reference. `Post.referenceOpportunityId` + `settings.referenceOpportunity` attribution, single `POST /opportunities/:id/generate-post` call, output-side anti-plagiarism gate, dedicated billing subtype. |
 | [`write-path-limits.md`](./write-path-limits.md) | **Dev / Ops** | What bounds how much a subscriber can write: the per-org ingest ceiling (`engage_ingest_quota`) and its formula, a coverage matrix over every write path (ingest / reply / draft / post), the entitlement invariants, and the open gaps (free unlimited post drafts, unmetered reference-post generation, per-replica throttling). |
-| [`../project-scoped-post-engage-design.md`](../project-scoped-post-engage-design.md) | **Dev** | Postiz implementation requirements for project isolation, shared-scan fan-out, reply arbitration, quotas, APIs, UI, and migration. |
-| [`../aisee-live-geo-growth-plan.md`](../aisee-live-geo-growth-plan.md) | Dev / Integrators | Postiz integration contract for API-configured Aisee operation plans and variable-duration calendar materialization. |
+| [`../project-scoped-post-engage-design.md`](../../../aisee-dev-workspace/architecture/project-scoped-post-engage-design.md) | **Dev** | Postiz implementation requirements for project isolation, shared-scan fan-out, reply arbitration, quotas, APIs, UI, and migration. |
+| [`../aisee-live-geo-growth-plan.md`](../../../aisee-dev-workspace/prd/aisee-live-geo-growth-plan.md) | Dev / Integrators | Postiz integration contract for API-configured Aisee operation plans and variable-duration calendar materialization. |
 
 ## Where do I start?
 
 - **Deploying / launching Engage** → [`startup-checklist.md`](./startup-checklist.md)
-- **Understanding the design** → [`tech-design.md`](./tech-design.md)
+- **Understanding the design** → [`tech-design.md`](../../../aisee-dev-workspace/architecture/engage-tech-design.md)
 - **Calling the API** → [`api.md`](./api.md)
 - **Operating it day-to-day** (sync metrics, trigger scans, repair data) → [`scripts.md`](./scripts.md)
 - **Turning the server-side X scan off / moving X reads to the extension** → [`x-tab-only-migration.md`](./x-tab-only-migration.md)

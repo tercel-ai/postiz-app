@@ -358,4 +358,4 @@ pnpm exec ts-node --transpile-only scripts/test-proxy.ts "http://user:pass@host:
 - [`startup-checklist.md`](./startup-checklist.md) — deployment / cold-start / upgrade ops.
 - [`sync-metrics-script.md`](./sync-metrics-script.md) — detailed output walkthrough for `engage-sync-metrics.ts`.
 - [`reddit-loid-waf-bypass.md`](./reddit-loid-waf-bypass.md) — how Reddit public-JSON metric reads clear the WAF.
-- [`tech-design.md`](./tech-design.md) — architecture, data model, workflows.
+- [`tech-design.md`](../../../aisee-dev-workspace/architecture/engage-tech-design.md) — architecture, data model, workflows.

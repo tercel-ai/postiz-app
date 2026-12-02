@@ -1,6 +1,11 @@
 # `authorFollowers` is null on every X opportunity
 
-`EngageOpportunity.authorFollowers` is null across the board on X rows, which
+> **Status: RESOLVED (historical incident & invariant record).**
+> - Cause 1 is fixed in `aisee-browser-extension/src/utils/executor/x.parse.ts` (`FOLLOWER_KEYS`).
+> - Cause 3 is fixed and pinned by tests in `engage-scan-ingest.service.ts` (`engage-scan-ingest.service.spec.ts`) — never clobber a non-null `authorFollowers` with `null`.
+> - Cause 2 (server v2 path) is gated behind `X_API_ENABLED` (default OFF). `docs/engage/api.md` has already been updated.
+
+`EngageOpportunity.authorFollowers` was previously null across the board on X rows, which
 silently zeroes the author half of `scoreAuthority` (15 of the 105 total — see
 `docs/engage/api.md` §Scoring). Nothing throws and nothing looks broken: a null
 scores, renders, and sorts exactly like a genuine low-follower author.

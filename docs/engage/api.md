@@ -203,7 +203,7 @@ interface EngageKeyword {
 > (reddit). The `/monitored-channels` routes are a **thin alias** that keeps this
 > wire shape unchanged (`username`→`channelId`, `displayName`→`channelName`,
 > `lastCheckedAt`→`lastScannedAt`), so no client change was needed. See
-> `tech-design.md` § SCAN TARGETS.
+> `../../../aisee-dev-workspace/architecture/engage-tech-design.md` § SCAN TARGETS.
 
 ```typescript
 interface MonitoredChannel {

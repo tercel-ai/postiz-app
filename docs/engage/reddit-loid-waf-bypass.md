@@ -37,17 +37,18 @@ identifier. We mint one cheaply:
    by Reddit's app server (`snooserv`) **behind** the WAF, so even though it
    answers `401/403` for our grant, it still sets a usable `loid` in the
    response `Set-Cookie`.
-2. Cache that cookie process-wide (refresh every `REDDIT_LOID_TTL_MS`, default 6h).
+2. Cache that cookie in process memory + **L2 Redis host-scoped shared cache** (`LOID_REDIS_KEY`, refreshed every `REDDIT_LOID_TTL_MS`, default 6h) and use a per-attempt `freshRedditProxyAgent()` so retries never reuse a poisoned undici CONNECT tunnel.
 3. Attach `Cookie: loid=<value>` to every public `.json` request via
    `redditPublicHeaders()`.
 4. On a `403` despite the cookie, `clearRedditLoidCache()` and retry once
    (self-heal for a rotated/flagged id).
+5. Server-side public Reddit reads also pass through `reddit-egress.ts` (`REDDIT_EGRESS_MODE=auto|backend|extension`, `REDDIT_DIRECT_READ`, circuit breaker `REDDIT_EGRESS_FAILURE_THRESHOLD` / `REDDIT_EGRESS_OPEN_MS`, raising `RedditEgressUnavailableError` to fall back to the browser extension).
 
 ### Call sites wired up
 
 - `engage.service.ts` — `_searchRedditSubreddits` (search + about), `_syncRedditMetrics` (info + thread)
 - `libraries/.../engage/scan/reddit-scan-adapter.ts` — global + per-subreddit `search.json` (`sort=new` + `after` paging; `restrict_sr` for channels). The old per-subreddit `search.rss` fallback was removed.
-- `apps/orchestrator/.../engage-data-ticks.activity.ts` — `info.json`, thread `.json`
+- `libraries/.../operation-plan/reddit-target-resolver.ts` — subreddit resolution for operation plans (note: the old `engage-data-ticks.activity.ts` orchestrator activity was deleted).
 
 OAuth (`oauth.reddit.com`) paths are unchanged — a real token bypasses the WAF
 on its own; `loid` is only for the unauthenticated public fallback.

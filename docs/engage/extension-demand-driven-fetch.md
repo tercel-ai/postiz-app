@@ -300,6 +300,6 @@ Not trivial — open questions to settle before building:
   mirror the patterns already in `use-extension-detected.ts`.
 
 ## Related
-- `docs/engage/tech-design.md` — scan architecture, `EngageScanCursor`.
+- `../../../aisee-dev-workspace/architecture/engage-tech-design.md` — scan architecture, `EngageScanCursor`.
 - `docs/engage/scripts.md` — engage operational scripts.
 - `docs/engage/reddit-loid-waf-bypass.md` — why the WAF needs a session/loid.

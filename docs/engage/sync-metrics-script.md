@@ -115,7 +115,7 @@ Resync: found 4  →  written 3, empty 1, unreachable 0, skipped 0, errors 0
   (impression + bookmark included). If a reply is still `empty` after that, either
   `X_API_KEY`/`X_API_SECRET` are unset, the app's API tier blocks app-only reads
   (403/429), or the tweet was deleted/restricted. Use
-  `scripts/engage-diagnose-x-reply.ts` to see the exact path. See `tech-design.md`
+  `scripts/engage-diagnose-x-reply.ts` to see the exact path. See `../../../aisee-dev-workspace/architecture/engage-tech-design.md`
   → "Metric fields & the token fallback chain".
 - Related: [reddit-loid-waf-bypass.md](./reddit-loid-waf-bypass.md),
   [reddit-metrics-sync-todo.md](./reddit-metrics-sync-todo.md).

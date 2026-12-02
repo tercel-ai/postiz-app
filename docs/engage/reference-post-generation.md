@@ -1,8 +1,6 @@
 # Reference-Post → Original-Post Generation
 
-Status: **backend implemented** (schema, API, generation, billing, similarity
-gate, backfill script). **Frontend UI not built** — no signal-feed entry point
-or composer wiring yet; the endpoint below is only reachable directly.
+Status: **backend and `aisee-app` frontend implemented** (schema, API, generation, billing, similarity gate, backfill script, plus `aisee-app` signal-feed `turn-into-post-panel` and composer `dialog-create-post-rewrite`).
 
 Implementation:
 - Schema: `Post.referenceOpportunityId` (§4.2), `AiseeBusinessSubType.POST_GEN_REFERENCE` (§7) — **live**, pushed and backfilled (485 rows) against the deployment server on 2026-09-01
@@ -383,9 +381,7 @@ Uses `@CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])`
 — the same policy the generic `POST /api/posts/` and `/api/posts/generator`
 endpoints already require — **not** any Engage-specific reply policy: the
 output is a normal post, so it is gated like creating one. Carries
-`@Throttle({ default: { limit: 20, ttl: 3_600_000 } })`, copied verbatim from
-`/opportunities/:id/draft` — same risk shape (an authenticated user replaying
-a request against a per-call Claude spend), same cap.
+`@Throttle({ default: { limit: limitFor('engageGeneratePost'), ttl: RATE_LIMIT_TTL_MS } })` (default 100/h per user in `rate-limit-settings.ts`, tunable via `api_rate_limits`), matching `/opportunities/:id/draft`.
 
 SSE stream, same wire format as `/draft` (`data: {...}` … `data: [DONE]`),
 kept for the abort-on-disconnect behavior (cancels the in-flight model call

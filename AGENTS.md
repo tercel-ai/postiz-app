@@ -58,3 +58,9 @@ These rules are mandatory for changes affecting Post or Reply state, scheduling,
 - [Backend states and coordination flow](docs/multi-node-sending-before-after.md)
 - [Extension journal, permits, results and recovery](../aisee-browser-extension/docs/account-bound-send-protocol.md)
 - [Website actions and status consumers](../aisee-app/docs/multi-node-sending-before-after.md)
+
+## Documentation Ownership, Naming & Anti-Rot
+
+- Follow global workspace invariants and documentation boundaries in `../aisee-dev-workspace/devflow/rules/workspace-invariants.md`.
+- **Ownership**: Keep only `postiz-app` code-bound living specs (APIs, state machines, module/protocol guides) in `docs/` (at most one module subfolder such as `docs/engage/`). Cross-repo architecture, PRDs, reviews/gap analyses, and ops runbooks belong exclusively in `../aisee-dev-workspace/{architecture,prd,reviews,ops}/`; link to the SSoT instead of copying full documents.
+- **Naming & Anti-Rot**: Use lowercase `kebab-case.md` with no date for living docs (no `UPPER_SNAKE_CASE`, `snake_case`, `*-todo.md`, `*_SUMMARY.md`, or non-standard root `.md` files). Keep ephemeral plans/TODOs in `planning/` (`.gitignore`d) or GitHub Issues/PRs, and update or delete superseded/obsolete docs in the same PR so stale specs do not mislead LLMs.

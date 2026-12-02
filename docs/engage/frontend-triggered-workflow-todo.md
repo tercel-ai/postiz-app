@@ -1,24 +1,14 @@
-# Frontend-Triggered Workflow Scan & Metrics (TODO / next step)
+# Frontend-Triggered Scan & Event-Driven Metrics (Implemented Reference)
 
-> **⚠️ NOTE (2026-06-22): Extension X (Twitter) path SUSPENDED.**
-> The extension's X executor is paused due to account rate-limiting / temp-restriction
-> (see `extension-demand-driven-fetch.md`). This frontend→workflow channel is a
-> **server-side** fallback (OAuth `checkPostAnalytics` / loid-proxy / TokenPool), so
-> it never relied on the extension's X session anyway — but it also cannot bypass the
-> X free-tier limit. Scope this work to **Reddit + OAuth-reachable metrics** for now.
+> **Current Reality (Superseded pre-split TODO sections removed):**
+> - **Scan trigger**: `POST /engage/refresh-on-visit` (`engage.controller.ts` / `engage.service.ts`) is **scan-only** (debounced per org, respects `EngageScanCursor` due gate).
+> - **Metrics trigger**: `POST /engage/sent/metrics/refresh` receives the **exact post IDs visible on screen** (`EngageService.refreshMetricsForPosts`).
+> - **Frontend wiring**: Live in `aisee-app` (`engage-visit-refresh.tsx` mounted in `main-provider.tsx`, `use-engage-metrics-refresh.ts`) and `apps/frontend` (`use-engage-visit-refresh.ts`).
+> - **Removed legacy mechanisms**: `engageDataTicksWorkflow`, `engageMetricsSyncWorkflow`, `engage_periodic_metrics_enabled`, `EngageDataTicksActivity`, and the 2026-06-22 "Extension X SUSPENDED" pause are **all removed/superseded**. X executes in `aisee-browser-extension`.
+> - Cross-repo Engage design SSoT: [engage-tech-design.md](../../../aisee-dev-workspace/architecture/engage-tech-design.md).
 
-> **⚠️ UPDATE (2026-06-23): scan and metrics are now SPLIT into two endpoints.**
-> `POST /engage/refresh-on-visit` is **scan-only**. Metrics moved to a dedicated
-> event-driven endpoint `POST /engage/sent/metrics/refresh` to which the client
-> sends the **exact post ids it is showing** (any sort/filter/page) — the server
-> no longer guesses "page 1". The daily background resync is now **opt-in** behind
-> the `engage_periodic_metrics_enabled` setting (default OFF — "no views → no
-> update"). The removed symbols below (`getRecentSentForRefresh`,
-> `engageMetricsSyncWorkflow`) no longer exist. See the rewritten "Implementation"
-> section. Canonical: [[engage-event-driven-metrics]].
-
-**Status:** Implemented — backend `POST /engage/refresh-on-visit` (scan) + `POST /engage/sent/metrics/refresh` (metrics) + both frontends (apps/frontend per-page hook + sent-list metrics hook, aisee-agent site-wide handler).
-**Scope:** opportunity scanning *and* own-post metrics fetching (now via separate endpoints).
+**Status:** Implemented (historical TODO filename retained only for link stability; prefer updating `docs/engage/api.md` for future changes).
+**Scope:** opportunity scanning *and* own-post metrics fetching via separate endpoints.
 **Depends on:** the demand-driven "due gate" (`lastMetricsFetchAt` for metrics; `EngageScanCursor` cadence for scan).
 
 ## Idea
@@ -283,7 +273,7 @@ scan). Whoever fetches first stamps the gate; the others skip. So the channels
 - Whether to expose refresh status/staleness in the UI ("last updated …").
 
 ## Related
-- `docs/engage/tech-design.md` — scan architecture, `EngageScanCursor`.
+- `../../../aisee-dev-workspace/architecture/engage-tech-design.md` — scan architecture, `EngageScanCursor`.
 - Demand-driven metrics gate: `POST /posts/metrics/due` + `/posts/metrics/backfill`
   (`PostsService.getDueMetricsPosts` / `backfillMetrics`).
 - Per-plan window/interval: `EngageEntitlementService` (`metricsWindowDaysMax`,
