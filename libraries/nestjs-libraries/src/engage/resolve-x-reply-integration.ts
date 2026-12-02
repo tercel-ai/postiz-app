@@ -16,9 +16,9 @@
  * owner-only, so a null integration loses no metric (see
  * PostsService.checkEngageXAnalyticsWithFallback).
  *
- * The pure functions here are shared by EngageRepository (request path) and the
- * backfill script (scripts/backfill-engage-x-integration.ts) so the resolution
- * rule has a single source of truth.
+ * The pure functions here are shared by EngageRepository (request path) and
+ * Engage metrics diagnostics/sync scripts so the resolution rule has a single
+ * source of truth.
  */
 
 export interface XIntegrationCandidate {

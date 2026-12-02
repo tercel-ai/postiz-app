@@ -185,7 +185,7 @@ An all-zero X object usually means **never successfully synced**, not "nobody en
 |---|---|---|
 | `has_metrics` | `impressions` already populated | nothing to do |
 | `no_release_url` | no reply URL ("I'll add the link later") | user backfills via `PATCH /engage/sent/:id/reply-url` |
-| `no_integration` | **X only** — `Post` has no connected account, so `checkPostAnalytics` can't read it | run the integration backfill (`backfill-engage-x-integration.ts`) |
+| `no_integration` | **X only** — `Post` has no connected account, so `checkPostAnalytics` can't read it | run `engage-sync-metrics.ts --execute` (includes X integration backfill) |
 | `no_release_id` | **X only** — URL present but no `/status/<id>` parsed | fix the stored URL |
 | `syncable` | all prerequisites present, `impressions` still null — the fetch ran and returned nothing | X API tier block / Reddit WAF / not yet run; investigate with `engage-diagnose-x-reply.ts` or `engage-fetch-raw.ts` |
 

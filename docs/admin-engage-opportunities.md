@@ -3,9 +3,8 @@
 Backend contract for the extension's admin panel (options page → "Engage
 opportunities"). Three endpoints: list, repair address, delete.
 
-The delete half also exists as a standalone script that needs no API at all —
-`scripts/cleanup-broken-url-opportunities.ts`. Use the script for a bulk one-off
-clean-up; the endpoints are for the operator-driven flow in the extension.
+(The one-off bulk cleanup script `cleanup-broken-url-opportunities.ts` has since
+been retired; use these admin endpoints for any operator-driven cleanup.)
 
 ## The damage being cleaned up
 

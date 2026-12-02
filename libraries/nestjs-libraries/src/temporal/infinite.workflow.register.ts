@@ -14,9 +14,9 @@ export class InfiniteWorkflowRegister implements OnModuleInit {
       // Engage scan and post/engage metrics are now PURELY EVENT-DRIVEN (page
       // visit / extension submission), so there are no scheduled analytics jobs
       // here. The former daily aggregators (dataTicksSyncWorkflow /
-      // engageDataTicksWorkflow) were removed; their capabilities remain on
-      // demand via the admin endpoints (DataTicksService.syncDailyTicks) and
-      // scripts/backfill-engage-data-ticks.ts. engageHousekeepingCronWorkflow
+      // engageDataTicksWorkflow) were removed; DataTicksService.syncDailyTicks
+      // remains on demand via admin endpoints and scripts/sync-post-data.ts.
+      // engageHousekeepingCronWorkflow
       // below is the one deliberate exception: it only does cheap, all-DB
       // hygiene (no upstream API calls), so a plain wall-clock tick is correct
       // there (and it bounds its own event history via continueAsNew).

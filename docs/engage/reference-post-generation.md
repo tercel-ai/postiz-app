@@ -9,7 +9,7 @@ Implementation:
 - Generation: [`engage-reference-post.service.ts`](../../libraries/nestjs-libraries/src/engage/engage-reference-post.service.ts), reusing [`prompt-source-envelope.ts`](../../libraries/nestjs-libraries/src/engage/prompt-source-envelope.ts), [`engage-brand-instruction.ts`](../../libraries/nestjs-libraries/src/engage/engage-brand-instruction.ts), and [`reference-similarity.ts`](../../libraries/nestjs-libraries/src/engage/reference-similarity.ts) (§6). Failures still carry every already-completed model call's usage via `ReferencePostGenerationError`/`TooSimilarToReferenceError(usages)`, so a similarity-gate rejection is billed like any other real spend (§7.1).
 - Orchestration + billing + persistence: `EngageService.generateReferencePost` (§5/§7.1) — **one** call now does generate, bill, and save (see the second design revision below).
 - API: `engage.controller.ts` `POST /opportunities/:id/generate-post` — see `docs/engage/api.md` §"Reference-Post Generation"
-- Backfill: [`scripts/backfill-engage-reference-opportunity.ts`](../../scripts/backfill-engage-reference-opportunity.ts) (§4.4) — **run**, 485 reply posts across 14 orgs backfilled on the deployment server.
+- Backfill: `backfill-engage-reference-opportunity.ts` (§4.4, now retired) — **run**, 485 reply posts across 14 orgs backfilled on the deployment server.
 - Tests: `reference-similarity.spec.ts`, `reference-post-thread-parts.spec.ts`, `engage-reference-post.service.spec.ts`, `engage-service.reference-post.spec.ts`, `engage.controller.referencePost.spec.ts`, `thread-capability.spec.ts` — full repo suite green as of the last revision.
 - Deployment: schema pushed, backend restarted, backfill run — see §10. **The API contract changed again since that deploy (thread support, then `maxThreadParts` becoming an exact count of TOTAL posts — this revision) — needs another `git pull` + backend restart, still no new schema/env changes.** ⚠️ That last one is a BEHAVIOURAL break for existing callers even though nothing starts 400-ing: the field name and its 1-5 range are unchanged, but the same value now yields one post fewer and is honoured exactly rather than as a ceiling (`thread:true` with no count went from 2-4 posts to always 3; `5` went from up to 6 posts to exactly 5). No in-repo caller sends the field, so this is an integrator-facing note.
 
@@ -273,14 +273,13 @@ JOIN "EngageSentReply" esr ON esr."postId" = p.id
 WHERE p."referenceOpportunityId" IS NULL;
 ```
 
-Implemented as [`scripts/backfill-engage-reference-opportunity.ts`](../../scripts/backfill-engage-reference-opportunity.ts):
+Implemented as the one-off backfill script `backfill-engage-reference-opportunity.ts` (run on 2026-09-01 and since retired):
 select the candidate rows above (listed, not just counted — an operator gets
 nothing actionable from a bare number), then update each by its exact `id`
 via `prisma.post.update`, rather than re-running the `WHERE` clause inside a
 single `UPDATE ... FROM` — so `--execute` is guaranteed to touch exactly the
 set `--dry-run` just reported. `EngageSentReply.postId` is `@unique`, so this
-is a safe 1:1 backfill — same shape as existing one-off scripts like
-`backfill-engage-x-integration.ts`. Note this is pure data hygiene: reply
+is a safe 1:1 backfill. Note this is pure data hygiene: reply
 correctness never depended on it and still doesn't —
 `EngageSentReply.opportunityId` remains the authoritative link for replies
 (and is what protects a replied-to opportunity from

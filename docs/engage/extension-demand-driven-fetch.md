@@ -222,7 +222,7 @@ persist extraction preserved behavior.
 ## Operational notes & remaining work
 
 1. **`prisma db push`** for the three new columns before deploying / running the script.
-2. **Old users**: run `scripts/backfill-engage-opportunity-states.ts` (dry-run then `--execute`).
+2. **Old users** (historical): one-off backfill (`backfill-engage-opportunity-states.ts`, since retired) ran `EngageScanTasksService.backfillFromExisting`.
 3. **Endpoint wiring (optional, not done)**: call `backfillFromExisting(orgId)`
    (fire-and-forget) after `setup` / keyword·channel·tracked add for instant
    populate-on-add. Backend-only; **no UI change**.

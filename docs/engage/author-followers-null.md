@@ -151,7 +151,7 @@ a genuine `0` must still be storable (covered by tests).
 ## Backfill
 
 Existing rows need a pass; the X path can only refill rows a live scan
-re-surfaces. `scripts/backfill-engage-opportunity-content.ts` is the closest
+re-surfaces. `scripts/refresh-engage-opportunity-content.ts` is the closest
 precedent for shape (batch, re-fetch, update in place).
 
 Order matters: Cause 3 had to land first, or a backfill would write values the

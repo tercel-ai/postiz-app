@@ -23,17 +23,11 @@ by **when you reach for them** and lists the flags/env you actually need.
 | `engage-scan.ts` | Trigger scans / inspect ticker | read-only | ts-node |
 | `engage-realtime-scan.ts` | Directly probe platform scan results for one org | read-only | ts-node |
 | `engage-sync-metrics.ts` | One-shot "sent list is empty" fix (X+Reddit) | dry-run | ts-node |
-| `backfill-engage-x-integration.ts` | Fill `Post.integrationId` for X replies | dry-run | ts-node |
 | `engage-diagnose-x-reply.ts` | Explain why an X reply has no metrics | read-only | ts-node |
 | `engage-fetch-raw.ts` | Raw fetch of ONE post's reply (回帖) + original (原帖) data via shared workflow funcs | read-only | ts-node |
 | `ingest-engage-post.ts` | Manually inject one X post into the pool | **writes** | ts-node |
 | `refresh-engage-opportunity-content.ts` | Re-fetch + re-normalise an X body still holding `t.co` links | dry-run | ts-node |
 | `cleanup-engage-opportunities.ts` | Soft-delete un-repliable opportunities | list/check | tsx |
-| `backfill-engage-data-ticks.ts` | Rebuild `EngageDataTicks` from `Post` | dry-run | ts-node |
-| `backfill-engage-matched-keywords.ts` | Fill `EngageOpportunityState.matchedKeywords` for pre-field rows | dry-run | ts-node |
-| `backfill-engage-generation-history.ts` | Seed `EngageOpportunityState.generationHistory` from sent/saved replies + `engage_reply` charges | dry-run | ts-node |
-| `backfill-engage-opportunity-states.ts` | Back-attribute existing global opportunities → per-org `EngageOpportunityState` for orgs that subscribed before the extension scan path | dry-run | ts-node |
-| `upgrade-engage.ts` | Idempotent upgrade init: verify new columns + seed `engage_scan_pacing` if missing (demand-fetch / paced-scan release) | seed-if-missing | ts-node |
 
 ---
 
@@ -201,20 +195,6 @@ npx ts-node --project scripts/tsconfig.json scripts/engage-sync-metrics.ts --no-
 - **Flags:** `--dry-run` (default), `--execute`, `--org`, `--platform`, `--stats`, `--no-backfill`.
 - See `sync-metrics-script.md` for the detailed output-format walkthrough.
 
-### `backfill-engage-x-integration.ts` — fill `Post.integrationId` for X replies
-Fixes X replies recorded with `integrationId = null` so metrics can ever be read.
-Resolution mirrors `EngageRepository.resolveXReplyIntegrationId` exactly (author-handle
-→ engage reply account → any live X account). After running, re-fetch metrics with
-`engage-sync-metrics.ts --execute`.
-
-```bash
-npx ts-node --project scripts/tsconfig.json scripts/backfill-engage-x-integration.ts --dry-run
-npx ts-node --project scripts/tsconfig.json scripts/backfill-engage-x-integration.ts --execute
-npx ts-node --project scripts/tsconfig.json scripts/backfill-engage-x-integration.ts --org <orgId> --execute
-```
-
-- **Flags:** `--dry-run` (default), `--execute`, `--org`.
-
 ### `engage-diagnose-x-reply.ts` — explain why an X reply has no metrics
 **Read-only.** For each matching X reply it prints the full decision chain: Post
 fields, attached integration (handle/expiry/refreshNeeded), `parseXHandle(url)` vs
@@ -235,81 +215,12 @@ npx ts-node --project scripts/tsconfig.json scripts/engage-diagnose-x-reply.ts -
 
 **Typical X-metrics troubleshooting flow:**
 ```
-diagnose (read-only)  →  backfill-engage-x-integration (if integrationId null)
-                      →  engage-sync-metrics --execute  (backfill + re-fetch in one)
-   …or just run engage-sync-metrics --execute directly, which does all three.
+diagnose (read-only)  →  engage-sync-metrics --execute  (backfill integrationId + re-fetch in one)
 ```
 
 ---
 
-## 3. EngageDataTicks aggregate
-
-> `EngageDataTicks` is **write-only** today — the engage dashboard reads the `Post`
-> table directly. The daily `engageDataTicksWorkflow` is gated off by default. These
-> scripts let you rebuild it on demand if needed.
-
-### `backfill-engage-data-ticks.ts` — rebuild the aggregate from `Post`
-Reconstructs `EngageDataTicks` over a date range by replaying what the Temporal
-activity `aggregateDailyEngageTicks` does (replies = exact count; impressions/traffic =
-current cumulative `Post` values bucketed by publish day).
-
-> ⚠️ Fidelity: this yields a *"current totals by publish date"* series (same semantic
-> as the live dashboard), **not** a true as-of-day historical snapshot. The latter can
-> only be captured by running the daily job going forward.
-
-```bash
-npx ts-node --project scripts/tsconfig.json scripts/backfill-engage-data-ticks.ts \
-  --start-date 2026-04-01 --end-date 2026-05-31 --dry-run
-npx ts-node --project scripts/tsconfig.json scripts/backfill-engage-data-ticks.ts \
-  --start-date 2026-04-01 --end-date 2026-05-31 --execute
-```
-
-- **Flags:** `--start-date` / `--end-date` (**both required**, `YYYY-MM-DD`, UTC,
-  inclusive), `--org`, `--platform`, `--type`, `--dry-run` (default) / `--execute`, `--help`.
-
-### `backfill-engage-matched-keywords.ts` — fill `matchedKeywords` for pre-field rows
-`EngageOpportunityState.matchedKeywords` was added after opportunities already
-existed, so old rows default to `[]` and the signal-feed / sent cards render no
-keyword chips for them until a scan re-upserts the row. This script fills them
-now by re-matching each opportunity's `postContent` against its org's **current
-enabled** keywords — reusing `engage-scorer.ts` `postMatchesKeyword` verbatim so
-backfilled hits match scan-time hits. Idempotent; skips rows already correct and
-rows that match no current keyword (left `[]`).
-
-```bash
-npx ts-node --project scripts/tsconfig.json scripts/backfill-engage-matched-keywords.ts --dry-run
-npx ts-node --project scripts/tsconfig.json scripts/backfill-engage-matched-keywords.ts --execute
-npx ts-node --project scripts/tsconfig.json scripts/backfill-engage-matched-keywords.ts --org <orgId> --execute
-npx ts-node --project scripts/tsconfig.json scripts/backfill-engage-matched-keywords.ts --all --execute  # recompute every row, not just empty
-```
-
-- **Flags:** `--org`, `--all` (recompute non-empty rows too), `--dry-run` (default) / `--execute`, `--help`.
-- **Prereq:** the `matchedKeywords` column must exist — run `pnpm run prisma-db-push` first.
-
-### `backfill-engage-opportunity-states.ts` — back-attribute existing opportunities to old subscribers
-In the extension scan path a unit is fetched once globally and fanned out to every
-subscribing org. Orgs that already had keywords/subreddits/tracked accounts *before*
-the global opportunities were collected have no per-org `EngageOpportunityState` for
-them, and an incremental scan won't surface those older posts. This script re-scores
-recent global opportunities against each org's **current** enabled keywords/scope and
-writes only the per-org state — exactly `EngageScanTasksService.backfillFromExisting`
-run across all enabled orgs (no platform fetch, no global re-write). Idempotent;
-`status`/`bookmark` preserved by the upsert.
-
-```bash
-npx ts-node --project scripts/tsconfig.json scripts/backfill-engage-opportunity-states.ts --dry-run
-npx ts-node --project scripts/tsconfig.json scripts/backfill-engage-opportunity-states.ts --execute
-npx ts-node --project scripts/tsconfig.json scripts/backfill-engage-opportunity-states.ts --org <orgId> --execute
-npx ts-node --project scripts/tsconfig.json scripts/backfill-engage-opportunity-states.ts --execute --window-days 30 --limit 1000 --concurrency 4
-```
-
-- **Flags:** `--org`, `--window-days` (default per-plan metrics window), `--limit` (per-org cap, default 1000), `--concurrency` (default 4), `--dry-run` (default) / `--execute`.
-- **Prereq:** run `prisma db push` first (needs `EngageScanCursor.leaseToken` etc.). Bootstraps a Nest context to reuse `EngageScanTasksService`.
-- **See:** `docs/engage/extension-demand-driven-fetch.md`.
-
----
-
-## 4. Proxy diagnostics
+## 3. Proxy diagnostics
 
 ### `test-proxy.ts` — verify an HTTP proxy path
 Checks a proxy with undici's `ProxyAgent`, which is the same HTTP stack used by

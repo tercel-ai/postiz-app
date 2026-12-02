@@ -159,16 +159,15 @@ Restore `auto` after the test if server egress is healthy.
 
 ## Diagnostics
 
-Three scripts, and knowing which answers what saves the detour this incident
+Two scripts, and knowing which answers what saves the detour this incident
 took.
 
 | Script | Question |
 |---|---|
 | `diagnose-reddit-egress.ts` | Does this host have a ROUTE at all? Direct vs proxy, exit IP, can a loid be minted. |
 | `diagnose-reddit-provider.ts` | Which ENDPOINTS answer, under what conditions? Read + write paths × loid × UA × transport. |
-| `diagnose-reddit-search.ts` (pre-existing) | OAuth route only. **Blind spot: it never sends a loid**, so it reports 403 for everything and proves nothing about the public path. |
 
-Run the first two. A 403 with a ~190KB Imperva body means "no loid", not "IP
+Run both. A 403 with a ~190KB Imperva body means "no loid", not "IP
 banned" — that single confusion produced three wrong diagnoses in a row.
 
 ---

@@ -1,14 +1,12 @@
 /**
  * Reddit EGRESS diagnostic — can this host actually read reddit.com?
  *
- * The companion to diagnose-reddit-search.ts, which covers the OAuth route and
- * treats the public .json endpoints as a control it expects to 403. That
- * expectation is the blind spot this script exists to fill: production does NOT
- * read Reddit over OAuth. With no REDDIT_CLIENT_ID/SECRET configured (the
- * common case) every backend Reddit read goes through `redditPublicGet`, whose
- * whole trick is minting a `loid` cookie that clears Reddit's Imperva WAF. A
- * bare 403 on /r/x/about.json therefore proves nothing — it is the EXPECTED
- * answer without a loid, and says nothing about whether the route works.
+ * Production does NOT read Reddit over OAuth. With no REDDIT_CLIENT_ID/SECRET
+ * configured (the common case) every backend Reddit read goes through
+ * `redditPublicGet`, whose whole trick is minting a `loid` cookie that clears
+ * Reddit's Imperva WAF. A bare 403 on /r/x/about.json therefore proves nothing
+ * — it is the EXPECTED answer without a loid, and says nothing about whether
+ * the route works.
  *
  * So this walks the real production path, on both routes:
  *

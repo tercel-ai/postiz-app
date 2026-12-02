@@ -105,15 +105,16 @@ error from a healthy proxy.
 ## Fallback if the loid path ever closes
 
 If Reddit stops issuing a usable `loid` via the token endpoint, the heavyweight
-fallback is a real browser: `scripts/test-reddit-playwright.mjs` demonstrates a
-headless Chromium + stealth + homepage warm-up that obtains the cookie jar. Run
-the browser only as an occasional cookie-minter, then reuse the cookie with plain
-`undici` (the steady-state path stays lightweight).
+fallback is a real browser: `scripts/verify-reddit-browser.ts` verifies a
+persistent Chromium profile against Reddit's UI. Run the browser only as an
+occasional cookie-minter, then reuse the cookie with plain `undici` (the
+steady-state path stays lightweight).
 
 ## Diagnostics
 
-- `scripts/diagnose-reddit-search.ts` — token-acquisition + search matrix (direct/proxy, grants, UAs).
-- `scripts/test-reddit-playwright.mjs` — proves the browser path; `HEADFUL=1` to watch.
+- `scripts/diagnose-reddit-egress.ts` — verifies direct vs proxy exit IP, loid minting, and public JSON reads.
+- `scripts/diagnose-reddit-provider.ts` — full read + write endpoint matrix (loid × host × UA × transport).
+- `scripts/verify-reddit-browser.ts` — verifies the persistent Chromium browser path (`--headed` / `--login` / `--proxy`).
 - `scripts/test-proxy.ts` — verifies the undici/Node proxy path, printing exit IP,
   elapsed time, HTTP status, and connection error codes across multiple targets.
   Use `--direct` for a same-process direct comparison and compare with
