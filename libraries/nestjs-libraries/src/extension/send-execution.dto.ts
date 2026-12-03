@@ -1,4 +1,7 @@
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsIn,
   IsInt,
@@ -16,6 +19,10 @@ export class ClaimSendDto {
   @IsString() @MaxLength(128) requestId: string;
   @IsIn(['POST', 'REPLY']) action: 'POST' | 'REPLY';
   @IsOptional() @IsString() @Matches(/\S/) @MaxLength(128) rootPostId?: string;
+}
+export class ReleaseLocalVideosDto {
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(32) @IsUUID('4', { each: true })
+  assetIds: string[];
 }
 export class StartSendDto {
   @IsOptional() @IsIn(['NATIVE_FLOW_V1']) authorizationMode?: 'NATIVE_FLOW_V1';

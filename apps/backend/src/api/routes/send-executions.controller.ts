@@ -21,6 +21,7 @@ import {
 } from '@gitroom/nestjs-libraries/extension/send-execution.service';
 import {
   ClaimSendDto,
+  ReleaseLocalVideosDto,
   QueueStoredReplyDto,
   SendOutcomeDto,
   EnqueueSendDto,
@@ -74,6 +75,15 @@ export class SendExecutionsController {
     @Body() body: ClaimSendDto
   ) {
     return this.sends.claim(this.auth(org, user, headers), body);
+  }
+  @Post('/local-videos/release')
+  releaseLocalVideos(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
+    @Headers() headers: Record<string, string>,
+    @Body() body: ReleaseLocalVideosDto,
+  ) {
+    return this.sends.releaseLocalVideos(this.auth(org, user, headers), body.assetIds);
   }
   @Get('/:id/resume-thread')
   threadResumeEligibility(@GetOrgFromRequest() org: Organization, @GetUserFromRequest() user: User,

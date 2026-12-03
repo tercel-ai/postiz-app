@@ -1,3 +1,4 @@
+import { assertLocalVideosAvailableIn } from '../../../extension/local-video-release';
 import { readPublishNowRequestedAt, withPublishNowRequestedAt, sortPublishDispatchRows } from '../../../extension/send-dispatch';
 import { SendModeService } from '../../../extension/send-mode.service';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
@@ -2317,8 +2318,11 @@ export class PostsRepository {
         : state !== 'draft' || admissionMode === 'AUTONOMOUS'
           ? await this._sendModes.assertAutonomousIn(tx, orgId)
           : await this._sendModes.lockModeIn(tx, orgId);
-      if (mode.mode !== 'CONTROLLED' && body.value.some(value => value.image?.some(media => media.storageType === 'local_opfs')))
-        throw new BadRequestException('LOCAL_VIDEO_CONTROLLED_REQUIRED');
+      const localVideos = body.value.filter(value => value.image?.some(media => media.storageType === 'local_opfs'));
+      if (localVideos.length) {
+        if (mode.mode !== 'CONTROLLED') throw new BadRequestException('LOCAL_VIDEO_CONTROLLED_REQUIRED');
+        await assertLocalVideosAvailableIn(tx, orgId, localVideos.map(value => JSON.stringify(value.image)));
+      }
       if (!admissionMode && state === 'draft') {
         restrictToUnclaimedDrafts = !!(mode.transition || mode.legacyDrain);
       }
