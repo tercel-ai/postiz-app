@@ -19,6 +19,7 @@ export class ClaimSendDto {
   @IsString() @MaxLength(128) requestId: string;
   @IsIn(['POST', 'REPLY']) action: 'POST' | 'REPLY';
   @IsOptional() @IsString() @Matches(/\S/) @MaxLength(128) rootPostId?: string;
+  @IsOptional() @IsIn([true]) youtubeDraftRetry?: true;
 }
 export class ReleaseLocalVideosDto {
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(32) @IsUUID('4', { each: true })
@@ -26,6 +27,7 @@ export class ReleaseLocalVideosDto {
 }
 export class StartSendDto {
   @IsOptional() @IsIn(['NATIVE_FLOW_V1']) authorizationMode?: 'NATIVE_FLOW_V1';
+  @IsOptional() @IsBoolean() localVideoDraftResume?: boolean;
 }
 export class SendOutcomeDto {
   @IsString() @MaxLength(200) eventId: string;
@@ -43,15 +45,22 @@ export class EnqueueSendDto {
   @IsString() @Matches(/\S/) @MaxLength(128) rootPostId: string;
   @IsOptional() @IsIn(['API', 'EXTENSION']) publishMethod?: 'API' | 'EXTENSION';
 }
+class YouTubeStopDto {
+  @IsIn(['verified_draft', 'upload_not_dispatched']) kind: 'verified_draft' | 'upload_not_dispatched';
+  @IsInt() @Min(1) fencingVersion: number;
+  @IsOptional() @IsString() @Matches(/^[A-Za-z0-9_-]{11}$/) videoId?: string;
+}
+
 export class StopSendDto {
-  @IsOptional() @IsIn(['LOCAL_MEDIA_MISSING', 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED'])
-  failureCode?: 'LOCAL_MEDIA_MISSING' | 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED';
+  @IsOptional() @IsIn(['LOCAL_MEDIA_MISSING', 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED', 'YOUTUBE_PRE_SAVE_STOPPED'])
+  failureCode?: 'LOCAL_MEDIA_MISSING' | 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' | 'YOUTUBE_PRE_SAVE_STOPPED';
   @IsString() @MaxLength(200) eventId: string;
   @IsString() @MaxLength(64) journalDigest: string;
   @IsString() @MaxLength(64) permitHash: string;
   @IsIn(['PREPARED', 'CANCELLED_BEFORE_SUBMIT']) lastPhase: string;
   @IsIn([true]) noPendingSubmit: true;
   @IsString() @MaxLength(40) executorStoppedAt: string;
+  @IsOptional() @ValidateNested() @Type(() => YouTubeStopDto) youtubeStop?: YouTubeStopDto;
 }
 
 export class ResumeXThreadDto {
@@ -112,9 +121,15 @@ export class RetryRedditFlairDto {
   @IsOptional() @IsIn([true]) selectionRequired?: true;
 }
 
+class YouTubeDraftRetryDto {
+  @IsUUID() executionId: string;
+  @IsString() @Matches(/^[A-Za-z0-9_-]{11}$/) videoId: string;
+}
+
 export class RetryUnconfirmedPostDto extends RetryUnconfirmedSendDto {
   @IsOptional() @ValidateNested() @Type(() => RetryRedditFlairDto) redditFlair?: RetryRedditFlairDto;
-  @IsOptional() @IsIn(['now']) type?: 'now';
+  @IsOptional() @ValidateNested() @Type(() => YouTubeDraftRetryDto) youtubeDraft?: YouTubeDraftRetryDto;
+  @IsOptional() @IsIn(['now', 'youtube-draft']) type?: 'now' | 'youtube-draft';
 }
 
 export class RetryUnconfirmedReplyDto extends RetryUnconfirmedSendDto {

@@ -47,8 +47,15 @@ import {
   SEND_PREPARATION_LIMIT_MS,
   LOCAL_VIDEO_OCCUPANCY_MS,
   LOCAL_VIDEO_OPERATION_LIMIT_MS,
+  LOCAL_VIDEO_DRAFT_RESUME_LIMIT_MS,
+  YOUTUBE_PRE_SAVE_RETRY_DELAY_MS,
   isLongLocalVideoExecution,
+  isYouTubePreSaveStopped,
   localOpfsVideo,
+  readYouTubeDraftRetry,
+  recordedYouTubeDraft,
+  type YouTubeDraftRetry,
+  type YouTubeStopProof,
   X_THREAD_MIN_PERMIT_MS,
   matchesSendActor,
   postSendHash,
@@ -66,7 +73,7 @@ export interface SendActor {
   observedAt?: string;
 }
 export interface SendOutcome {
-  failureCode?: 'LOCAL_MEDIA_MISSING' | 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED';
+  failureCode?: 'LOCAL_MEDIA_MISSING' | 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' | 'YOUTUBE_PRE_SAVE_STOPPED';
   eventId: string;
   status: 'confirmed' | 'unknown' | 'definitely_not_submitted';
   platformId?: string;
@@ -273,6 +280,11 @@ export class SendCoordinatorService {
         summary.status = 'RECONCILING';
       }
       if (!reason && root.error === 'LOCAL_MEDIA_MISSING' && summary.status === 'FAILED_FINAL') reason = root.error;
+      if (!blockCode && summary.status === 'RECONCILING' && activeUpload) {
+        const localSegment = segments.find(row => row.executionId === activeUpload.id && row.segmentIndex === 0);
+        if (readYouTubeDraftRetry(intent?.context) || (localSegment && recordedYouTubeDraft(activeUpload, localSegment)))
+          summary.allowedActions.retry.reason = 'YOUTUBE_DRAFT_RETRY_REQUIRED';
+      }
       const activeThread = summary.status === 'PARTIAL_SUCCESS' && intent?.status === 'SENDING'
         ? executions.find(execution => execution.id === intent.activeExecutionId) : undefined;
       if (!reason && activeThread && isNativeXThread(activeThread)) {
@@ -635,6 +647,7 @@ export class SendCoordinatorService {
         }
       }
       const intent = root.sendIntentId ? await tx.sendIntent.findFirst({ where: { id: root.sendIntentId, organizationId: org, rootPostId: rootId, projectId: scope.projectId! } }) : null;
+      if (readYouTubeDraftRetry(intent?.context)) reject('YOUTUBE_DRAFT_RETRY_REQUIRED');
       const recovering = selection && intent?.status === 'RECONCILING';
       if (!intent || (selection ? !['QUEUE', 'ERROR'].includes(root.state) : root.state !== 'QUEUE') || root.publishMethod !== 'EXTENSION' || intent.action !== 'POST' ||
           root.projectId !== scope.projectId || root.integrationId !== intent.integrationId ||
@@ -961,6 +974,7 @@ export class SendCoordinatorService {
           })
         : [];
       const recovering = body.type === 'now' && intent?.status === 'RECONCILING';
+      if (readYouTubeDraftRetry(intent?.context)) reject('YOUTUBE_DRAFT_RETRY_REQUIRED');
       const canEditBeforeSend = canChangePostAccount(root, intent, executions, segments);
       const retryingUnsent = body.type === 'now' && !canEditBeforeSend &&
         sendBusinessSummary(root, intent, executions, segments, null, true).allowedActions.retry.allowed;
@@ -2018,11 +2032,15 @@ export class SendCoordinatorService {
     index: number,
     observed: SendActor,
     now: Date,
-    authorizationMode?: 'NATIVE_FLOW_V1'
+    authorizationMode?: 'NATIVE_FLOW_V1',
+    localVideoDraftResume = false
   ) {
     const nativeFlow = authorizationMode === 'NATIVE_FLOW_V1';
     const localVideo = nativeFlow && isLongLocalVideoExecution(execution);
+    const youtubeDraft = readYouTubeDraftRetry(execution.context);
     if (nativeFlow && execution.kind !== 'EXTENSION') reject('INVALID_SEND_AUTHORIZATION_MODE');
+    if (localVideoDraftResume && (!localVideo || index !== 0)) reject('INVALID_LOCAL_VIDEO_DRAFT_RESUME');
+    if (youtubeDraft && !localVideoDraftResume) reject('YOUTUBE_DRAFT_RETRY_REQUIRED');
     const org = execution.organizationId;
     await this.assertControlledIn(tx, org, { executionId: execution.id });
     await this.verifyPolicyIn(tx);
@@ -2074,6 +2092,7 @@ export class SendCoordinatorService {
     if (!segment) throw new NotFoundException('SEND_SEGMENT_NOT_FOUND');
     if (segment.status !== 'PENDING')
       return { granted: false as const, status: segment.status };
+    if (youtubeDraft) await this.assertYouTubeRetrySourceIn(tx, execution, segment, youtubeDraft, now);
     if (
       intent.activeExecutionId !== execution.id ||
       intent.fencingVersion !== execution.fencingVersion ||
@@ -2175,9 +2194,11 @@ export class SendCoordinatorService {
     const preparationDeadline = currentContinuation?.deadline ??
       execution.createdAt.getTime() + SEND_PREPARATION_LIMIT_MS;
     if (localVideo && preparationDeadline <= now.getTime()) reject('SEND_PREPARATION_DEADLINE');
+    const permitDuration = localVideoDraftResume ? LOCAL_VIDEO_DRAFT_RESUME_LIMIT_MS :
+      localVideo ? LOCAL_VIDEO_OPERATION_LIMIT_MS : nativeFlow ? 10 * 60_000 : 30_000;
     const submitBefore = new Date(
       Math.min(
-        now.getTime() + (localVideo ? LOCAL_VIDEO_OPERATION_LIMIT_MS : nativeFlow ? 10 * 60_000 : 30_000),
+        now.getTime() + permitDuration,
         ...(nativeFlow && !localVideo ? [preparationDeadline] : []),
         ...(windowEnd === undefined ? [] : [windowEnd]),
         ...plan.budgets.map((b) => b.windowEnd.getTime() - 1_000)
@@ -2400,13 +2421,105 @@ export class SendCoordinatorService {
     }
   }
 
+  private async assertYouTubePreSaveStopIn(tx: Prisma.TransactionClient, execution: SendExecution,
+    intent: SendIntent, segment: SendSegment, proof: YouTubeStopProof, now: Date): Promise<YouTubeDraftRetry | undefined> {
+    if (!isLongLocalVideoExecution(execution) || execution.id !== intent.activeExecutionId ||
+        proof.fencingVersion !== execution.fencingVersion || execution.fencingVersion !== intent.fencingVersion ||
+        intent.hasConfirmedSegments || segment.segmentIndex !== 0 || segment.postId !== intent.rootPostId ||
+        !['RESERVED', 'SENDING', 'RECONCILING'].includes(execution.status) ||
+        !['PENDING', 'AUTHORIZED', 'UNKNOWN'].includes(segment.status) ||
+        intent.routeRevision !== execution.routeRevision || intent.contentRevision !== execution.contentRevision ||
+        intent.integrationId !== execution.integrationId || intent.canonicalAccountKey !== execution.canonicalAccountKey ||
+        !matchesSendActor(execution.target as unknown as SendActor, intent.target as unknown as SendActor))
+      reject('STOP_CONFIRMATION_REQUIRED');
+    const post = await tx.post.findFirst({ where: {
+      id: segment.postId, organizationId: execution.organizationId, projectId: execution.projectId,
+      sendIntentId: intent.id, deletedAt: null, integrationId: execution.integrationId, releaseId: null, releaseURL: null,
+      routeRevision: execution.routeRevision, contentRevision: execution.contentRevision, state: { in: ['QUEUE', 'ERROR'] },
+    } });
+    if (!post || postSendHash(post) !== segment.contentHash)
+      reject('STOP_CONFIRMATION_REQUIRED');
+
+    const inherited = readYouTubeDraftRetry(execution.context);
+    const known = recordedYouTubeDraft(execution, segment);
+    if (proof.kind === 'verified_draft') {
+      if (!proof.videoId || (!inherited && !segment.permitHash) ||
+          (inherited && proof.videoId !== inherited.videoId) || (known && proof.videoId !== known.videoId))
+        reject('STOP_CONFIRMATION_REQUIRED');
+      if (inherited) await this.assertYouTubeRetrySourceIn(tx, execution, segment, inherited, now);
+      return inherited ?? { executionId: execution.id, videoId: proof.videoId };
+    }
+    if (inherited || readYouTubeDraftRetry(intent.context) || known ||
+        await tx.sendSegment.count({ where: {
+          organizationId: execution.organizationId, executionId: { not: execution.id },
+          execution: { sendIntentId: intent.id }, status: { in: ['AUTHORIZED', 'UNKNOWN', 'CONFIRMED'] },
+        } }))
+      reject('STOP_CONFIRMATION_REQUIRED');
+  }
+
+  private async releaseUntouchedYouTubeRetryIn(tx: Prisma.TransactionClient, execution: SendExecution,
+    intent: SendIntent, segment: SendSegment, outcome: SendOutcome, account: AccountWriteState, now: Date) {
+    const draft = readYouTubeDraftRetry(intent.context);
+    const safelyStopped = isYouTubePreSaveStopped(segment);
+    if (!draft || draft.executionId !== execution.id ||
+        (execution.status !== 'RETRY_REQUESTED' && !(safelyStopped && execution.status === 'FAILED_FINAL')) ||
+        outcome.status !== 'confirmed' || outcome.platformId !== draft.videoId || !outcome.evidence?.trim() ||
+        recordedYouTubeDraft(execution, segment)?.videoId !== draft.videoId ||
+        segment.segmentIndex !== 0 || segment.postId !== intent.rootPostId ||
+        (!safelyStopped && (execution.leaseExpiresAt > now || !segment.submitBefore || segment.submitBefore > now)) ||
+        !account.rolloutReady || intent.hasConfirmedSegments ||
+        !['QUEUED', 'RESERVED', 'FAILED_FINAL'].includes(intent.status) ||
+        intent.integrationId !== execution.integrationId || intent.canonicalAccountKey !== execution.canonicalAccountKey ||
+        intent.routeRevision !== execution.routeRevision || intent.contentRevision !== execution.contentRevision ||
+        !matchesSendActor(execution.target as unknown as SendActor, intent.target as unknown as SendActor))
+      return false;
+    const post = await tx.post.findFirst({ where: {
+      id: segment.postId, organizationId: execution.organizationId, projectId: execution.projectId,
+      sendIntentId: intent.id, deletedAt: null, integrationId: execution.integrationId, releaseId: null, releaseURL: null,
+      routeRevision: execution.routeRevision, contentRevision: execution.contentRevision,
+    } });
+    if (!post || post.state === 'PUBLISHED' || postSendHash(post) !== segment.contentHash) return false;
+
+    const replacements = await tx.sendExecution.findMany({ where: {
+      organizationId: execution.organizationId, sendIntentId: intent.id, fencingVersion: { gt: execution.fencingVersion },
+    } });
+    const activeReplacement = replacements.find(row => row.id === intent.activeExecutionId);
+    if ((intent.activeExecutionId && (!activeReplacement || activeReplacement.status !== 'RESERVED')) ||
+        replacements.some(row => {
+          const retry = readYouTubeDraftRetry(row.context);
+          return retry?.executionId !== draft.executionId || retry.videoId !== draft.videoId ||
+            !['RESERVED', 'FAILED_FINAL', 'CANCELLED', 'EXPIRED', 'RETRY_REQUESTED'].includes(row.status);
+        })) return false;
+    const replacementSegments = replacements.length ? await tx.sendSegment.findMany({ where: {
+      organizationId: execution.organizationId, executionId: { in: replacements.map(row => row.id) },
+    } }) : [];
+    if (replacementSegments.length !== replacements.length || replacementSegments.some(row =>
+      row.segmentIndex !== 0 || row.contentHash !== segment.contentHash || row.postId !== segment.postId ||
+      ((row.authorizedAt || row.permitHash || row.submitBefore) && !isYouTubePreSaveStopped(row)) ||
+      !(row.executionId === activeReplacement?.id ? row.status === 'PENDING' && !row.result
+        : row.status === 'PENDING' || row.status === 'NOT_SUBMITTED'))) return false;
+    if (activeReplacement) {
+      await tx.sendExecution.update({
+        where: { id: activeReplacement.id },
+        data: { status: 'CANCELLED', resolutionRevision: { increment: 1 }, lastProgressAt: now },
+      });
+      await tx.accountWriteState.updateMany({
+        where: { id: account.id, activeExecutionId: activeReplacement.id },
+        data: { activeExecutionId: null },
+      });
+    }
+    // The normal confirmation path now settles the original quota and intent.
+    return true;
+  }
+
   async outcomeIn(
     tx: Prisma.TransactionClient,
     execution: SendExecution,
     index: number,
     outcome: SendOutcome,
     now: Date,
-    { verifiedReply = false, verifiedXDraft = false } = {}
+    { verifiedReply = false, verifiedXDraft = false, youtubeStop }:
+      { verifiedReply?: boolean; verifiedXDraft?: boolean; youtubeStop?: YouTubeStopProof & { stoppedAt: Date } } = {}
   ) {
     if (
       outcome.url &&
@@ -2422,6 +2535,7 @@ export class SendCoordinatorService {
     )
       throw new BadRequestException('INVALID_SEND_OUTCOME');
     const org = execution.organizationId;
+    const youtubeMode = youtubeStop && await this.modes.lockModeIn(tx, org);
     const account = await tx.accountWriteState.findUniqueOrThrow({
       where: {
         organizationId_canonicalAccountKey: {
@@ -2457,8 +2571,13 @@ export class SendCoordinatorService {
     });
     if (prior) {
       if (prior.requestHash !== hash) reject('SEND_OUTCOME_EVENT_CONFLICT');
-      return prior.result as { status: string; conflict?: boolean };
+      return prior.result as { status: string; conflict?: boolean; retryNotBefore?: string };
     }
+    const stoppedYouTubeDraft = youtubeStop
+      ? await this.assertYouTubePreSaveStopIn(tx, execution, intent, segment, youtubeStop, now) : undefined;
+    const retryNotBefore = youtubeStop && youtubeMode?.mode === 'CONTROLLED' && account.rolloutReady &&
+      await this.claimProjectActive(org, execution.projectId)
+      ? new Date(Math.max(now.getTime(), youtubeStop.stoppedAt.getTime() + YOUTUBE_PRE_SAVE_RETRY_DELAY_MS)) : undefined;
     if (isLongLocalVideoExecution(execution) && outcome.status === 'confirmed' &&
         (!/^[A-Za-z0-9_-]{11}$/.test(outcome.platformId ?? '') || outcome.url !== `https://www.youtube.com/watch?v=${outcome.platformId}`))
       throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
@@ -2515,13 +2634,17 @@ export class SendCoordinatorService {
     const unpermittedUnknown = segment.status === 'PENDING' && outcome.status === 'unknown' &&
       execution.kind === 'EXTENSION' && execution.platform === 'x' &&
       !segment.authorizedAt && !segment.permitHash && !segment.submitBefore;
-    let conflict = superseded ||
+    const exactYouTubeConfirmation = (superseded || isYouTubePreSaveStopped(segment)) &&
+      await this.releaseUntouchedYouTubeRetryIn(tx, execution, intent, segment, outcome, account, now);
+    const youtubeDraft = readYouTubeDraftRetry(execution.context);
+    let conflict = (superseded && !exactYouTubeConfirmation) ||
+      !!(youtubeDraft && outcome.status === 'confirmed' && outcome.platformId !== youtubeDraft.videoId) ||
       segment.status === 'CONFIRMED' &&
       outcome.status === 'confirmed' &&
       !sameResource;
     if (unpermittedUnknown && (intent.activeExecutionId !== execution.id || intent.fencingVersion !== execution.fencingVersion ||
         (account.activeExecutionId && account.activeExecutionId !== execution.id) || !['RESERVED', 'SENDING', 'RECONCILING'].includes(execution.status))) conflict = true;
-    if (segment.status === 'NOT_SUBMITTED' && outcome.status === 'confirmed' && !verifiedReply)
+    if (segment.status === 'NOT_SUBMITTED' && outcome.status === 'confirmed' && !verifiedReply && !exactYouTubeConfirmation)
       conflict = true;
     if (
       segment.status === 'PENDING' && !unpermittedUnknown && !superseded &&
@@ -2609,7 +2732,7 @@ export class SendCoordinatorService {
       }
     } else if (
       segment.status !== 'CONFIRMED' &&
-      (segment.status !== 'NOT_SUBMITTED' || (verifiedReply && outcome.status === 'confirmed'))
+      (segment.status !== 'NOT_SUBMITTED' || ((verifiedReply || exactYouTubeConfirmation) && outcome.status === 'confirmed'))
     ) {
       if (outcome.status === 'definitely_not_submitted') {
         if (
@@ -2626,7 +2749,7 @@ export class SendCoordinatorService {
         if (
           !outcome.stopped ||
           !outcome.evidence?.trim() ||
-          (segment.submitBefore && segment.submitBefore > now)
+          (!youtubeStop && segment.submitBefore && segment.submitBefore > now)
         )
           reject('STOP_CONFIRMATION_REQUIRED');
         const redditFlairStop = outcome.failureCode === 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' &&
@@ -2636,19 +2759,25 @@ export class SendCoordinatorService {
         await this.quotas.settle(tx, org, execution.id, index, false, now);
         await tx.sendSegment.update({
           where: { id: segment.id },
-          data: { status: 'NOT_SUBMITTED', result: sendJson(outcome) },
+          data: { status: 'NOT_SUBMITTED', result: sendJson({ ...outcome,
+            ...(retryNotBefore ? { retryNotBefore: retryNotBefore.toISOString() } : {}),
+          }) },
         });
         await tx.sendExecution.update({
           where: { id: execution.id },
-          data: { status: 'FAILED_FINAL', lastProgressAt: now },
+          data: { status: retryNotBefore ? 'RETRY_REQUESTED' : 'FAILED_FINAL', lastProgressAt: now },
         });
         await tx.sendIntent.update({
           where: { id: intent.id },
           data: {
-            status: 'FAILED_FINAL',
+            status: retryNotBefore ? 'QUEUED' : 'FAILED_FINAL',
             activeExecutionId: null,
             revision: { increment: 1 },
-            ...(redditFlairStop ? { context: sendJson({
+            ...(retryNotBefore ? { fencingVersion: { increment: 1 } } : {}),
+            ...(stoppedYouTubeDraft ? { context: sendJson({
+              ...(intent.context as Record<string, unknown> | null),
+              youtubeDraft: stoppedYouTubeDraft,
+            }) } : redditFlairStop ? { context: sendJson({
               ...(intent.context as Record<string, unknown> | null),
               redditFlairSelectionExecutionId: execution.id,
             }) } : {}),
@@ -2660,7 +2789,8 @@ export class SendCoordinatorService {
         });
         await tx.post.updateMany({
           where: { organizationId: org, id: segment.postId, releaseId: null, releaseURL: null },
-          data: { state: 'ERROR', error: redditFlairStop ? 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED'
+          data: retryNotBefore ? { state: 'QUEUE', error: null, publishDate: retryNotBefore }
+            : { state: 'ERROR', error: redditFlairStop ? 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED'
             : isLongLocalVideoExecution(execution) && segment.status === 'PENDING' && outcome.failureCode === 'LOCAL_MEDIA_MISSING'
               ? 'LOCAL_MEDIA_MISSING' : 'SEND_DEFINITELY_NOT_SUBMITTED' },
         });
@@ -2787,6 +2917,7 @@ export class SendCoordinatorService {
         ? 'CONFIRMED'
         : outcome.status,
       ...(conflict ? { conflict: true } : {}),
+      ...(retryNotBefore ? { retryNotBefore: retryNotBefore.toISOString() } : {}),
     };
     await tx.sendOutcomeEvent.create({
       data: {
@@ -2966,6 +3097,8 @@ export class SendCoordinatorService {
   private async supersedePostNowAttemptIn(tx: Prisma.TransactionClient, org: string, rootId: string, intent: SendIntent, now: Date) {
     if (!intent.activeExecutionId) reject('SEND_POST_REVIEW_NOT_SETTLED');
     const { execution, segments } = await this.sendReviewScope(tx, org, null, intent.activeExecutionId, rootId);
+    if (readYouTubeDraftRetry(intent.context) || recordedYouTubeDraft(execution, segments[0]))
+      reject('YOUTUBE_DRAFT_RETRY_REQUIRED');
     const account = await this.assertPostReviewStopped(tx, execution, intent, segments, now, false);
     if (account.activeExecutionId === execution.id &&
         (await releaseExpiredAccountWriterIn(tx, account, now)).activeExecutionId === execution.id)
@@ -3048,6 +3181,26 @@ export class SendCoordinatorService {
     return account;
   }
 
+  private async assertYouTubeRetrySourceIn(tx: Prisma.TransactionClient, replacement: SendExecution,
+    segment: SendSegment, draft: YouTubeDraftRetry, now: Date) {
+    const source = await tx.sendExecution.findFirst({ where: {
+      id: draft.executionId, organizationId: replacement.organizationId, sendIntentId: replacement.sendIntentId,
+      projectId: replacement.projectId, integrationId: replacement.integrationId,
+      canonicalAccountKey: replacement.canonicalAccountKey, extensionNodeId: replacement.extensionNodeId,
+      routeRevision: replacement.routeRevision, contentRevision: replacement.contentRevision,
+      status: { in: ['RETRY_REQUESTED', 'FAILED_FINAL'] }, fencingVersion: { lt: replacement.fencingVersion },
+    } });
+    const original = source && await tx.sendSegment.findFirst({ where: {
+      executionId: source.id, organizationId: source.organizationId, segmentIndex: 0,
+      postId: segment.postId, contentHash: segment.contentHash,
+    } });
+    if (!source || !original || !matchesSendActor(source.target as unknown as SendActor, replacement.target as unknown as SendActor) ||
+        recordedYouTubeDraft(source, original)?.videoId !== draft.videoId ||
+        (!isYouTubePreSaveStopped(original) && (source.status !== 'RETRY_REQUESTED' ||
+          source.leaseExpiresAt > now || !original.submitBefore || original.submitBefore > now)))
+      reject('YOUTUBE_DRAFT_RETRY_SCOPE_CHANGED');
+  }
+
   async postReview(org: string, user: string, executionId: string, rootPostId: string) {
     return sendTransaction(this.db, async tx => {
       const { execution, intent, segments, segment } = await this.sendReviewScope(tx, org, user, executionId, rootPostId);
@@ -3060,7 +3213,10 @@ export class SendCoordinatorService {
         (execution.status !== 'FAILED_FINAL' || (intent.context as any)?.redditFlairSelectionExecutionId === execution.id) &&
         await this.claimProjectActive(org, execution.projectId);
       const target = execution.target as { id: string; idNamespace: string; handle?: string };
-      return { canReviewNotSent: segments.length === 1, canRetryUnconfirmed, expectedResolutionRevision: execution.resolutionRevision,
+      const nativeYouTube = isLongLocalVideoExecution(execution);
+      const exactDraft = nativeYouTube && (readYouTubeDraftRetry(execution.context) || recordedYouTubeDraft(execution, segment));
+      return { canReviewNotSent: segments.length === 1 && !exactDraft, canRetryUnconfirmed, expectedResolutionRevision: execution.resolutionRevision,
+        ...(nativeYouTube ? { supportsYouTubeDraftRetry: true as const } : {}),
         ...(execution.platform === 'reddit' ? { supportsRedditFlairRetry: true as const, supportsRedditFlairReplacement: true as const, supportsRedditFlairSelectionPersistence: true as const, supportsRedditFlairSelectionNotice: true as const } : {}),
         targetAccount: { id: target.id, idNamespace: target.idNamespace, ...(target.handle ? { handle: target.handle } : {}) } };
     });
@@ -3068,7 +3224,8 @@ export class SendCoordinatorService {
 
   /** An explicit owner request supersedes uncertainty without claiming non-submission. */
   async retryUnconfirmedPost(org: string, user: string, executionId: string, rootPostId: string,
-    body: { requestId: string; expectedResolutionRevision: number; type?: 'now'; redditFlair?: RedditFlairReview }) {
+    body: { requestId: string; expectedResolutionRevision: number; type?: 'now' | 'youtube-draft'; redditFlair?: RedditFlairReview; youtubeDraft?: YouTubeDraftRetry }) {
+    if ((body.type === 'youtube-draft') !== !!body.youtubeDraft) reject('YOUTUBE_DRAFT_RETRY_REQUIRED');
     return this.requeueUnconfirmedSend(org, user, executionId, { rootPostId }, body, body.type === 'now');
   }
 
@@ -3080,7 +3237,7 @@ export class SendCoordinatorService {
 
   private async requeueUnconfirmedSend(org: string, user: string, executionId: string,
     scope: { rootPostId: string; sentReplyId?: never } | { sentReplyId: string; rootPostId?: never },
-    body: { requestId: string; expectedResolutionRevision: number; confirmDuplicateRisk?: boolean; redditFlair?: RedditFlairReview }, publishNow = false) {
+    body: { requestId: string; expectedResolutionRevision: number; confirmDuplicateRisk?: boolean; redditFlair?: RedditFlairReview; youtubeDraft?: YouTubeDraftRetry }, publishNow = false) {
     if (!body.requestId?.trim() || body.requestId.length > 128 || !Number.isSafeInteger(body.expectedResolutionRevision) || body.expectedResolutionRevision < 0)
       throw new BadRequestException('INVALID_SEND_RETRY_REQUEST');
     await this.enabled(org);
@@ -3112,6 +3269,7 @@ export class SendCoordinatorService {
       const requestHash = sendHash({ rootPostId, expectedResolutionRevision: body.expectedResolutionRevision,
         ...(publishNow ? { type: 'now' } : {}),
         ...(body.redditFlair ? { redditFlair: body.redditFlair } : {}),
+        ...(body.youtubeDraft ? { type: 'youtube-draft', youtubeDraft: body.youtubeDraft } : {}),
         ...(reply ? { sentReplyId: reply.id, confirmDuplicateRisk: body.confirmDuplicateRisk === true } : {}) });
       const prior = await tx.sendMutationReceipt.findUnique({ where: { organizationId_userId_operation_requestId: key } });
       if (prior) {
@@ -3138,6 +3296,16 @@ export class SendCoordinatorService {
           account.activeExecutionId && account.activeExecutionId !== executionId))
         return { status: 'waiting' as const };
       await this.assertPostReviewStopped(tx, execution, intent, segments, now, true, body.redditFlair?.selectionRequired === true);
+      const savedYouTubeDraft = readYouTubeDraftRetry(execution.context);
+      const observedYouTubeDraft = recordedYouTubeDraft(execution, segment);
+      const youtubeDraft = savedYouTubeDraft ?? observedYouTubeDraft;
+      if (youtubeDraft && !body.youtubeDraft) reject('YOUTUBE_DRAFT_RETRY_REQUIRED');
+      if (body.youtubeDraft && (!youtubeDraft || !isLongLocalVideoExecution(execution) ||
+          body.youtubeDraft.executionId !== youtubeDraft.executionId || body.youtubeDraft.videoId !== youtubeDraft.videoId ||
+          (observedYouTubeDraft && observedYouTubeDraft.videoId !== youtubeDraft.videoId)))
+        reject('YOUTUBE_DRAFT_RETRY_SCOPE_CHANGED');
+      if (savedYouTubeDraft)
+        await this.assertYouTubeRetrySourceIn(tx, execution, segment, savedYouTubeDraft, now);
       let redditSettings: string | undefined;
       if (body.redditFlair) {
         const chosen = body.redditFlair;
@@ -3227,7 +3395,9 @@ export class SendCoordinatorService {
       await tx.sendIntent.update({ where: { id: intent.id }, data: {
         status: 'QUEUED', activeExecutionId: null, fencingVersion: { increment: 1 }, revision: { increment: 1 },
         ...(redditSettings !== undefined ? { contentRevision: { increment: 1 } } : {}),
-        context: body.redditFlair && (intent.context as any)?.redditFlairSelectionExecutionId === executionId
+        context: youtubeDraft
+          ? sendJson({ ...(intent.context as Record<string, unknown> | null), ...(publishNow ? { manualPostNow: true } : {}), youtubeDraft })
+          : body.redditFlair && (intent.context as any)?.redditFlairSelectionExecutionId === executionId
           ? sendJson(Object.fromEntries(Object.entries({ ...(intent.context as Record<string, unknown> | null), ...(publishNow ? { manualPostNow: true } : {}) }).filter(([key]) => key !== 'redditFlairSelectionExecutionId')))
           : publishNow ? sendJson({ ...(intent.context as Record<string, unknown> | null), manualPostNow: true })
           : this.manualReplyRetryContext(intent),
@@ -3270,6 +3440,8 @@ export class SendCoordinatorService {
       if (execution.platform === 'reddit' && (intent.context as any)?.redditFlairSelectionExecutionId === executionId)
         reject('REDDIT_FLAIR_OPTIONS_CHANGED');
       if (segments.length !== 1) reject('SEND_POST_REVIEW_NOT_SETTLED');
+      if (readYouTubeDraftRetry(execution.context) || recordedYouTubeDraft(execution, segment))
+        reject('YOUTUBE_DRAFT_RETRY_REQUIRED');
       const event: SendOutcome = {
         eventId: `post-review:${user}:${sendHash(body.eventId)}`, status: 'definitely_not_submitted', stopped: true,
         evidence: `Post reviewer ${user} verified the target account has no published post and closed all original drafts.`,

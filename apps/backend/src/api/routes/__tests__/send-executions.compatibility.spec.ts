@@ -15,6 +15,18 @@ const headers = {
 };
 afterEach(() => vi.unstubAllEnvs());
 describe('compatible due endpoint routing', () => {
+  it('forwards the exact YouTube draft retry capability through controlled post polling', async () => {
+    const claim = vi.fn().mockResolvedValue({ items: [] });
+    const controller = Object.create(PostsController.prototype) as PostsController;
+    Object.assign(controller, { _sendExecutions: { claim },
+      _platformPacing: { getPlatformPacing: vi.fn().mockResolvedValue({}) } });
+    await controller.getDuePublish(org, { requestId: 'request', authorizationMode: 'NATIVE_FLOW_V1', youtubeDraftRetry: true }, user, headers);
+    expect(claim).toHaveBeenCalledWith(
+      { org: 'org', user: 'user', nodeId: 'node', token: 'node-token' },
+      { requestId: 'request', action: 'POST', authorizationMode: 'NATIVE_FLOW_V1', youtubeDraftRetry: true }
+    );
+  });
+
   it('keeps old post due responses on the existing legacy service', async () => {
     const controller = Object.create(
       PostsController.prototype

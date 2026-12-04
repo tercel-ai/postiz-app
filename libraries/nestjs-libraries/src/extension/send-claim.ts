@@ -8,9 +8,9 @@ import { SendCoordinatorService } from './send-coordinator.service';
 import type { NodeAuthentication } from './send-execution.service';
 import { canonicalControlledPlatform } from './controlled-platforms';
 import { hashSecret } from './extension-node.protocol';
-import { localOpfsVideo, sendHash, sendLease, sendTransaction } from './send-coordination.utils';
+import { localOpfsVideo, readYouTubeDraftRetry, sendHash, sendLease, sendTransaction } from './send-coordination.utils';
 
-type Claim = { requestId: string; action: 'POST' | 'REPLY'; rootPostId?: string; authorizationMode?: 'NATIVE_FLOW_V1' };
+type Claim = { requestId: string; action: 'POST' | 'REPLY'; rootPostId?: string; authorizationMode?: 'NATIVE_FLOW_V1'; youtubeDraftRetry?: true };
 type Position = { publishDate: Date; id: string };
 const PAGE_SIZE = 25;
 const SCAN_LIMIT = 100;
@@ -241,6 +241,10 @@ export async function claimControlledSend<T>(
             ? await tx.sendIntent.findUniqueOrThrow({ where: { id: post.sendIntentId! } })
             : await sends.bindCurrentActorIn(tx, auth.org, post.id, session, new Date());
           if (!intent?.integrationId) return null;
+          if (readYouTubeDraftRetry(intent.context) && body.youtubeDraftRetry !== true) {
+            reason = 'YOUTUBE_DRAFT_RETRY_REQUIRED';
+            return null;
+          }
           let execution = await sends.reserveIn(tx, auth.org, post.id, 'EXTENSION', `${node.id}:${body.requestId}`, {
             extensionNodeId: currentNode.id, nodeCredentialVersion: currentNode.credentialVersion,
             sessionRevision: session.sessionRevision,

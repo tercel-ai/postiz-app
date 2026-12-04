@@ -144,6 +144,8 @@ export async function sendTransaction<T>(
 export const SEND_PREPARATION_LIMIT_MS = 30 * 60_000;
 export const LOCAL_VIDEO_OCCUPANCY_MS = 120_000;
 export const LOCAL_VIDEO_OPERATION_LIMIT_MS = 2 * 60 * 60_000;
+export const LOCAL_VIDEO_DRAFT_RESUME_LIMIT_MS = 3 * 60_000;
+export const YOUTUBE_PRE_SAVE_RETRY_DELAY_MS = 3 * 60_000;
 
 export interface LocalOpfsVideo {
   storageType: 'local_opfs';
@@ -187,6 +189,31 @@ export function isLongLocalVideoExecution(execution: SendExecution): boolean {
       !Array.isArray(execution.payload) || execution.payload.length !== 1) return false;
   const { image } = execution.payload[0] as { image?: string };
   return !!localOpfsVideo(image);
+}
+
+export type YouTubeDraftRetry = { executionId: string; videoId: string };
+export type YouTubeStopProof = { kind: 'verified_draft' | 'upload_not_dispatched'; fencingVersion: number; videoId?: string };
+
+export function isYouTubePreSaveStopped(segment: Pick<SendSegment, 'status' | 'result'>) {
+  const result = segment.result as { status?: string; failureCode?: string; stopped?: boolean } | null;
+  return segment.status === 'NOT_SUBMITTED' && result?.status === 'definitely_not_submitted' &&
+    result.failureCode === 'YOUTUBE_PRE_SAVE_STOPPED' && result.stopped === true;
+}
+
+export function readYouTubeDraftRetry(context: unknown): YouTubeDraftRetry | undefined {
+  const draft = (context as { youtubeDraft?: Partial<YouTubeDraftRetry> } | null)?.youtubeDraft;
+  if (typeof draft?.executionId === 'string' && draft.executionId.length &&
+      typeof draft.videoId === 'string' && /^[A-Za-z0-9_-]{11}$/.test(draft.videoId))
+    return { executionId: draft.executionId, videoId: draft.videoId };
+}
+
+export function recordedYouTubeDraft(execution: SendExecution, segment: Pick<SendSegment, 'status' | 'result' | 'authorizedAt' | 'permitHash' | 'submitBefore'>): YouTubeDraftRetry | undefined {
+  const stopped = isYouTubePreSaveStopped(segment);
+  if (!isLongLocalVideoExecution(execution) || (!stopped && (segment.status !== 'UNKNOWN' ||
+      !segment.authorizedAt || !segment.permitHash || !segment.submitBefore))) return;
+  const result = segment.result as { status?: string; url?: string } | null;
+  const match = (stopped || result?.status === 'unknown') && /^https:\/\/www\.youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})$/.exec(result?.url ?? '');
+  if (match) return { executionId: execution.id, videoId: match[1] };
 }
 
 function localVideoOccupancySegments(segments: SendSegment[], now: Date, execution: SendExecution): SendSegment[] {

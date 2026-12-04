@@ -1,6 +1,7 @@
 import { canChangePostAccount, canEditUnsentReply } from './send-account-change';
 import { isAccountBoundSendingEnabled } from './account-bound-sending.config';
 import { Post, SendIntent, SendExecution, SendSegment } from '@prisma/client';
+import { readYouTubeDraftRetry } from './send-coordination.utils';
 
 type PublicPost = Partial<Pick<Post, 'id' | 'executionProtocol' | 'releaseId' | 'state' | 'integrationId' |
   'releaseURL' | 'claimedAt' | 'accountSelectionMode' | 'routeRevision' | 'contentRevision' | 'publishDate' | 'sendIntentId' | 'publishMethod'>>;
@@ -90,7 +91,10 @@ export function sendBusinessSummary(post: PublicPost, intent: PublicIntent | nul
   const currentSegments = segments.filter(s => !supersededIds.has(s.executionId));
   const flairExecutionId = intent?.action === 'POST' && intent.platform === 'reddit' && typeof (intent.context as any)?.redditFlairSelectionExecutionId === 'string'
     ? (intent.context as any).redditFlairSelectionExecutionId as string : undefined;
+  const youtubeDraft = readYouTubeDraftRetry(intent?.context);
   const latest = currentExecutions.find(e => e.id === intent?.activeExecutionId) ??
+    (intent?.status === 'SUCCEEDED' && youtubeDraft
+      ? currentExecutions.find(e => e.id === youtubeDraft.executionId && e.status === 'SUCCEEDED') : undefined) ??
     currentExecutions.find(e => e.id === flairExecutionId) ?? currentExecutions[0];
   const confirmed = intent?.hasConfirmedSegments === true || segments.some(s => s.status === 'CONFIRMED');
   const uncertain = currentSegments.some(s => s.status === 'UNKNOWN') || intent?.status === 'RECONCILING';

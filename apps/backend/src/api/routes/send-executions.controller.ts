@@ -261,6 +261,7 @@ export class SendProtocolController {
       cachedActorPreflight: true, sessionBoundActors: true,
       sessionBoundPlatforms: CONTROLLED_SEND_PLATFORMS.filter(platform => platform !== 'youtube'),
       localVideoPublishing: controlled,
+      youtubePreSaveStop: true,
       coordinationRequired: state.mode !== 'AUTONOMOUS', nodesEnabled: controlled,
       userId: user.id, organizationId: org.id, serverNow: new Date().toISOString() };
   }

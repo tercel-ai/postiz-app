@@ -24,6 +24,7 @@ import {
   SEND_PREPARATION_LIMIT_MS,
   LOCAL_VIDEO_OCCUPANCY_MS,
   isLongLocalVideoExecution,
+  readYouTubeDraftRetry,
   pacedXThreadContinuation,
   untouchedXThreadSuffix,
   isNativeXThread,
@@ -47,7 +48,7 @@ export class SendExecutionService {
 
   async claim(
     auth: NodeAuthentication,
-    body: { requestId: string; action: 'POST' | 'REPLY'; rootPostId?: string; authorizationMode?: 'NATIVE_FLOW_V1' }
+    body: { requestId: string; action: 'POST' | 'REPLY'; rootPostId?: string; authorizationMode?: 'NATIVE_FLOW_V1'; youtubeDraftRetry?: true }
   ) {
     return claimControlledSend(this.db, this.nodes, this.sends, auth, body,
       (execution, nodeId) => this.claimResponse(execution, nodeId));
@@ -62,6 +63,7 @@ export class SendExecutionService {
   }
 
   private claimResponse(execution: SendExecution, nodeId: string) {
+    const youtubeDraft = readYouTubeDraftRetry(execution.context);
     return {
       executionId: execution.id,
       sendIntentId: execution.sendIntentId,
@@ -78,6 +80,7 @@ export class SendExecutionService {
       action: execution.action,
       targetAccount: execution.target,
       segments: execution.payload,
+      ...(youtubeDraft ? { youtubeDraft } : {}),
     };
   }
 
@@ -425,7 +428,8 @@ export class SendExecutionService {
         index,
         { id: identity.id!, idNamespace: identity.namespace! },
         now,
-        body.authorizationMode
+        body.authorizationMode,
+        body.localVideoDraftResume === true
       );
     });
   }
@@ -461,13 +465,17 @@ export class SendExecutionService {
     body: StopSendDto
   ) {
     const result = await sendTransaction(this.db, async (tx) => {
-      const { execution } = await this.authenticate(tx, auth, id, lease, true);
+      const { execution, node } = await this.authenticate(tx, auth, id, lease, true);
+      const youtubeStop = body.youtubeStop;
+      if (!!youtubeStop !== (body.failureCode === 'YOUTUBE_PRE_SAVE_STOPPED'))
+        throw new ConflictException('STOP_CONFIRMATION_REQUIRED');
       const outcome = {
         status: 'definitely_not_submitted' as const,
         eventId: body.eventId,
         stopped: true,
         evidence: JSON.stringify(body),
         ...(body.failureCode ? { failureCode: body.failureCode } : {}),
+        ...(youtubeStop?.kind === 'verified_draft' ? { url: `https://www.youtube.com/watch?v=${youtubeStop.videoId}` } : {}),
       };
       const prior = await tx.sendOutcomeEvent.findUnique({
         where: {
@@ -485,7 +493,13 @@ export class SendExecutionService {
           executionId_segmentIndex: { executionId: id, segmentIndex: index },
         },
       });
-      if (body.failureCode) {
+      if (youtubeStop && (node.status !== 'ACTIVE' || !isLongLocalVideoExecution(execution) || index !== 0 ||
+          youtubeStop.fencingVersion !== execution.fencingVersion ||
+          (youtubeStop.kind === 'verified_draft' ? !/^[A-Za-z0-9_-]{11}$/.test(youtubeStop.videoId ?? '')
+            : youtubeStop.kind !== 'upload_not_dispatched' || youtubeStop.videoId !== undefined) ||
+          body.lastPhase !== (segment.permitHash ? 'CANCELLED_BEFORE_SUBMIT' : 'PREPARED')))
+        throw new ConflictException('STOP_CONFIRMATION_REQUIRED');
+      if (body.failureCode && !youtubeStop) {
         const redditFlairStop = body.failureCode === 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' &&
           execution.kind === 'EXTENSION' && execution.platform === 'reddit' && execution.action === 'POST' &&
           index === 0 && Array.isArray(execution.payload) && execution.payload.length === 1;
@@ -502,7 +516,7 @@ export class SendExecutionService {
         ? !!segment.authorizedAt &&
           at >= segment.authorizedAt &&
           !!segment.submitBefore &&
-          segment.submitBefore <= now &&
+          (segment.submitBefore <= now || !!youtubeStop) &&
           body.permitHash === segment.permitHash
         : segment.status === 'PENDING' &&
           body.permitHash === '' &&
@@ -516,9 +530,11 @@ export class SendExecutionService {
         !permitted
       )
         throw new ConflictException('STOP_CONFIRMATION_REQUIRED');
-      return this.sends.outcomeIn(tx, execution, index, outcome, now);
+      return this.sends.outcomeIn(tx, execution, index, outcome, now, {
+        ...(youtubeStop ? { youtubeStop: { ...youtubeStop, stoppedAt: at } } : {}),
+      });
     });
-    // A stop is a terminal fact too: the post/reply will not be sent.
+    // The original attempt's stop is durable even when another attempt is queued.
     await this.sends.notifySendOutcome(auth.org, id);
     return result;
   }

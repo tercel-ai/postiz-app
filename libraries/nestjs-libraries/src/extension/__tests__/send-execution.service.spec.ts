@@ -67,7 +67,7 @@ function fixture() {
       await executions.claim(auth, { requestId: 'request', action: 'POST' })
     ).items[0];
   };
-  const proof = async (item: any) => {
+  const proof = async (item: any, actor = { platform: 'x', id: '123', namespace: 'x.rest_id', evidence: 'LIVE_COOKIE_ID' }) => {
     const challenge = await executions.preflight(
       auth,
       item.executionId,
@@ -75,14 +75,14 @@ function fixture() {
       item.leaseToken
     );
     const observation = {
-      platform: 'x',
-      id: '123',
-      identityNamespace: 'x.rest_id',
+      platform: actor.platform,
+      id: actor.id,
+      identityNamespace: actor.namespace,
       loggedIn: true,
       verificationStatus: 'VERIFIED',
-      evidenceKind: 'LIVE_COOKIE_ID',
+      evidenceKind: actor.evidence as 'LIVE_COOKIE_ID' | 'LIVE_PAGE_ACTOR',
       probeId: 'fresh',
-      identityObservedAt: now.toISOString(),
+      identityObservedAt: new Date().toISOString(),
       preflightChallenge: challenge.challenge,
     };
     const session = db.rows('extensionNodeSession')[0];
@@ -94,7 +94,7 @@ function fixture() {
         observation,
         session,
         'old',
-        now
+        new Date()
       )
     );
   };
@@ -756,6 +756,263 @@ it.each([null, new Date('2020-01-01T00:00:00Z')])('claims and authorizes a bound
 });
 
 describe('local video account occupancy and late receipts', () => {
+  const youtubeActor = { platform: 'youtube', id: 'UC1234567890123456789012', namespace: 'youtube.channel_id', evidence: 'LIVE_PAGE_ACTOR' };
+  const videoId = 'DraftVid123';
+  const videoUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const native = { action: 'POST' as const, authorizationMode: 'NATIVE_FLOW_V1' as const };
+
+  async function videoAttempt(authorized = true) {
+    const f = fixture();
+    await f.create('root', 'EXTENSION');
+    const image = JSON.stringify([{
+      storageType: 'local_opfs', localAssetId: 'b5e59cb0-2914-4fd0-b091-32e9e49289a3',
+      ownerNodeId: 'node', fileSize: 4096, fileName: 'video.mp4', mimeType: 'video/mp4',
+    }]);
+    Object.assign(f.db.rows('post')[0], { providerIdentifier: 'youtube', image,
+      settings: JSON.stringify({ title: 'Local video', type: 'unlisted', selfDeclaredMadeForKids: 'no' }) });
+    Object.assign(f.db.rows('sendIntent')[0], { platform: 'youtube', target: { id: youtubeActor.id, idNamespace: youtubeActor.namespace } });
+    Object.assign(f.db.rows('integration')[0], { providerIdentifier: 'youtube', internalId: youtubeActor.id, identityNamespace: youtubeActor.namespace });
+    Object.assign(f.db.rows('extensionNodeSession')[0], { platform: 'youtube',
+      accountIdentity: { id: youtubeActor.id, namespace: youtubeActor.namespace } });
+    Object.assign(f.db.rows('extensionNode')[0], { registeredByUserId: 'user', capabilities: {
+      youtube: { post: true, strictAccountVerification: true },
+    } });
+    const [original] = (await f.executions.claim(auth, { ...native, requestId: 'original' })).items;
+    let permit: Awaited<ReturnType<typeof f.executions.start>> | undefined;
+    if (authorized) {
+      await f.proof(original, youtubeActor);
+      permit = await f.executions.start(auth, original.executionId, 0, original.leaseToken, native);
+    }
+    return { ...f, original, permit, scope: { executionId: original.executionId, videoId } };
+  }
+
+  async function uncertainVideo() {
+    const f = await videoAttempt();
+    const { original, permit, scope } = f;
+    await f.executions.outcome(auth, original.executionId, 0, original.leaseToken, { eventId: 'lost', status: 'unknown', url: videoUrl });
+    vi.setSystemTime(new Date(Date.parse(permit!.submitBefore!) + 1000));
+    const retry = (youtubeDraft?: typeof scope) => f.service.retryUnconfirmedPost('org', 'user', original.executionId, 'root', {
+      requestId: 'retry', expectedResolutionRevision: 0, ...(youtubeDraft ? { type: 'youtube-draft', youtubeDraft } : {}),
+    });
+    return { ...f, original, scope, retry };
+  }
+
+  function preSaveProof(f: Awaited<ReturnType<typeof videoAttempt>>, kind: 'verified_draft' | 'upload_not_dispatched') {
+    return {
+      failureCode: 'YOUTUBE_PRE_SAVE_STOPPED' as const,
+      eventId: 'stopped',
+      journalDigest: '0'.repeat(64),
+      permitHash: f.permit?.permit ? hashSecret(f.permit.permit) : '',
+      lastPhase: f.permit ? 'CANCELLED_BEFORE_SUBMIT' : 'PREPARED',
+      noPendingSubmit: true as const,
+      executorStoppedAt: now.toISOString(),
+      youtubeStop: { kind, fencingVersion: f.original.fencingVersion, ...(kind === 'verified_draft' ? { videoId } : {}) },
+    };
+  }
+
+  it.each([
+    ['verified_draft', true],
+    ['upload_not_dispatched', true],
+    ['upload_not_dispatched', false],
+  ] as const)('queues the same Post three server minutes after %s proof with authorization %s', async (kind, authorized) => {
+    const f = await videoAttempt(authorized);
+    const acknowledgedAt = new Date(now.getTime() + 10_000);
+    vi.setSystemTime(acknowledgedAt);
+    const retryAt = new Date(now.getTime() + 180_000);
+    const proof = preSaveProof(f, kind);
+    const close = () => f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, proof);
+    await expect(close()).resolves.toMatchObject({ retryNotBefore: retryAt.toISOString() });
+    vi.setSystemTime(new Date(+retryAt - 1));
+    await expect(close()).resolves.toMatchObject({ retryNotBefore: retryAt.toISOString() });
+    expect(f.db.rows('post')[0]).toMatchObject({ id: 'root', state: 'QUEUE', publishDate: retryAt });
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'QUEUED', activeExecutionId: null, hasConfirmedSegments: false });
+    expect(f.db.rows('sendExecution')[0]).toMatchObject({ id: f.original.executionId, status: 'RETRY_REQUESTED' });
+    expect(f.db.rows('sendSegment')[0]).toMatchObject({
+      status: 'NOT_SUBMITTED', result: { failureCode: 'YOUTUBE_PRE_SAVE_STOPPED', retryNotBefore: retryAt.toISOString() },
+    });
+    expect(f.db.rows('sendQuotaReservation').map(row => row.state)).toEqual(authorized ? ['RELEASED'] : []);
+    await expect(f.service.retry('org', 'root', 'user', new Date(), true)).rejects.toThrow('SEND_RETRY_UNSAFE');
+    await expect(f.executions.claim(auth, { ...native, rootPostId: 'root', requestId: 'early', youtubeDraftRetry: true }))
+      .resolves.toMatchObject({ items: [] });
+    vi.setSystemTime(retryAt);
+    if (kind === 'verified_draft') await expect(f.executions.claim(auth, { ...native, rootPostId: 'root', requestId: 'old' }))
+      .resolves.toMatchObject({ items: [], reason: 'YOUTUBE_DRAFT_RETRY_REQUIRED' });
+    const [replacement] = (await f.executions.claim(auth, { ...native, rootPostId: 'root', requestId: 'next', youtubeDraftRetry: true })).items;
+    expect(replacement.segments).toMatchObject([{ id: 'root' }]);
+    expect(replacement.youtubeDraft).toEqual(kind === 'verified_draft' ? f.scope : undefined);
+    if (kind === 'verified_draft') {
+      await f.proof(replacement, youtubeActor);
+      await expect(f.executions.start(auth, replacement.executionId, 0, replacement.leaseToken, {
+        ...native, localVideoDraftResume: true,
+      })).resolves.toMatchObject({ granted: true });
+    }
+  });
+
+  it('makes the original Post immediately due when detached proof arrives after three minutes', async () => {
+    const f = await videoAttempt();
+    const acknowledgedAt = new Date(now.getTime() + 240_000);
+    vi.setSystemTime(acknowledgedAt);
+    await expect(f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, preSaveProof(f, 'upload_not_dispatched')))
+      .resolves.toMatchObject({ retryNotBefore: acknowledgedAt.toISOString() });
+    await expect(f.executions.claim(auth, { ...native, requestId: 'next', rootPostId: 'root' }))
+      .resolves.toMatchObject({ items: [{ segments: [{ id: 'root' }] }] });
+  });
+
+  it('settles a stopped uploader without queueing if Controlled mode is unavailable', async () => {
+    const f = await videoAttempt();
+    f.db.rows('settings').find(row => row.key === 'sending.organization_mode:org')!.value = {
+      mode: 'AUTONOMOUS', revision: 2,
+    };
+    const result = await f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, preSaveProof(f, 'verified_draft'));
+    expect(result).toEqual({ status: 'definitely_not_submitted' });
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'FAILED_FINAL', context: { youtubeDraft: f.scope } });
+    expect(f.db.rows('sendExecution')[0].status).toBe('FAILED_FINAL');
+    expect(f.db.rows('accountWriteState')[0].activeExecutionId).toBeNull();
+  });
+
+  it('settles a late exact publication before granting the replacement and corrects released quota', async () => {
+    const f = await videoAttempt();
+    await f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, preSaveProof(f, 'verified_draft'));
+    vi.setSystemTime(new Date(now.getTime() + 180_000));
+    const [replacement] = (await f.executions.claim(auth, { ...native, requestId: 'next', youtubeDraftRetry: true })).items;
+    const receipt = { eventId: 'published', status: 'confirmed' as const, platformId: videoId, url: videoUrl,
+      evidence: 'Verified the exact saved video in YouTube Studio.' };
+    for (let repeat = 0; repeat < 2; repeat++)
+      await expect(f.executions.outcome(auth, f.original.executionId, 0, f.original.leaseToken, receipt))
+        .resolves.toMatchObject({ status: 'confirmed' });
+    expect(f.db.rows('post')[0]).toMatchObject({ state: 'PUBLISHED', releaseId: videoId });
+    expect(f.db.rows('sendExecution').find(row => row.id === replacement.executionId)?.status).toBe('CANCELLED');
+    expect(f.db.rows('sendQuotaReservation').map(row => row.state)).toEqual(['COMMITTED']);
+  });
+
+  it('rejects legacy early stop and pre-Save proof with an incorrect permit or fence', async () => {
+    const f = await videoAttempt();
+    const proof = preSaveProof(f, 'verified_draft');
+    const stop = (body: Parameters<typeof f.executions.stop>[4]) =>
+      f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, body);
+    await expect(stop({ ...proof, failureCode: undefined, youtubeStop: undefined })).rejects.toThrow('STOP_CONFIRMATION_REQUIRED');
+    await expect(stop({ ...proof, permitHash: 'f'.repeat(64) })).rejects.toThrow('STOP_CONFIRMATION_REQUIRED');
+    await expect(stop({ ...proof, youtubeStop: { ...proof.youtubeStop, fencingVersion: f.original.fencingVersion + 1 } }))
+      .rejects.toThrow('STOP_CONFIRMATION_REQUIRED');
+    expect(f.db.rows('sendSegment')[0].status).toBe('AUTHORIZED');
+  });
+
+  it.each(['unknown_video', 'confirmed'] as const)('does not queue upload-not-dispatched proof after %s', async state => {
+    const f = await videoAttempt();
+    await f.executions.outcome(auth, f.original.executionId, 0, f.original.leaseToken, {
+      eventId: 'already-recorded', status: state === 'confirmed' ? 'confirmed' : 'unknown',
+      ...(state === 'confirmed' ? { platformId: videoId } : {}),
+      url: videoUrl,
+    });
+    await expect(f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, preSaveProof(f, 'upload_not_dispatched')))
+      .rejects.toThrow('STOP_CONFIRMATION_REQUIRED');
+    expect(f.db.rows('sendIntent')[0].status).toBe(state === 'confirmed' ? 'SUCCEEDED' : 'RECONCILING');
+  });
+
+  it('binds an exact draft to requeue, claim capability, replay, and short authorization', async () => {
+    const f = await uncertainVideo();
+    await expect(f.service.postReview('org', 'user', f.original.executionId, 'root')).resolves.toMatchObject({
+      supportsYouTubeDraftRetry: true, canReviewNotSent: false, canRetryUnconfirmed: true,
+    });
+    await expect(f.service.businessSummary('org', 'user', 'root')).resolves.toMatchObject({
+      status: 'RECONCILING', allowedActions: { retry: { allowed: false, reason: 'YOUTUBE_DRAFT_RETRY_REQUIRED' } },
+    });
+    await expect(f.retry()).rejects.toThrow('YOUTUBE_DRAFT_RETRY_REQUIRED');
+    await expect(f.service.retryUnconfirmedPost('org', 'user', f.original.executionId, 'root', {
+      requestId: 'recover', expectedResolutionRevision: 0, youtubeDraft: f.scope,
+    })).rejects.toThrow('YOUTUBE_DRAFT_RETRY_REQUIRED');
+    await expect(f.retry({ ...f.scope, videoId: 'OtherVid123' })).rejects.toThrow('YOUTUBE_DRAFT_RETRY_SCOPE_CHANGED');
+    const queued = await f.retry(f.scope);
+    expect(queued.status).toBe('QUEUED');
+    await expect(f.retry(f.scope)).resolves.toEqual(queued);
+    await expect(f.retry({ ...f.scope, videoId: 'OtherVid123' })).rejects.toThrow('SEND_RETRY_REQUEST_CONFLICT');
+    await expect(f.executions.claim(auth, { ...native, requestId: 'old' })).resolves.toMatchObject({
+      items: [], reason: 'YOUTUBE_DRAFT_RETRY_REQUIRED',
+    });
+    const claim = { ...native, requestId: 'capable', youtubeDraftRetry: true as const };
+    const [replacement] = (await f.executions.claim(auth, claim)).items;
+    expect(replacement).toMatchObject({ youtubeDraft: f.scope });
+    await expect(f.executions.claim(auth, claim)).resolves.toEqual({ items: [replacement] });
+    await f.proof(replacement, youtubeActor);
+    await expect(f.executions.start(auth, replacement.executionId, 0, replacement.leaseToken, native)).rejects.toThrow('YOUTUBE_DRAFT_RETRY_REQUIRED');
+    await expect(f.executions.start(auth, replacement.executionId, 0, replacement.leaseToken, {
+      ...native, localVideoDraftResume: true,
+    })).resolves.toMatchObject({ granted: true, submitBefore: new Date(Date.now() + 180_000).toISOString() });
+  });
+
+  it.each(['queued', 'reserved', 'stopped'] as const)('settles the exact original receipt with an untouched %s replacement', async state => {
+    const f = await uncertainVideo();
+    await f.service.retryUnconfirmedPost('org', 'user', f.original.executionId, 'root', {
+      requestId: 'recover', expectedResolutionRevision: 0, type: 'youtube-draft', youtubeDraft: f.scope,
+    });
+    const replacement = state === 'queued' ? undefined
+      : (await f.executions.claim(auth, { ...native, requestId: 'replacement', youtubeDraftRetry: true })).items[0];
+    if (state !== 'stopped') f.db.rows('accountWriteState')[0].activeExecutionId = state === 'reserved' ? replacement!.executionId : 'other-writer';
+    if (state === 'stopped') {
+      await f.executions.stop(auth, replacement!.executionId, 0, replacement!.leaseToken, {
+        eventId: 'pre-permit', journalDigest: '0'.repeat(64), permitHash: '', lastPhase: 'PREPARED',
+        noPendingSubmit: true, executorStoppedAt: new Date().toISOString(),
+      });
+    }
+    const receipt = { eventId: 'found', status: 'confirmed' as const, platformId: videoId, url: videoUrl,
+      evidence: 'Verified the exact saved video in YouTube Studio.' };
+    for (let repeat = 0; repeat < 2; repeat++)
+      await expect(f.executions.outcome(auth, f.original.executionId, 0, f.original.leaseToken, receipt))
+        .resolves.toMatchObject({ status: 'confirmed' });
+    expect(f.db.rows('post')[0]).toMatchObject({ state: 'PUBLISHED', releaseId: videoId, releaseURL: videoUrl });
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'SUCCEEDED', activeExecutionId: null, hasConfirmedSegments: true });
+    expect(f.db.rows('accountWriteState')[0]).toMatchObject({
+      rolloutReady: true, activeExecutionId: state === 'queued' ? 'other-writer' : null,
+    });
+    await expect(f.service.businessSummary('org', 'user', 'root')).resolves.toMatchObject({
+      status: 'SUCCEEDED', execution: { id: f.original.executionId, status: 'SUCCEEDED' },
+      segments: [{ status: 'CONFIRMED', url: videoUrl }],
+    });
+    expect(f.db.rows('sendQuotaReservation').map(row => row.state)).toEqual(['COMMITTED']);
+    if (replacement) expect(f.db.rows('sendExecution').find(row => row.id === replacement.executionId)?.status)
+      .toBe(state === 'stopped' ? 'FAILED_FINAL' : 'CANCELLED');
+  });
+
+  it('keeps the exact draft fence when retrying a failed pre-permit replacement', async () => {
+    const f = await uncertainVideo();
+    await f.service.retryUnconfirmedPost('org', 'user', f.original.executionId, 'root', {
+      requestId: 'recover', expectedResolutionRevision: 0, type: 'youtube-draft', youtubeDraft: f.scope,
+    });
+    const [replacement] = (await f.executions.claim(auth, { ...native, requestId: 'replacement', youtubeDraftRetry: true })).items;
+    await f.executions.stop(auth, replacement.executionId, 0, replacement.leaseToken, {
+      eventId: 'pre-permit', journalDigest: '0'.repeat(64), permitHash: '', lastPhase: 'PREPARED',
+      noPendingSubmit: true, executorStoppedAt: new Date().toISOString(),
+    });
+    await expect(f.service.businessSummary('org', 'user', 'root')).resolves.toMatchObject({
+      status: 'FAILED_FINAL', allowedActions: { retry: { allowed: true } },
+    });
+    await f.service.retry('org', 'root', 'user');
+    await expect(f.executions.claim(auth, { ...native, requestId: 'incapable' })).resolves.toMatchObject({
+      items: [], reason: 'YOUTUBE_DRAFT_RETRY_REQUIRED',
+    });
+    await expect(f.executions.claim(auth, { ...native, requestId: 'capable-again', youtubeDraftRetry: true })).resolves.toMatchObject({
+      items: [{ youtubeDraft: f.scope }],
+    });
+  });
+
+  it.each(['different ID', 'authorized replacement'] as const)('retains conflicting receipt handling for a %s', async conflict => {
+    const f = await uncertainVideo();
+    await f.service.retryUnconfirmedPost('org', 'user', f.original.executionId, 'root', {
+      requestId: 'recover', expectedResolutionRevision: 0, type: 'youtube-draft', youtubeDraft: f.scope,
+    });
+    if (conflict === 'authorized replacement') {
+      const [replacement] = (await f.executions.claim(auth, { ...native, requestId: 'replacement', youtubeDraftRetry: true })).items;
+      await f.proof(replacement, youtubeActor);
+      await f.executions.start(auth, replacement.executionId, 0, replacement.leaseToken, { ...native, localVideoDraftResume: true });
+    }
+    const reportedId = conflict === 'different ID' ? 'OtherVid123' : videoId;
+    await expect(f.executions.outcome(auth, f.original.executionId, 0, f.original.leaseToken, {
+      eventId: 'found', status: 'confirmed', platformId: reportedId,
+      url: `https://www.youtube.com/watch?v=${reportedId}`, evidence: 'Another persisted observation.',
+    })).rejects.toThrow('SEND_OUTCOME_CONFLICT_REQUIRES_RECONCILIATION');
+    expect(f.db.rows('accountWriteState')[0].rolloutReady).toBe(false);
+  });
+
   it.each([undefined, 'no'])('requires an explicit audience before converting a saved local draft to a queue: %s', async (audience) => {
     const { db, service } = fixture();
     const image = JSON.stringify([{
@@ -802,7 +1059,7 @@ describe('local video account occupancy and late receipts', () => {
     return { ...f, item, execution, segment };
   }
 
-  it('claims a YouTube post on its owner node and grants an independent upload lease', async () => {
+  it.each([false, true])('claims a YouTube post on its owner node and bounds the permit for draft resume %s', async draftResume => {
     const f = fixture();
     const item = await f.claim();
     const channel = 'UC1234567890123456789012';
@@ -827,11 +1084,21 @@ describe('local video account occupancy and late receipts', () => {
     expect(video.executionId).not.toBe(item.executionId);
     expect(video.segments[0]).toMatchObject({ mediaUrls: [], image });
     const execution = f.db.rows('sendExecution')[0];
-    const grant = await f.service.authorizeIn(f.db as any, execution, 0, { id: channel, idNamespace: 'youtube.channel_id' }, now, 'NATIVE_FLOW_V1');
+    const grant = await f.service.authorizeIn(f.db as any, execution, 0, { id: channel, idNamespace: 'youtube.channel_id' }, now,
+      'NATIVE_FLOW_V1', draftResume);
     expect(grant).toMatchObject({
       occupancyLeaseExpiresAt: new Date(now.getTime() + 120_000).toISOString(),
-      submitBefore: new Date(now.getTime() + 2 * 60 * 60_000).toISOString(),
+      submitBefore: new Date(now.getTime() + (draftResume ? 3 * 60_000 : 2 * 60 * 60_000)).toISOString(),
     });
+  });
+
+  it('rejects a draft resume permit request for a non-YouTube execution', async () => {
+    const f = fixture();
+    const item = await f.claim();
+    await f.proof(item);
+    await expect(f.executions.start(auth, item.executionId, 0, item.leaseToken,
+      { authorizationMode: 'NATIVE_FLOW_V1', localVideoDraftResume: true })).rejects.toThrow('INVALID_LOCAL_VIDEO_DRAFT_RESUME');
+    expect(f.db.rows('sendSegment')[0].status).toBe('PENDING');
   });
 
   it('renews only occupancy for the original authorized upload', async () => {
