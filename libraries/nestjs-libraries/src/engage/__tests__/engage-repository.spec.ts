@@ -19,6 +19,7 @@ import {
   opportunityContentType,
 } from '../engage.repository';
 import { SCANNABLE_PLATFORMS } from '../engage-scan-config.service';
+import { CONTROLLED_REPLY_PLATFORMS } from '../../extension/controlled-platforms';
 
 dayjs.extend(isoWeek);
 dayjs.extend(utc);
@@ -2437,7 +2438,7 @@ describe('EngageRepository — two-table reads', () => {
       const { repo, sentCount } = buildRepo();
       const platformCounts: Record<string, number> = { x: 209, reddit: 130, toutiao: 1 };
       sentCount.mockResolvedValueOnce(340); // total
-      for (const platform of SCANNABLE_PLATFORMS) {
+      for (const platform of CONTROLLED_REPLY_PLATFORMS) {
         sentCount.mockResolvedValueOnce(platformCounts[platform] ?? 0);
       }
       sentCount
@@ -2464,7 +2465,7 @@ describe('EngageRepository — two-table reads', () => {
         rollups: { settled: 280, awaiting: 60 },
         awaitingBreakdown: { drafts: 25, link: 30, expired: 5 },
       });
-      expect(sentCount).toHaveBeenCalledTimes(6 + SCANNABLE_PLATFORMS.length);
+      expect(sentCount).toHaveBeenCalledTimes(6 + CONTROLLED_REPLY_PLATFORMS.length);
 
       // The three sub-counts key off the same status filters as getSentStats'
       // awaiting-draft/-link/-expired branches.
@@ -2519,7 +2520,7 @@ describe('EngageRepository — two-table reads', () => {
       expect(redditWhere.opportunity).toMatchObject({ platform: 'reddit' });
       expect(redditWhere.post.OR).toBeDefined();
       // rollups drop status (settled pins its own) but keep platform=x.
-      const settledWhere = sentCount.mock.calls[1 + SCANNABLE_PLATFORMS.length][0].where;
+      const settledWhere = sentCount.mock.calls[1 + CONTROLLED_REPLY_PLATFORMS.length][0].where;
       expect(settledWhere.opportunity).toMatchObject({ platform: 'x' });
       expect(settledWhere.post.OR).toEqual([
         { state: 'PUBLISHED', releaseURL: { not: null } },
@@ -2551,7 +2552,7 @@ describe('EngageRepository — two-table reads', () => {
         projectId: 'proj-1',
       });
 
-      expect(sentCount).toHaveBeenCalledTimes(6 + SCANNABLE_PLATFORMS.length);
+      expect(sentCount).toHaveBeenCalledTimes(6 + CONTROLLED_REPLY_PLATFORMS.length);
       // total where: no status → not-DRAFT branch is skipped (includeDrafts) and
       // no platform filter on the linked opportunity.
       const totalWhere = sentCount.mock.calls[0][0].where;

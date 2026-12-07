@@ -29,7 +29,6 @@ import { SettingsService } from '../settings/settings.service';
 import { OpenaiService, AiUsageInfo } from '@gitroom/nestjs-libraries/openai/openai.service';
 import { EngageRepository } from '@gitroom/nestjs-libraries/engage/engage.repository';
 import { hasRedditPlanSchedulePending, type RedditTargetPending } from '@gitroom/nestjs-libraries/engage/reddit-pending-target';
-import type { ScanPlatform } from '@gitroom/nestjs-libraries/engage/engage-scan-config.service';
 import { OPERATION_PLAN_REPLY_VOLUME } from '@gitroom/nestjs-libraries/engage/engage-reply-schedule';
 import {
   resolveRedditTargets,
@@ -234,7 +233,7 @@ const REPLY_VOLUME_UNSUPPORTED_LINE =
  */
 function buildReplyVolumeLines(platforms: readonly string[]): string[] {
   const supported = platforms.filter(
-    (platform): platform is ScanPlatform => platform in OPERATION_PLAN_REPLY_VOLUME
+    (platform): platform is keyof typeof OPERATION_PLAN_REPLY_VOLUME => platform in OPERATION_PLAN_REPLY_VOLUME
   );
   const lines = supported.map((platform) => {
     const { typical, max, why } = OPERATION_PLAN_REPLY_VOLUME[platform];
@@ -310,7 +309,7 @@ function fitKeywordTargetsToCap<T extends { target?: number }>(
 
 function buildReplyMaxRecap(platforms: readonly string[]): string {
   return platforms
-    .filter((platform): platform is ScanPlatform => platform in OPERATION_PLAN_REPLY_VOLUME)
+    .filter((platform): platform is keyof typeof OPERATION_PLAN_REPLY_VOLUME => platform in OPERATION_PLAN_REPLY_VOLUME)
     .map((platform) => `${platform} ${OPERATION_PLAN_REPLY_VOLUME[platform].max}`)
     .join(', ');
 }
@@ -1504,7 +1503,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
     projectId: string
   ): void {
     for (const policy of plan.engagePolicies) {
-      const ceiling = OPERATION_PLAN_REPLY_VOLUME[policy.platform as ScanPlatform]?.max;
+      const ceiling = OPERATION_PLAN_REPLY_VOLUME[policy.platform as keyof typeof OPERATION_PLAN_REPLY_VOLUME]?.max;
       if (ceiling === undefined) continue;
 
       const clamped: string[] = [];

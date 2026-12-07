@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Test, TestingModule } from '@nestjs/testing';
 import { EngageReferencePostService } from '../engage-reference-post.service';
-import { SCANNABLE_PLATFORMS } from '../engage-scan-config.service';
+import { CONTROLLED_REPLY_PLATFORMS } from '../../extension/controlled-platforms';
 import {
   buildMarkupRule,
   minTargetFor,
@@ -177,7 +177,7 @@ describe('reference-post formatting rules', () => {
   });
 
   it('carries a rule for every platform engage can target', async () => {
-    for (const platform of SCANNABLE_PLATFORMS) {
+    for (const platform of CONTROLLED_REPLY_PLATFORMS) {
       anthropicCreate.mockClear();
       const prompt = await promptFor(platform);
       const rule = buildMarkupRule(platform);

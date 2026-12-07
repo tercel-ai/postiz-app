@@ -2059,6 +2059,10 @@ degrades to a single post and reports it in the response.
 
 **Response** `200 OK` — Returns `EngageSentReply`
 
+For an actionable YouTube opportunity, this endpoint returns `400 Bad Request`
+in either sending mode, even when the request omits the reply URL. It rejects
+the request before claiming the opportunity or recording a reply.
+
 > After calling this endpoint, the record enters the Sent list with status "⚠ No reply URL submitted" until the URL is provided.
 
 > **Not** subject to the reply pacing gate: the reply was already posted manually outside Postiz before this call, so blocking the confirmation would only lose the tracking record, not un-send anything. The confirmed reply still counts toward future pacing checks (it writes a normal `EngageSentReply` with `projectId` + `matchedKeywords`).
@@ -2890,3 +2894,17 @@ For first admission, the stored organization/project opportunity state must be N
 `RECONCILING`, unknown segments, confirmed partial work, active executions and all statuses other than a definite final failure prohibit retry. A safe retry uses the same intent/root and re-checks project activation and membership. Account changes and rescheduling of already queued controlled content remain unavailable: expose `SEND_INTENT_IMMUTABLE` / `SEND_INTENT_REQUIRES_CONTROLLED_RESCHEDULE` and preserve the original task rather than canceling/recreating it.
 
 The legacy `PATCH /engage/sent/:id` editor now rejects controlled replies with `SEND_INTENT_IMMUTABLE`, including metadata-only edits. Its transactional Post write also predicates on organization, QUEUE state, no intent and a legacy protocol so concurrent enrollment cannot bypass the initial check; a lost write race returns `SEND_REPLY_CHANGED`. Reading a controlled thread segment returns the intent's canonical root identity and root revisions in `sending`.
+
+### YouTube keyword scan
+
+The extension sends `youtubeSearch=true` on `POST /engage/scan-tasks/ingest`
+to advertise support for YouTube keyword tasks. The backend still requires
+YouTube to be in the resolved scan allowlist, returned as `scanPlatforms` by
+`GET /engage/config`. Clients without the flag continue
+to claim their existing platforms. YouTube has no channel or tracked-account
+scan units. A claimed task uses the usual rotating lease and normalized ingest
+body, with the same quota, keyword matching, scoring, expiry and deduplication
+as other keyword scans. This scan path only collects public video results. A
+failed YouTube search does not submit a completion or advance the cursor. Its
+lease expires normally while the extension continues claiming other due work
+within the same bounded run.

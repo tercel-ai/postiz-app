@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { GenerateReferencePostDto } from '@gitroom/nestjs-libraries/engage/dtos/engage.dto';
-import { SCANNABLE_PLATFORMS } from '@gitroom/nestjs-libraries/engage/engage-scan-config.service';
+import { CONTROLLED_REPLY_PLATFORMS } from '@gitroom/nestjs-libraries/extension/controlled-platforms';
 
 // `targetPlatform` turns reference-post generation from a→a into a→any: the
 // opportunity stays the reference, this names the platform the post is WRITTEN
@@ -18,26 +18,20 @@ describe('GenerateReferencePostDto targetPlatform', () => {
     return validateSync(dto as object);
   }
 
-  it('accepts every scannable platform', () => {
-    for (const platform of SCANNABLE_PLATFORMS) {
+  it('accepts platforms with text-generation rules', () => {
+    for (const platform of CONTROLLED_REPLY_PLATFORMS) {
       expect(validate({ targetPlatform: platform })).toHaveLength(0);
     }
   });
 
-  // The allowlist is SCANNABLE_PLATFORMS itself, not a literal copy — so a
-  // platform added there becomes a valid target with no second edit, and this
-  // assertion keeps working without being rewritten.
-  it('is sourced from the shared scannable list, not a private copy', () => {
+  it('uses the shared platform capability list', () => {
     const errors = validate({ targetPlatform: 'x' });
     expect(errors).toHaveLength(0);
-    expect(SCANNABLE_PLATFORMS).toContain('x');
+    expect(CONTROLLED_REPLY_PLATFORMS).toContain('x');
   });
 
-  // Not merely "some unknown string": `facebook` is a real provider this app
-  // publishes to, and it is still rejected — engage generates for the
-  // platforms it can scan, and nothing else.
-  it('rejects a platform outside the scannable set', () => {
-    for (const platform of ['facebook', 'mastodon', 'not-a-platform', '']) {
+  it('rejects scan-only and other unsupported reference-post targets', () => {
+    for (const platform of ['youtube', 'facebook', 'mastodon', 'not-a-platform', '']) {
       const errors = validate({ targetPlatform: platform });
       expect(errors).toHaveLength(1);
       expect(errors[0].property).toBe('targetPlatform');

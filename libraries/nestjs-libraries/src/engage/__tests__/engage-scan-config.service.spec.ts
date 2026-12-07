@@ -140,6 +140,7 @@ describe('toScanPlatforms', () => {
       'x',
       'reddit',
       'linkedin',
+      'youtube',
     ]);
   });
   it('parses an env comma-string and dedupes/lowercases', () => {

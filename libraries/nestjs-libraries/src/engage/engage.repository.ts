@@ -1,6 +1,7 @@
 import { withPublishNowRequestedAt } from '../extension/send-dispatch';
 import { isCurrentSessionHandover } from '../extension/send-mode-handover';
 import { SendModeService } from '../extension/send-mode.service';
+import { CONTROLLED_REPLY_PLATFORMS } from '../extension/controlled-platforms';
 import { sendTransaction } from '../extension/send-coordination.utils';
 import { latestDraft, savedDraftInput } from './engage-draft-working-copy';
 import { isLegacyExecution, legacyExecutionWhere } from '../extension/legacy-execution';
@@ -433,6 +434,11 @@ function diagnosticReplyErrorsWhere(since: Date | null): Prisma.EngageSentReplyW
     },
   };
 }
+
+// Preserve the existing reporting order for platforms that can send replies.
+const REPLY_REPORTING_PLATFORMS = SCANNABLE_PLATFORMS.filter(platform =>
+  (CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(platform)
+);
 
 @Injectable()
 export class EngageRepository {
@@ -6063,7 +6069,7 @@ export class EngageRepository {
       await Promise.all([
         count(where(dto.status, dto.platform)),
         Promise.all(
-          SCANNABLE_PLATFORMS.map((platform) =>
+          REPLY_REPORTING_PLATFORMS.map((platform) =>
             count(where(dto.status, platform))
           )
         ),
@@ -6077,8 +6083,8 @@ export class EngageRepository {
     return {
       total,
       byPlatform: Object.fromEntries(
-        SCANNABLE_PLATFORMS.map((p, i) => [p, platformCounts[i]])
-      ) as Record<(typeof SCANNABLE_PLATFORMS)[number], number>,
+        REPLY_REPORTING_PLATFORMS.map((p, i) => [p, platformCounts[i]])
+      ) as Record<(typeof REPLY_REPORTING_PLATFORMS)[number], number>,
       rollups: { settled, awaiting },
       awaitingBreakdown: { drafts, link, expired },
     };
@@ -6110,7 +6116,7 @@ export class EngageRepository {
   // Dashboard panel ① "Engage Performance": reply count, response rate,
   // impressions, traffic index, total likes/upvotes, per-platform split, and the
   // single best reply — all scoped to the optional platform + date window
-  // (default all-time). Pass any SCANNABLE_PLATFORMS value for the UI
+  // (default all-time). Pass any REPLY_REPORTING_PLATFORMS value for the UI
   // tab/chip scope; `platformSplit`/`impressionsByPlatform`/`trafficByPlatform`
   // always break down across every engage platform, not just x/reddit.
   async getDashboardSummary(
@@ -6190,7 +6196,7 @@ export class EngageRepository {
         // x/reddit) — powers `platformSplit`. One scoped count per platform stands
         // in for a group-by, same pattern as countSentReplies/getOpportunityCountsSummary.
         Promise.all(
-          SCANNABLE_PLATFORMS.map((p) =>
+          REPLY_REPORTING_PLATFORMS.map((p) =>
             this._sentReply.model.engageSentReply.count({
               where: {
                 organizationId,
@@ -6219,7 +6225,7 @@ export class EngageRepository {
         // silently fold all of their impressions/traffic into whichever platform
         // got queried last.
         Promise.all(
-          SCANNABLE_PLATFORMS.map((p) =>
+          REPLY_REPORTING_PLATFORMS.map((p) =>
             this._post.model.post.aggregate({
               where: {
                 organizationId,
@@ -6262,8 +6268,8 @@ export class EngageRepository {
         }),
       ]);
 
-    const platformIndex = (p: (typeof SCANNABLE_PLATFORMS)[number]) =>
-      SCANNABLE_PLATFORMS.indexOf(p);
+    const platformIndex = (p: (typeof REPLY_REPORTING_PLATFORMS)[number]) =>
+      REPLY_REPORTING_PLATFORMS.indexOf(p);
     const xPostAgg = aggByPlatform[platformIndex('x')];
     const redditPostAgg = aggByPlatform[platformIndex('reddit')];
 
@@ -6323,17 +6329,17 @@ export class EngageRepository {
         0
       ),
       // Full breakdown across every engage platform (not just x/reddit).
-      impressionsByPlatform: SCANNABLE_PLATFORMS.map((p, i) => ({
+      impressionsByPlatform: REPLY_REPORTING_PLATFORMS.map((p, i) => ({
         platform: p,
         value: aggByPlatform[i]._sum.impressions ?? 0,
       })),
-      trafficByPlatform: SCANNABLE_PLATFORMS.map((p, i) => ({
+      trafficByPlatform: REPLY_REPORTING_PLATFORMS.map((p, i) => ({
         platform: p,
         value: Math.round(aggByPlatform[i]._sum.trafficScore ?? 0),
       })),
       platformSplit: Object.fromEntries(
-        SCANNABLE_PLATFORMS.map((p, i) => [p, sentByPlatform[i]])
-      ) as Record<(typeof SCANNABLE_PLATFORMS)[number], number>,
+        REPLY_REPORTING_PLATFORMS.map((p, i) => [p, sentByPlatform[i]])
+      ) as Record<(typeof REPLY_REPORTING_PLATFORMS)[number], number>,
       bestReply,
     };
   }
@@ -6897,7 +6903,7 @@ export class EngageRepository {
     // enrichment, gated per-branch, not a reason to refuse the write outright.
     // The caller (service) has already validated the URL matches this
     // platform via _validateReplyUrl; this only guards against an opportunity
-    // whose platform fell outside SCANNABLE_PLATFORMS entirely.
+    // whose platform is outside the browser reply capability list.
     const reply = await this._sentReply.model.engageSentReply.findFirst({
       where: { id: sentReplyId, organizationId },
       include: {
@@ -6907,7 +6913,7 @@ export class EngageRepository {
     });
     if (!reply) throw new NotFoundException('Sent reply not found');
     const platform = reply.opportunity.platform;
-    if (!(SCANNABLE_PLATFORMS as readonly string[]).includes(platform)) {
+    if (!(CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(platform)) {
       throw new BadRequestException(
         `Reply-URL backfill is not supported for platform "${platform}"`
       );

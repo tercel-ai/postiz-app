@@ -145,7 +145,8 @@ export class EngageController {
   @Post('/scan-tasks/ingest')
   async scanTasksIngest(
     @GetOrgFromRequest() org: Organization,
-    @Body() body: EngageScanSyncDto
+    @Body() body: EngageScanSyncDto,
+    @Query('youtubeSearch') youtubeSearch?: string
   ) {
     console.log(
       '[ingest-ctrl] completed=',
@@ -179,6 +180,7 @@ export class EngageController {
       want: body.want,
       force: body.force,
       selectedUnits: body.selectedUnits,
+      youtubeSearch: youtubeSearch === 'true',
     });
   }
 

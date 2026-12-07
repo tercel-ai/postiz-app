@@ -56,6 +56,14 @@ describe('EngageController ingest quota gate', () => {
     expect(scanTasksService.sync).toHaveBeenCalled();
   });
 
+  it('passes the YouTube keyword capability only when explicitly advertised', async () => {
+    const { controller, scanTasksService } = build();
+    await controller.scanTasksIngest(ORG, { want: 1 });
+    await controller.scanTasksIngest(ORG, { want: 1 }, 'true');
+    expect(scanTasksService.sync).toHaveBeenNthCalledWith(1, 'org1', expect.objectContaining({ youtubeSearch: false }));
+    expect(scanTasksService.sync).toHaveBeenNthCalledWith(2, 'org1', expect.objectContaining({ youtubeSearch: true }));
+  });
+
   it('does not reach the service when the quota rejects', async () => {
     const { controller, scanTasksService } = build(true);
     await expect(

@@ -188,7 +188,6 @@ import {
   fallbackOpportunityTtlDaysMap,
   hostMatchesPlatform,
   PLATFORM_HOSTS,
-  SCANNABLE_PLATFORMS,
   type OpportunityTtlDays,
   type ScanPlatform,
 } from '@gitroom/nestjs-libraries/engage/engage-scan-config.service';
@@ -636,6 +635,7 @@ export class EngageService implements OnApplicationBootstrap {
       keywords,
       monitoredChannels,
       trackedAccounts,
+      scanPlatforms,
       // Plan limits + current usage + reply pricing, so the frontend can disable
       // entrypoints and show usage. Backend asserts remain the source of truth.
       // `entitlement.counts` adds per-type added/active/max for the UI.
@@ -2661,12 +2661,12 @@ export class EngageService implements OnApplicationBootstrap {
       };
     }
     // Stale restriction from when the extension only drove X/Reddit: it now
-    // posts replies for every SCANNABLE_PLATFORMS platform (linkedin,
+    // posts replies for the browser reply platforms (linkedin,
     // hackernews, devto, medium, quora — see post-reply.ts's postByPlatform),
     // and this callback is their ONLY path to DRAFT/QUEUE→PUBLISHED. Blocking
     // it here left every non-X/Reddit reply stuck in QUEUE forever, even
     // though the platform post itself succeeded.
-    if (!(SCANNABLE_PLATFORMS as readonly string[]).includes(ctx.platform)) {
+    if (!(CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(ctx.platform)) {
       throw new BadRequestException(
         `Publish is not supported for platform "${ctx.platform}".`
       );
@@ -2854,9 +2854,7 @@ export class EngageService implements OnApplicationBootstrap {
    * confirm path (only when a URL is supplied) and the backfill path (always).
    *
    * Two layers, in order:
-   *   1. HOST — every scannable platform, from the one PLATFORM_HOSTS registry.
-   *      A platform added to SCANNABLE_PLATFORMS is covered the moment it is
-   *      added, because the registry is typed to require it.
+   *   1. HOST — browser reply platforms, using the PLATFORM_HOSTS registry.
    *   2. ID SHAPE — only where a downstream parser depends on it (below).
    *
    * Network reachability of the target (Reddit comment / X tweet) is intentionally
@@ -2871,7 +2869,7 @@ export class EngageService implements OnApplicationBootstrap {
     if (platform === 'toutiao') {
       throw new BadRequestException('TOUTIAO_REPLY_PERMALINK_UNVERIFIED');
     }
-    if (!(SCANNABLE_PLATFORMS as readonly string[]).includes(platform)) {
+    if (!(CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(platform)) {
       throw new BadRequestException(
         `Reply-URL backfill is not supported for platform "${platform}"`
       );
@@ -4102,6 +4100,11 @@ export class EngageService implements OnApplicationBootstrap {
     opportunityId: string,
     body: ConfirmManualReplyDto
   ) {
+    const opportunity = await this.getOpportunityForReply(org, opportunityId, body.projectId);
+    if (opportunity.platform === 'youtube') {
+      throw new BadRequestException('Engage manual replies are not supported for YouTube');
+    }
+
     // No _assertReplyPacing gate here (unlike sendReply/scheduleReply/batch*):
     // the reply was already sent manually, outside Postiz, before this call —
     // blocking the CONFIRMATION doesn't undo an already-sent reply, it only

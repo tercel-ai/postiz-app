@@ -1,5 +1,5 @@
 import { weightedLength } from '@gitroom/helpers/utils/count.length';
-import { SCANNABLE_PLATFORMS } from '@gitroom/nestjs-libraries/engage/engage-scan-config.service';
+import { CONTROLLED_REPLY_PLATFORMS } from '@gitroom/nestjs-libraries/extension/controlled-platforms';
 import { hardLimitFor } from '@gitroom/nestjs-libraries/integrations/platform-content-profile';
 import {
   allowsLongForm,
@@ -173,7 +173,7 @@ function pickerUpperBounds(platform: string, maxWeighted: number): number[] {
   if (platform === 'x') return TIER_ORDER.map((tier) => X_REFERENCE_POST_TARGETS[tier]);
   const max = platform === 'reddit'
     ? 850
-    : (SCANNABLE_PLATFORMS as readonly string[]).includes(platform)
+    : (CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(platform)
       ? 2550
       : 1000;
   return [Math.round(max * 0.25), Math.round(max * 0.5), max];
@@ -326,7 +326,7 @@ export function platformHardCeilingFor(
   if (normalized === 'reddit') return REDDIT_HARD_CHAR_LIMIT;
   // Anything outside the scannable set has no engage generation path and no
   // agreed ceiling — see assertDraftWithinPlatformLimit's note.
-  if (!(SCANNABLE_PLATFORMS as readonly string[]).includes(normalized)) {
+  if (!(CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(normalized)) {
     return null;
   }
   return hardLimitFor(normalized);

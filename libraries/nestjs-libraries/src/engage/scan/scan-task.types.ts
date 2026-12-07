@@ -20,7 +20,8 @@ export type ScanTaskPlatform =
   | 'hackernews'
   | 'medium'
   | 'quora'
-  | 'toutiao';
+  | 'toutiao'
+  | 'youtube';
 export type ScanTaskType = 'keyword' | 'channel' | 'tracked';
 
 /** Where the extension should resume from (mirrors EngageScanCursor). */

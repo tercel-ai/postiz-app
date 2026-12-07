@@ -223,13 +223,17 @@ describe('buildScanTargetKey — the single write boundary', () => {
     );
   });
 
+  it('rejects explicit YouTube targets because its scanner takes keywords only', () => {
+    expect(() => buildScanTargetKey('youtube', '@creator', 'tracked')).toThrow(/keyword search only/);
+  });
+
   it('rejects a platform no scanner exists for', () => {
     // Previously `POST /engage/tracked-accounts {platform:'youtube'}` returned
     // 200 and stored a row that showed in the UI, consumed the org's
     // per-platform priority-accounts budget, and was never scanned — the scan
     // enumerator silently skips it. Same defect the channel door was narrowed
     // to eliminate, so both doors now reject it.
-    for (const p of ['youtube', 'qq', 'discord', 'instagram']) {
+    for (const p of ['qq', 'discord', 'instagram']) {
       expect(() => buildScanTargetKey(p, 'someone', 'tracked')).toThrow(
         /has no scanner/
       );

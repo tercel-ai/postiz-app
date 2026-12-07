@@ -581,7 +581,7 @@ export class EngageAutoReplyService implements OnModuleInit {
         const platform = rawPlatform.toLowerCase();
         // Controlled producers must not charge generation for an unsupported write adapter.
         if (coordinated && !(CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(platform)) continue;
-        if (!coordinated && blockedPlatforms.includes(platform)) continue;
+        if (!coordinated && (platform === 'youtube' || blockedPlatforms.includes(platform))) continue;
         if ((perPlatformCount.get(platform) ?? 0) >= pacing.maxPerPoll) continue;
 
         // Per-platform policy refines the project-level switch. Absent = the
