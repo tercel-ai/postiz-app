@@ -55,6 +55,7 @@ describe('isThreadCapablePlatform', () => {
       quora: false,
       devto: false,
       toutiao: false,
+      youtube: false,
     });
   });
 
