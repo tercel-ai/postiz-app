@@ -101,6 +101,18 @@ describe('IntegrationService.reportExtensionSession — creating a channel', () 
     );
   });
 
+  it('does not create an excluded channel but keeps recording existing sessions', async () => {
+    const row = { id: 'existing-x', internalId: '456', profile: 'example', metadata: null };
+    const { service, repository } = makeService({ x: [row] });
+    await service.reportExtensionSession('org_1', report([
+      { platform: 'quora', loggedIn: true, handle: 'other' },
+      { platform: 'x', loggedIn: true, id: '456', handle: 'example' },
+    ]), { canCreateChannels: true, maxChannels: 5, allowedProviderIds: [] });
+    expect(repository.createOrUpdateIntegration).not.toHaveBeenCalled();
+    expect(repository.createExtensionAccount).not.toHaveBeenCalled();
+    expect(repository.recordExtensionSession).toHaveBeenCalledWith([row], row.id, 'example', expect.any(Date), {});
+  });
+
   it('should create the channel when a handle-only platform has no row yet', async () => {
     const { service, repository } = makeService();
 

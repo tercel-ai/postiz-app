@@ -134,15 +134,16 @@ export function buildRedditChannelKeywordQuery(
   return parts.length ? parts.join(' OR ') : undefined;
 }
 
-// Env-only fallback allowlist, used when the admin operation-plan allowlist is
-// absent AND the scan-config resolver is unavailable (e.g. unit tests that build
-// this service with a partial config mock). The live gate is resolved per call by
+// Env-only fallback allowlist, used when the global platform catalog is absent
+// AND the scan-config resolver is unavailable (e.g. unit tests that build this
+// service with a partial config mock). The live gate is resolved per call by
 // _resolveScanPlatforms → EngageScanConfigService.getSupportedScanPlatforms
-// (`settings.operation_plan.allowed_platforms || ENGAGE_SUPPORTED_PLATFORMS`).
+// (an explicitly saved `providers.user_allowed_platforms`, otherwise
+// `ENGAGE_SUPPORTED_PLATFORMS`).
 // Keyword units fan out to each platform (a keyword has no platform of its own);
 // channel/tracked carry their own platform.
 // The DEFAULT stays 'x,reddit' — new platforms are OPT-IN (an operator adds them
-// to ENGAGE_SUPPORTED_PLATFORMS or the operation-plan allowlist), so existing
+// to ENGAGE_SUPPORTED_PLATFORMS or the user provider catalog), so existing
 // deployments keep enumerating only x/reddit until explicitly widened.
 // Re-exported alias of the ONE capability list (engage-scan-config.service.ts).
 // This file used to declare its own copy plus a second one for scan targets;
@@ -613,18 +614,21 @@ export class EngageScanTasksService {
   }
 
   /**
-   * Resolve the live scan-platform allowlist:
-   *   settings.operation_plan.allowed_platforms || ENGAGE_SUPPORTED_PLATFORMS
-   * Delegated to EngageScanConfigService (which owns the Settings read + the
-   * intersection with the scannable set). Falls back to the env-derived
-   * ENV_SCAN_PLATFORMS when the config resolver is unavailable (partial mocks in
-   * unit tests) or returns nothing — the gate must never open to zero silently
-   * because of a wiring gap.
+   * Resolve the live scan-platform allowlist from the global user provider
+   * catalog (`settings.providers.user_allowed_platforms`). Delegated to
+   * EngageScanConfigService (which owns the Settings read + the intersection
+   * with the scannable set). Falls back to the env-derived ENV_SCAN_PLATFORMS
+   * when the config resolver is unavailable (partial mocks in unit tests) or
+   * throws — the gate must never open to zero silently because of a WIRING gap.
+   *
+   * An authoritative `[]` (operator saved an empty catalog, or the catalog shares
+   * nothing with the scannable set) is returned AS-IS: it means "scan nothing"
+   * and must stop unit enumeration, not fall back to the env list.
    */
   private async _resolveScanPlatforms(): Promise<ScanTaskPlatform[]> {
     try {
       const resolved = await this._config.getSupportedScanPlatforms?.();
-      if (resolved?.length) return resolved as ScanTaskPlatform[];
+      if (Array.isArray(resolved)) return resolved as ScanTaskPlatform[];
     } catch (err) {
       this.logger.warn(
         `Scan platform resolution failed; using env fallback: ${(err as Error).message}`
@@ -651,9 +655,9 @@ export class EngageScanTasksService {
     }[] = [];
 
     // The resolved allowlist is a hard gate on EVERY unit type (keyword/channel/
-    // tracked), so an operator can fully kill a platform — e.g. an operation-plan
-    // allowlist of just `reddit` (or `ENGAGE_SUPPORTED_PLATFORMS=reddit`) stops
-    // all X scanning (X via the user's personal session is anti-automation-risky)
+    // tracked), so an operator can fully kill a platform — e.g. a global catalog
+    // of just `reddit` (or `ENGAGE_SUPPORTED_PLATFORMS=reddit`) stops all X
+    // scanning (X via the user's personal session is anti-automation-risky)
     // without a code change.
     const supported = new Set<ScanTaskPlatform>(platforms);
 

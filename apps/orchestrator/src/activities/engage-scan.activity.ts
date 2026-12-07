@@ -115,11 +115,15 @@ function trackedBackoffCadenceMs(
 // Protects the X account from automation-risk rate-limiting.
 //
 // `allowedPlatforms`, when provided, is the resolved allowlist
-// (`settings.operation_plan.allowed_platforms || ENGAGE_SUPPORTED_PLATFORMS`,
-// via EngageScanConfigService.getSupportedScanPlatforms). When omitted (unit
-// tests / no scan-config wired) it falls back to reading ENGAGE_SUPPORTED_PLATFORMS
-// directly, preserving the original env-only behaviour. An empty/absent list =
-// "not scoped" ⇒ X stays enabled.
+// (`settings.providers.user_allowed_platforms`, via
+// EngageScanConfigService.getSupportedScanPlatforms). When omitted (unit tests /
+// no scan-config wired) it falls back to reading ENGAGE_SUPPORTED_PLATFORMS
+// directly, preserving the original env-only behaviour.
+//
+// Absent vs explicit empty is meaningful: a NULL/undefined list means "not
+// scoped" ⇒ X stays enabled (env-only fallback), while an ARRAY is authoritative
+// ⇒ `[]` disables X. Treating `[]` as unrestricted silently re-enabled X after an
+// operator cleared the catalog to turn everything off.
 export function xScanEnabled(allowedPlatforms?: string[] | null): boolean {
   // Master gate, checked FIRST and defaulting to OFF: the server reads X only
   // when X_API_ENABLED explicitly says so. The two switches below default ON
@@ -130,12 +134,16 @@ export function xScanEnabled(allowedPlatforms?: string[] | null): boolean {
   if ((process.env.ENGAGE_X_SCAN_ENABLED ?? '').trim().toLowerCase() === 'false') {
     return false;
   }
+  if (Array.isArray(allowedPlatforms)) {
+    return allowedPlatforms.some(
+      (p) => p.trim().toLowerCase() === 'x'
+    );
+  }
   const envAllow = process.env.ENGAGE_SUPPORTED_PLATFORMS;
   const resolved =
-    allowedPlatforms ??
-    (envAllow && envAllow.trim()
+    envAllow && envAllow.trim()
       ? envAllow.split(',').map((p) => p.trim().toLowerCase()).filter(Boolean)
-      : []);
+      : [];
   if (resolved.length) {
     const set = new Set(resolved.map((p) => p.trim().toLowerCase()));
     if (!set.has('x')) return false;
@@ -392,7 +400,7 @@ export class EngageScanActivity {
     if (!keywords.length) return;
 
     // X kill switch: env var / resolved allowlist
-    // (settings.operation_plan.allowed_platforms || ENGAGE_SUPPORTED_PLATFORMS).
+    // (settings.providers.user_allowed_platforms; absent → ENGAGE_SUPPORTED_PLATFORMS).
     // Resolve via scan-config when wired; unit tests build the activity without it
     // and fall back to the env-only path inside xScanEnabled.
     const allowedPlatforms = this._scanConfig
@@ -417,8 +425,17 @@ export class EngageScanActivity {
     if (!redditTouchOn) {
       this.logger.log('Reddit backend scan disabled (engage_touch_reddit_switch=false)');
     }
+    // Symmetric with xEnabled: a resolved allowlist is authoritative, so removing
+    // reddit from the catalog must stop Reddit units too. An absent list (wiring
+    // gap / unit tests) leaves Reddit on, matching the env-only fallback.
+    const redditAllowed =
+      !Array.isArray(allowedPlatforms) ||
+      allowedPlatforms.some((p) => p.trim().toLowerCase() === 'reddit');
+    if (!redditAllowed) {
+      this.logger.log('Reddit scanning disabled (the resolved allowlist excludes reddit)');
+    }
     const xActive = xEnabled && xTouchOn;
-    const redditActive = redditTouchOn;
+    const redditActive = redditTouchOn && redditAllowed;
 
     const xPool = new TokenPool(
       xActive ? await this._collectXTokens(orgContexts) : []

@@ -1,3 +1,4 @@
+import { oauthCallbackOrigin } from './oauth-callback-context';
 import {
   AccountMetrics,
   AnalyticsData,
@@ -138,7 +139,7 @@ export class LinkedinPageProvider
     const url = `https://www.linkedin.com/oauth/v2/authorization?response_type=code&client_id=${
       process.env.LINKEDIN_CLIENT_ID
     }&redirect_uri=${encodeURIComponent(
-      `${process.env.FRONTEND_URL}/integrations/social/linkedin-page`
+      `${oauthCallbackOrigin()}/integrations/social/linkedin-page`
     )}&state=${state}&scope=${encodeURIComponent(this.scopes.join(' '))}`;
     return {
       url,
@@ -248,7 +249,7 @@ export class LinkedinPageProvider
     body.append('code', params.code);
     body.append(
       'redirect_uri',
-      `${process.env.FRONTEND_URL}/integrations/social/linkedin-page`
+      `${oauthCallbackOrigin()}/integrations/social/linkedin-page`
     );
     body.append('client_id', process.env.LINKEDIN_CLIENT_ID!);
     body.append('client_secret', process.env.LINKEDIN_CLIENT_SECRET!);

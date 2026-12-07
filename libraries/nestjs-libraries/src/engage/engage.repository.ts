@@ -1082,15 +1082,17 @@ export class EngageRepository {
   //     "due right now" forever and refreshOnVisit's due gate never throttled.
   //
   //   platform — `platforms` is the resolved scan allowlist
-  //     (settings.operation_plan.allowed_platforms || ENGAGE_SUPPORTED_PLATFORMS)
+  //     (settings.providers.user_allowed_platforms; absent → ENGAGE_SUPPORTED_PLATFORMS)
   //     and gates every track, exactly as it gates enumeration. Keyword units fan
   //     out per platform, so switching X off (its documented kill switch) strands
   //     every keyword's x cursor — counted here, never scanned there.
   //
-  // Omitting `platforms` (or passing an empty list) applies NO platform gate:
-  // the caller could not resolve the allowlist, and a status reader must not
-  // silently narrow to zero over a wiring gap — same posture as the scan loop's
-  // own env fallback.
+  // Omitting `platforms` (undefined/null) applies NO platform gate: the caller
+  // could not resolve the allowlist, and a status reader must not silently narrow
+  // to zero over a wiring gap — same posture as the scan loop's own env fallback.
+  // An explicit `[]`, by contrast, is authoritative "scan nothing": every track
+  // is filtered out, so the status reports no upcoming scan rather than claiming
+  // disabled platforms are due.
   async getOrgScanStatus(
     organizationId: string,
     scanIntervalHours: number = DEFAULT_SCAN_INTERVAL_HOURS,
@@ -1101,7 +1103,7 @@ export class EngageRepository {
       (Number.isFinite(scanIntervalHours) && scanIntervalHours > 0
         ? scanIntervalHours
         : DEFAULT_SCAN_INTERVAL_HOURS) * 3_600_000;
-    const allowed = platforms?.length
+    const allowed = platforms != null
       ? new Set(platforms.map((p) => p.trim().toLowerCase()).filter(Boolean))
       : null;
     // Same predicate as getEnabledConfigsForOrg — expressed as a relation filter
@@ -1230,7 +1232,8 @@ export class EngageRepository {
    * gates getOrgScanStatus and unit enumeration: a platform the operator has
    * switched off keeps its stale cursor row, and surfacing it here would show
    * every keyword a permanently-overdue "next scan" for a platform nothing
-   * scans. Omitted/empty applies no gate (see getOrgScanStatus).
+   * scans. Omitted (undefined/null) applies no gate; an explicit `[]` filters
+   * everything out (see getOrgScanStatus).
    */
   async getKeywordCursors(
     keywordKeys: string[],
@@ -1248,7 +1251,7 @@ export class EngageRepository {
     >
   > {
     if (!keywordKeys.length) return {};
-    const allowed = platforms?.length
+    const allowed = platforms != null
       ? platforms.map((p) => p.trim().toLowerCase()).filter(Boolean)
       : null;
     const rows = await this._scanCursor.model.engageScanCursor.findMany({
@@ -1344,7 +1347,8 @@ export class EngageRepository {
    * Targets on a platform outside `platforms` (the resolved scan allowlist) are
    * dropped before the lookup, so they report no cursor at all rather than a
    * frozen one — see getOrgScanStatus for why a stale cursor must not surface as
-   * an upcoming scan. An absent/empty allowlist applies no gate.
+   * an upcoming scan. An omitted allowlist applies no gate; an explicit `[]`
+   * drops every target.
    */
   private async _getTargetCursors(
     scanType: 'channel' | 'tracked',
@@ -1356,7 +1360,7 @@ export class EngageRepository {
     Record<string, { lastScannedAt: Date | null; nextScanAt: Date | null }>
   > {
     if (!targets.length) return {};
-    const allowed = platforms?.length
+    const allowed = platforms != null
       ? new Set(platforms.map((p) => p.trim().toLowerCase()).filter(Boolean))
       : null;
     const inScope = allowed

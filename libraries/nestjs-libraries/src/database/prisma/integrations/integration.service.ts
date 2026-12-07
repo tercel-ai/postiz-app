@@ -298,7 +298,8 @@ export class IntegrationService {
     timezone?: number,
     customInstanceDetails?: string,
     identityNamespace = 'legacy',
-    creation?: { maxChannels: number | null }
+    creation?: { maxChannels: number | null },
+    existingIntegrationId?: string
   ) {
     const uploadedPicture = picture
       ? picture?.indexOf('imagedelivery.net') > -1
@@ -324,7 +325,8 @@ export class IntegrationService {
       timezone,
       customInstanceDetails,
       identityNamespace,
-      creation
+      creation,
+      existingIntegrationId
     );
   }
 
@@ -401,13 +403,14 @@ export class IntegrationService {
   async reportExtensionSession(
     org: string,
     report: ExtensionSessionReportDto,
-    opts: { canCreateChannels?: boolean; maxChannels?: number | null } = {}
+    opts: { canCreateChannels?: boolean; maxChannels?: number | null; allowedProviderIds?: readonly string[] } = {}
   ) {
     const checkedAt = new Date(report.checkedAt);
     const failures: Array<{ platform: string; code: string }> = [];
     const recordCreation = async (entry: ExtensionSessionReportDto['platforms'][number]) => {
       try {
-        await this.createChannelFromExtensionSession(org, entry, checkedAt, !!opts.canCreateChannels, opts.maxChannels);
+        const canCreate = !!opts.canCreateChannels && (opts.allowedProviderIds?.includes(entry.platform) ?? true);
+        await this.createChannelFromExtensionSession(org, entry, checkedAt, canCreate, opts.maxChannels);
       } catch (error) {
         if (entry.platform !== 'toutiao' || report.platforms.length === 1) throw error;
         const message = error instanceof Error ? error.message : '';
@@ -635,6 +638,10 @@ export class IntegrationService {
     return this._integrationRepository.updateNameAndUrl(id, name, url);
   }
 
+  findOAuthRefreshTarget(org: string, provider: string, id: string) {
+    return this._integrationRepository.findOAuthRefreshTarget(org, provider, id);
+  }
+
   getIntegrationById(org: string, id: string) {
     return this._integrationRepository.getIntegrationById(org, id);
   }
@@ -785,7 +792,7 @@ export class IntegrationService {
       org,
       id
     );
-    if (!getIntegration) {
+    if (!getIntegration || getIntegration.deletedAt) {
       throw new HttpException('Integration not found', HttpStatus.NOT_FOUND);
     }
     if (!getIntegration.inBetweenSteps) {

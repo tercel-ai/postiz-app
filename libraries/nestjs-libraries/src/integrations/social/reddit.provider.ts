@@ -1,3 +1,4 @@
+import { oauthCallbackOrigin } from './oauth-callback-context';
 import {
   AccountMetrics,
   AnalyticsData,
@@ -288,7 +289,7 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
     const { clientId } = requireRedditAppCredentials('account connection');
     const state = makeId(6);
     const codeVerifier = makeId(30);
-    const redirectUri = `${process.env.FRONTEND_URL}/integrations/social/reddit`;
+    const redirectUri = `${oauthCallbackOrigin()}/integrations/social/reddit`;
     const url = `https://www.reddit.com/api/v1/authorize?client_id=${
       clientId
     }&response_type=code&state=${state}&redirect_uri=${encodeURIComponent(
@@ -302,7 +303,7 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
   }
 
   async authenticate(params: { code: string; codeVerifier: string }) {
-    const redirectUri = `${process.env.FRONTEND_URL}/integrations/social/reddit`;
+    const redirectUri = `${oauthCallbackOrigin()}/integrations/social/reddit`;
     // `|| ''` used to turn a missing credential into Basic auth over ":",
     // which Reddit rejects with an opaque 4xx. Fail with the real reason.
     const { clientId, clientSecret } = requireRedditAppCredentials(

@@ -18,6 +18,25 @@ function fixture() {
   return { db, repository, seed, connect };
 }
 
+describe('verified OAuth refresh writes', () => {
+  it('rotates only the linked row and will not restore it if it was removed after initiation', async () => {
+    const f = fixture();
+    f.seed({ id: 'original', deletedAt: null, inBetweenSteps: false });
+    const refresh = () => f.repository.createOrUpdateIntegration(
+      undefined, false, 'org', 'Alice', undefined, 'social', 'old', 'devto',
+      'rotated', 'grant', 3600, 'alice', false, 'old', undefined, undefined,
+      'legacy', undefined, 'original',
+    );
+    await expect(f.repository.findOAuthRefreshTarget('org', 'devto', 'old')).resolves.toMatchObject({ id: 'original' });
+    await expect(f.repository.findOAuthRefreshTarget('other', 'devto', 'old')).resolves.toBeNull();
+    await expect(refresh()).resolves.toMatchObject({ id: 'original', token: 'rotated' });
+    await f.repository.updateIntegration('original', { deletedAt: new Date() });
+    await expect(refresh()).rejects.toThrow('INVALID_REFRESH_TARGET');
+    expect(f.db.rows('integration')).toHaveLength(1);
+    expect(f.db.rows('integration')[0].deletedAt).toBeInstanceOf(Date);
+  });
+});
+
 describe('active social profile uniqueness', () => {
   it('rejects a new identity using the normalized profile of an active account', async () => {
     const f = fixture(); f.seed({ id: 'original' });

@@ -157,7 +157,8 @@ export class AdminSettingsController {
     };
 
     // Resolved through the same allowlist the scan task-producer uses:
-    // settings.operation_plan.allowed_platforms || ENGAGE_SUPPORTED_PLATFORMS.
+    // an explicitly saved providers.user_allowed_platforms, otherwise
+    // ENGAGE_SUPPORTED_PLATFORMS (absent catalog only).
     const platforms = await this._engageScanConfigService.getSupportedScanPlatforms();
     const result: Record<string, any> = {};
     for (const platform of platforms) {

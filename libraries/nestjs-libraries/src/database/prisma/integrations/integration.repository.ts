@@ -288,7 +288,8 @@ export class IntegrationRepository {
     timezone?: number,
     customInstanceDetails?: string,
     identityNamespace = 'legacy',
-    creation?: { maxChannels: number | null }
+    creation?: { maxChannels: number | null },
+    existingIntegrationId?: string
   ) {
     const stable = provider === 'linkedin-page' && isBetweenSteps
       ? null : oauthSocialIdentity(provider, identityNamespace, internalId);
@@ -304,13 +305,15 @@ export class IntegrationRepository {
       const db = this._integration.model as PrismaService;
       return sendTransaction(db, async tx => {
         const resolved = await new SocialAccountIdentityService(db).resolveIn(tx, org, provider, stable.namespace, stable.id, {
-          source: 'OAUTH', canCreate: creation !== undefined, maxChannels: creation?.maxChannels,
+          source: 'OAUTH', canCreate: !existingIntegrationId && creation !== undefined, maxChannels: creation?.maxChannels,
           handle: username, name,
         });
         if (!resolved.account) throw new BadRequestException(resolved.blockCode ?? 'ACCOUNT_IDENTITY_UNRESOLVED');
         const account = resolved.account;
+        if (existingIntegrationId && account.id !== existingIntegrationId)
+          throw new BadRequestException('INVALID_REFRESH_TARGET');
         const metadata = account.metadata && typeof account.metadata === 'object' && !Array.isArray(account.metadata) ? account.metadata : {};
-        return tx.integration.update({where:{id:account.id,organizationId:org},data:{
+        return tx.integration.update({where:{id:account.id,organizationId:org,deletedAt:null},data:{
           token, refreshToken, refreshNeeded:false,
           ...(expiresIn ? {tokenExpiration:new Date(Date.now()+expiresIn*1000)} : {}),
           ...(picture ? {picture} : {}),
@@ -327,9 +330,12 @@ export class IntegrationRepository {
       // the provider does not return a username. Check the effective profile.
       const existing = type === 'social' || additionalSettings
         ? await tx.integration.findFirst({
-          where: { internalId, organizationId: org, providerIdentifier: provider, identityNamespace },
+          where: { internalId, organizationId: org, providerIdentifier: provider, identityNamespace,
+            ...(existingIntegrationId ? { id: existingIntegrationId, deletedAt: null } : {}),
+          },
         })
         : null;
+      if (existingIntegrationId && !existing) throw new BadRequestException('INVALID_REFRESH_TARGET');
       const effectiveProfile = username === undefined ? existing?.profile : username;
       if (isNewIntegrationProfileClaim(existing, {
         organizationId: org, providerIdentifier: provider, type,
@@ -347,15 +353,9 @@ export class IntegrationRepository {
         );
       }
 
-      const upsert = await tx.integration.upsert({
-        where: {
-          organizationId_providerIdentifier_identityNamespace_internalId: {
-            internalId,
-            organizationId: org,
-            providerIdentifier: provider,
-            identityNamespace,
-          },
-        },
+      const identity = { internalId, organizationId: org, providerIdentifier: provider, identityNamespace };
+      const upsertArgs: Prisma.IntegrationUpsertArgs = {
+        where: { organizationId_providerIdentifier_identityNamespace_internalId: identity },
         create: {
           type: type as any,
           name,
@@ -400,7 +400,13 @@ export class IntegrationRepository {
           deletedAt: null,
           refreshNeeded: false,
         },
-      });
+      };
+      const upsert = existingIntegrationId
+        ? await tx.integration.update({
+            where: { id: existingIntegrationId, deletedAt: null, ...identity },
+            data: upsertArgs.update,
+          })
+        : await tx.integration.upsert(upsertArgs);
 
       if (oneTimeToken) {
         const rootId =
@@ -512,6 +518,15 @@ export class IntegrationRepository {
         ...(url ? { picture: url } : {}),
       },
     });
+  }
+
+  async findOAuthRefreshTarget(org: string, provider: string, id: string) {
+    const integration = this._integration.model.integration;
+    const scope: Prisma.IntegrationWhereInput = { organizationId: org, providerIdentifier: provider, deletedAt: null, inBetweenSteps: false };
+    const byId = await integration.findFirst({ where: { ...scope, id } });
+    if (byId) return byId;
+    const matches = await integration.findMany({ where: { ...scope, internalId: id }, take: 2 });
+    return matches.length === 1 ? matches[0] : null;
   }
 
   getIntegrationById(org: string, id: string) {

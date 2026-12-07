@@ -1,3 +1,4 @@
+import { oauthCallbackOrigin } from './oauth-callback-context';
 import {
   AccountMetrics,
   AnalyticsData,
@@ -191,7 +192,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         'https://www.facebook.com/v21.0/dialog/oauth' +
         `?client_id=${process.env.FACEBOOK_APP_ID}` +
         `&redirect_uri=${encodeURIComponent(
-          `${process.env.FRONTEND_URL}/integrations/social/facebook`
+          `${oauthCallbackOrigin()}/integrations/social/facebook`
         )}` +
         `&state=${state}` +
         `&scope=${this.scopes.join(',')}`,
@@ -228,7 +229,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         'https://graph.facebook.com/v21.0/oauth/access_token' +
           `?client_id=${process.env.FACEBOOK_APP_ID}` +
           `&redirect_uri=${encodeURIComponent(
-            `${process.env.FRONTEND_URL}/integrations/social/facebook${
+            `${oauthCallbackOrigin()}/integrations/social/facebook${
               params.refresh ? `?refresh=${params.refresh}` : ''
             }`
           )}` +

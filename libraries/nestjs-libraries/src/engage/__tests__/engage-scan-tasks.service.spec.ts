@@ -67,7 +67,7 @@ function build(opts: {
   const config = {
     getPacing: vi.fn(async () => opts.pacing ?? DEFAULT_SCAN_PACING),
     getFreshnessWindowMs: vi.fn(async () => 24 * 3_600_000),
-    // Resolves `settings.operation_plan.allowed_platforms || ENGAGE_SUPPORTED_PLATFORMS`
+    // Resolves `settings.providers.user_allowed_platforms || ENGAGE_SUPPORTED_PLATFORMS`
     // in prod; the mock lets a test drive the effective allowlist directly.
     getSupportedScanPlatforms: vi.fn(async () => opts.scanPlatforms ?? ['x', 'reddit']),
     getIngestMinScore: vi.fn(async () => 60),
@@ -113,6 +113,23 @@ describe('EngageScanTasksService.sync — claim (bootstrap)', () => {
     expect(await svc.sync('org1', {})).toEqual({ accepted: 0, nextTasks: [] });
   });
 
+  it('treats an explicitly empty resolved allowlist as "no units" (does not fall back to env)', async () => {
+    const { svc, lease } = build({
+      orgContext: {
+        keywords: [{ keyword: 'AI', enabled: true }],
+        monitoredChannels: [],
+        trackedAccounts: [],
+      },
+      scanPlatforms: [],
+    });
+
+    await expect(svc.sync('org1', {})).resolves.toEqual({
+      accepted: 0,
+      nextTasks: [],
+    });
+    expect(lease.claim).not.toHaveBeenCalled();
+  });
+
   it('claims up to `want` units and exposes the leaseToken as taskId (not the cursor id)', async () => {
     const { svc } = build({
       orgContext: {
@@ -135,9 +152,9 @@ describe('EngageScanTasksService.sync — claim (bootstrap)', () => {
     );
   });
 
-  it('fans keyword units out to the resolved allowlist (operation_plan.allowed_platforms → linkedin included, x dropped)', async () => {
+  it('fans keyword units out to the resolved allowlist (providers.user_allowed_platforms → linkedin included, x dropped)', async () => {
     const { svc, lease } = build({
-      // Simulates settings.operation_plan.allowed_platforms = [reddit, linkedin].
+      // Simulates settings.providers.user_allowed_platforms = [reddit, linkedin].
       scanPlatforms: ['reddit', 'linkedin'],
       orgContext: {
         keywords: [{ keyword: 'AI', enabled: true }],

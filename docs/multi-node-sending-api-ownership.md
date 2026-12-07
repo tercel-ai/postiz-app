@@ -46,6 +46,30 @@ existing report contract and can still synchronize handles. The optional flag
 is compatible with older servers. The account keeps its ID and bindings, and
 `sending-context` returns the stored fields through its existing contract.
 
+## Integration catalog and account connection
+
+- New OAuth starts, callbacks and pending page selection must be allowed by
+  `providers.user_allowed_platforms`. A closed provider returns
+  `403 USER_PROVIDER_NOT_ALLOWED`. Page selection on a deleted pending channel
+  returns `404` without contacting the provider or restoring a target channel.
+  A refresh target accepts either the channel ID
+  or an unambiguous provider account ID within the current organization and
+  provider; deleted or unfinished channels are not refresh targets.
+- A refresh callback trusts only the server-side refresh state, validates that
+  the provider returned the target account, and updates only that active row.
+  Invalid or outdated refresh state returns `400 INVALID_REFRESH_TARGET`.
+  Registered OAuth callback origins are request-local, including custom instance
+  registration and code exchange; they do not change process configuration.
+- Both extension reporting routes preserve existing observations and verification.
+  Creating or restoring an Integration still needs channel entitlement and its
+  provider must be in the catalog. Control-plane refusals use the existing
+  `ACCOUNT_CREATION_NOT_ALLOWED` handling. An unreadable catalog prevents new
+  accounts without blocking reports for active ones. No extension payload,
+  actor binding, send authorization, pacing or receipt changes.
+- Roll out the backend before the website. The refresh state is short-lived
+  (five minutes); a refresh started on a previous backend version may need
+  to be restarted during rollout. No schema or catalog migration is needed.
+
 ## Safety Information Retained by the Frontend
 
 Requirements differ by API. Enqueuing a saved Reply needs only `sentReplyId` and optional `integrationId`. The backend prevents duplicates using the original draft/task and uses the content currently stored on the server for the first enqueue; the frontend does not supply a revision or request identifier. Post creation, Project default saves, and mode saves still carry identifiers or revisions automatically according to their own contracts. Do not remove those fields globally or add them indiscriminately to every request. The frontend preserves original record IDs and business `allowedActions`, distinguishes request retries from another send attempt, and never creates new content to bypass an outcome awaiting confirmation.

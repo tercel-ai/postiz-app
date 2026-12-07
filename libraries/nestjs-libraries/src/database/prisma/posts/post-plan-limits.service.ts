@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { SettingsService } from '@gitroom/nestjs-libraries/database/prisma/settings/settings.service';
+import { USER_PROVIDER_ALLOWLIST_KEY } from '@gitroom/nestjs-libraries/integrations/user-provider-policy';
 import {
   AISEE_PLAN_CODES,
   AiseePlanCode,
@@ -30,8 +31,9 @@ export interface PostPlanLimits {
   postChannelLimit: number | null;
   /**
    * Live (non-deleted) DRAFT posts allowed PER PLATFORM, org-wide. The
-   * effective cap is this x the size of the `operation_plan.allowed_platforms`
-   * allowlist, so widening the allowlist widens the cap instead of squeezing it.
+   * effective cap is this x the size of the global platform catalog
+   * (`providers.user_allowed_platforms`), so widening the catalog widens the cap
+   * instead of squeezing every existing platform's share.
    *
    * Per-platform for the same reason `priorityAccountsMax` is: a draft budget is
    * spent per surface, and a flat total would mean adding a platform silently
@@ -43,17 +45,12 @@ export interface PostPlanLimits {
 }
 
 /**
- * Mirrors OPERATION_PLAN_ALLOWED_PLATFORMS_KEY, re-declared rather than imported
- * to avoid a posts <-> operation-plan module cycle (operation-plan already
- * imports from posts). Same trick, and same reason, as
- * engage-scan-config.service.ts.
- */
-const OPERATION_PLAN_ALLOWED_PLATFORMS_SETTING = 'operation_plan.allowed_platforms';
-
-/**
- * Platform count the draft caps multiply by, when the allowlist is unreadable or
- * empty. "Empty = no extra restriction" for the allowlist itself, but an empty
- * list must not collapse the cap to zero and block every draft.
+ * Platform count the draft caps multiply by, when the catalog is unreadable or
+ * empty. An absent/empty list must not collapse the cap to zero and block every
+ * draft. NOTE: this is intentionally a "never zero" floor for the DRAFT quota;
+ * an explicit `[]` catalog still means "nothing is available" for the user
+ * provider list and the Engage scan allowlist, but the draft quota keeps a
+ * non-zero budget so existing drafts stay readable/manageable.
  */
 export const DEFAULT_DRAFT_PLATFORM_COUNT = 8;
 
@@ -153,7 +150,7 @@ export class PostPlanLimitsService implements OnModuleInit {
    */
   async onModuleInit(): Promise<void> {
     const description =
-      'Per-plan posting limits: postSendLimit (free posts per billing period) and postChannelLimit. null = defer to the aisee-core credit package value.';
+      'Per-plan posting limits. postSendLimit = free posts per billing period; postChannelLimit = max connected channels; draftsPerPlatformMax / draftsPerPlatformPerProjectMax = live DRAFT rows per platform (multiplied by the global platform catalog size at read time). null = NO limit (unlimited); 0 = none/blocked.';
     const existing = await this._settings.get<Record<string, unknown>>(
       POST_PLAN_LIMITS_KEY
     );
@@ -296,16 +293,15 @@ export class PostPlanLimitsService implements OnModuleInit {
   /**
    * How many platforms the per-platform draft caps multiply by.
    *
-   * Reads the POST-domain allowlist (`operation_plan.allowed_platforms`), not
-   * the engage scan one: drafts are posts, and a plan generates them for exactly
-   * these platforms — reading a different list would let a plan produce content
-   * for a platform the draft budget was never sized for.
+   * Reads the global platform catalog (`providers.user_allowed_platforms`) — the
+   * one list that answers "how many surfaces does this deployment deal in". It
+   * deliberately does NOT read `operation_plan.allowed_platforms`: that key only
+   * scopes which platforms a generated plan may target, so sizing a quota from it
+   * let an unrelated plan-scoping edit move every org's draft budget.
    */
   private async _platformCount(): Promise<number> {
     try {
-      const raw = await this._settings.get<unknown>(
-        OPERATION_PLAN_ALLOWED_PLATFORMS_SETTING
-      );
+      const raw = await this._settings.get<unknown>(USER_PROVIDER_ALLOWLIST_KEY);
       const list = Array.isArray(raw)
         ? raw
         : typeof raw === 'string'
@@ -314,12 +310,12 @@ export class PostPlanLimitsService implements OnModuleInit {
       const distinct = new Set(
         list.map((p) => String(p).trim().toLowerCase()).filter(Boolean)
       );
-      // Empty allowlist means "no extra restriction", never "no platforms" — it
-      // must not collapse the cap to zero and refuse every draft.
+      // An absent/empty catalog must not collapse the cap to zero and refuse
+      // every draft — fall back to the default platform count.
       return distinct.size || DEFAULT_DRAFT_PLATFORM_COUNT;
     } catch (err) {
       this.logger.error(
-        `Failed to read ${OPERATION_PLAN_ALLOWED_PLATFORMS_SETTING}; sizing draft caps for ${DEFAULT_DRAFT_PLATFORM_COUNT} platforms`,
+        `Failed to read ${USER_PROVIDER_ALLOWLIST_KEY}; sizing draft caps for ${DEFAULT_DRAFT_PLATFORM_COUNT} platforms`,
         err
       );
       return DEFAULT_DRAFT_PLATFORM_COUNT;
@@ -333,13 +329,20 @@ export class PostPlanLimitsService implements OnModuleInit {
   async resolveDraftLimits(
     code: AiseePlanCode | null
   ): Promise<ResolvedDraftLimits> {
-    const platformCount = await this._platformCount();
     // No resolvable plan → no draft ceiling to enforce. Posting itself is
     // already blocked for those accounts by the no-active-subscription sentinel
     // in getUserLimits, so gating drafts here would only add a second, more
     // confusing refusal on a path that never gets that far.
-    if (!code) return { orgMax: null, projectMax: null, platformCount };
-    const limits = (await this.getAll())[code];
+    if (!code) {
+      const platformCount = await this._platformCount();
+      return { orgMax: null, projectMax: null, platformCount };
+    }
+    // The two settings reads are independent — run them together instead of
+    // paying two sequential Prisma round-trips on every draft-quota check.
+    const [platformCount, limits] = await Promise.all([
+      this._platformCount(),
+      this.getAll().then((all) => all[code]),
+    ]);
     const scale = (per: number | null) =>
       per === null ? null : per * platformCount;
     return {

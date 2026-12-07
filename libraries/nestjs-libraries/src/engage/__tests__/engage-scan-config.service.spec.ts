@@ -153,22 +153,50 @@ describe('toScanPlatforms', () => {
 });
 
 describe('EngageScanConfigService.getSupportedScanPlatforms', () => {
-  it('prefers operation_plan.allowed_platforms (intersected with scannable)', async () => {
+  it('prefers providers.user_allowed_platforms (intersected with scannable)', async () => {
     const svc = new EngageScanConfigService(
-      settingsMock({ 'operation_plan.allowed_platforms': ['linkedin', 'instagram', 'x'] })
+      settingsMock({ 'providers.user_allowed_platforms': ['linkedin', 'instagram', 'x'] })
     );
     expect(await svc.getSupportedScanPlatforms()).toEqual(['linkedin', 'x']);
   });
 
-  it('falls back to ENGAGE_SUPPORTED_PLATFORMS when the allowlist is empty/absent', async () => {
+  it('ignores operation_plan.allowed_platforms — plan scoping never gates scanning', async () => {
+    const prev = process.env.ENGAGE_SUPPORTED_PLATFORMS;
+    delete process.env.ENGAGE_SUPPORTED_PLATFORMS;
+    try {
+      const svc = new EngageScanConfigService(
+        settingsMock({ 'operation_plan.allowed_platforms': ['x'] })
+      );
+      expect(await svc.getSupportedScanPlatforms()).toEqual(['x', 'reddit']);
+    } finally {
+      if (prev !== undefined) process.env.ENGAGE_SUPPORTED_PLATFORMS = prev;
+    }
+  });
+
+  it('treats an explicitly saved [] as authoritative "scan nothing" (no env fallback)', async () => {
     const prev = process.env.ENGAGE_SUPPORTED_PLATFORMS;
     process.env.ENGAGE_SUPPORTED_PLATFORMS = 'reddit';
     try {
-      // Empty configured allowlist ⇒ treated as "unset" ⇒ env fallback.
+      // A saved empty catalog is the admin saying "全部关闭" — it must NOT silently
+      // re-enable the env allowlist.
       const svc = new EngageScanConfigService(
-        settingsMock({ 'operation_plan.allowed_platforms': [] })
+        settingsMock({ 'providers.user_allowed_platforms': [] })
       );
-      expect(await svc.getSupportedScanPlatforms()).toEqual(['reddit']);
+      expect(await svc.getSupportedScanPlatforms()).toEqual([]);
+    } finally {
+      if (prev === undefined) delete process.env.ENGAGE_SUPPORTED_PLATFORMS;
+      else process.env.ENGAGE_SUPPORTED_PLATFORMS = prev;
+    }
+  });
+
+  it('treats a saved catalog with no scannable platform as authoritative "scan nothing"', async () => {
+    const prev = process.env.ENGAGE_SUPPORTED_PLATFORMS;
+    process.env.ENGAGE_SUPPORTED_PLATFORMS = 'x,reddit';
+    try {
+      const svc = new EngageScanConfigService(
+        settingsMock({ 'providers.user_allowed_platforms': ['instagram', 'facebook'] })
+      );
+      expect(await svc.getSupportedScanPlatforms()).toEqual([]);
     } finally {
       if (prev === undefined) delete process.env.ENGAGE_SUPPORTED_PLATFORMS;
       else process.env.ENGAGE_SUPPORTED_PLATFORMS = prev;

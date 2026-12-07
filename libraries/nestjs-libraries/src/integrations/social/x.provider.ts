@@ -1,3 +1,4 @@
+import { oauthCallbackOrigin } from './oauth-callback-context';
 import { controlledSubmit, currentSendContext } from '../../extension/controlled-api-submit';
 import { PrismaClient } from '@prisma/client';
 import { ApiResponseError, TweetV2, TwitterApi, type IClientSettings } from 'twitter-api-v2';
@@ -466,7 +467,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     }, xClientSettings());
 
     const { url, codeVerifier, state } = client.generateOAuth2AuthLink(
-      (process.env.X_URL || process.env.FRONTEND_URL) +
+      (process.env.X_URL || oauthCallbackOrigin()) +
         `/integrations/social/x`,
       {
         scope: this.scopes as any,
@@ -500,7 +501,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         code,
         codeVerifier,
         redirectUri:
-          (process.env.X_URL || process.env.FRONTEND_URL) +
+          (process.env.X_URL || oauthCallbackOrigin()) +
           `/integrations/social/x`,
       });
       accessToken = acc;

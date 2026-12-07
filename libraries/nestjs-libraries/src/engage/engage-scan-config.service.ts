@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { SettingsService } from '@gitroom/nestjs-libraries/database/prisma/settings/settings.service';
+import { USER_PROVIDER_ALLOWLIST_KEY } from '@gitroom/nestjs-libraries/integrations/user-provider-policy';
 import {
   clampXMaxResults,
   X_MAX_RESULTS,
@@ -234,9 +235,9 @@ export type ScanPhase = 'initial' | 'incremental';
 export type ScanPath = 'workflow' | 'extension';
 
 /**
- * Platforms a scanner exists for. The operation-plan allowlist may list any of
- * the ~30 providers (it drives the plan platform picker), so scan resolution
- * intersects it with these.
+ * Platforms a scanner exists for. The global user provider catalog
+ * (`providers.user_allowed_platforms`) may list any of the ~30 providers, so
+ * scan resolution intersects it with these.
  *
  * This is CAPABILITY, not configuration: membership means "an implementation
  * can fetch this platform", while `getSupportedScanPlatforms()` answers the
@@ -307,16 +308,15 @@ export function hostMatchesPlatform(platform: string, url: string): boolean {
   return domains.some((d) => host === d || host.endsWith(`.${d}`));
 }
 
-// Canonical key literal for the admin operation-plan platform allowlist. Inlined
-// (not imported from operation-plan.service) to avoid an engage ↔ operation-plan
-// module import cycle — operation-plan.service already imports from engage.
-// Mirrors OPERATION_PLAN_ALLOWED_PLATFORMS_KEY.
-const OPERATION_PLAN_ALLOWED_PLATFORMS_SETTING = 'operation_plan.allowed_platforms';
+// Canonical key literal for the global user provider catalog lives in
+// integrations/user-provider-policy. Imported directly: that module has zero
+// runtime imports (only `import type { SettingsService }`), so there is no cycle
+// to avoid.
 
 /**
  * Parse a platform allowlist (a settings string[] OR an env comma-string) down to
  * the scannable set, deduped and lowercased. Anything not in SCANNABLE_PLATFORMS
- * (e.g. instagram/youtube from the operation-plan picker) is dropped.
+ * (e.g. instagram from a catalog) is dropped.
  */
 export function toScanPlatforms(raw: unknown): ScanPlatform[] {
   const list = Array.isArray(raw)
@@ -629,26 +629,42 @@ export class EngageScanConfigService implements OnModuleInit {
   }
 
   /**
-   * Resolve the platforms the extension is allowed to scan, preferring the
-   * admin-configured operation-plan allowlist (`operation_plan.allowed_platforms`
-   * — the same list the plan-creation platform picker uses), intersected with the
-   * platforms the extension can actually scan (x/reddit/linkedin). Falls back to
-   * the `ENGAGE_SUPPORTED_PLATFORMS` env allowlist, then to `x,reddit`, when the
-   * setting is empty/absent — i.e. `settings.operation_plan.allowed_platforms ||
-   * ENGAGE_SUPPORTED_PLATFORMS`. Never throws (allowlist is a gate, not a hot
-   * path): a Settings read hiccup degrades to the env fallback.
+   * Resolve the platforms the scanner is allowed to work on, from the global user
+   * provider catalog (`providers.user_allowed_platforms`, intersected with the
+   * platforms a scanner actually exists for — SCANNABLE_PLATFORMS).
+   *
+   * Absent vs explicit empty is meaningful and MUST stay distinct:
+   *   - absent (`null`/`undefined`) → fall back to `ENGAGE_SUPPORTED_PLATFORMS`,
+   *     then `x,reddit` (backward compatible with deployments that never saved
+   *     the catalog);
+   *   - an explicitly stored array (including `[]`, or a list that shares nothing
+   *     with the scannable set) → authoritative. `[]` means "scan nothing", which
+   *     is what the admin card's "保存空名单 = 全部关闭" promises.
+   *
+   * `operation_plan.allowed_platforms` is deliberately NOT read: it scopes only
+   * which platforms a generated plan may target. Reading it here coupled the two
+   * (narrowing plan platforms silently stopped unrelated scans, and vice versa),
+   * which is the coupling this resolver exists to keep out.
+   *
+   * Never throws (allowlist is a gate, not a hot path): a Settings read hiccup
+   * degrades to the env fallback.
    */
   async getSupportedScanPlatforms(): Promise<ScanPlatform[]> {
     let configured: unknown = null;
     try {
-      configured = await this._settings.get(OPERATION_PLAN_ALLOWED_PLATFORMS_SETTING);
+      configured = await this._settings.get(USER_PROVIDER_ALLOWLIST_KEY);
     } catch (err) {
       this.logger.warn(
-        `operation_plan.allowed_platforms read failed; using ENGAGE_SUPPORTED_PLATFORMS: ${(err as Error).message}`
+        `providers.user_allowed_platforms read failed; using ENGAGE_SUPPORTED_PLATFORMS: ${(err as Error).message}`
       );
     }
-    const fromSettings = toScanPlatforms(configured);
-    if (fromSettings.length) return fromSettings;
+    // An explicitly stored catalog (array, or the legacy non-empty comma string)
+    // is authoritative even when it resolves to no scannable platform. Only an
+    // absent/blank value falls through to the env allowlist.
+    const explicitlyConfigured =
+      Array.isArray(configured) ||
+      (typeof configured === 'string' && configured.trim().length > 0);
+    if (explicitlyConfigured) return toScanPlatforms(configured);
     return toScanPlatforms(process.env.ENGAGE_SUPPORTED_PLATFORMS ?? 'x,reddit');
   }
 

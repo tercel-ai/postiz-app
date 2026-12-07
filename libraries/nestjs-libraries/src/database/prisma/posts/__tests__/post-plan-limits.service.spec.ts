@@ -248,15 +248,17 @@ describe('PostPlanLimitsService.applyOverrides', () => {
 });
 
 describe('PostPlanLimitsService.resolveDraftLimits', () => {
-  const ALLOWLIST_KEY = 'operation_plan.allowed_platforms';
-  // The production allowlist: linkedin-page counts as its own platform, which
+  // The global platform catalog — NOT `operation_plan.allowed_platforms`, which
+  // only scopes plan generation and must not move any org's draft budget.
+  const ALLOWLIST_KEY = 'providers.user_allowed_platforms';
+  // The production catalog: linkedin-page counts as its own platform, which
   // the product accepted rather than special-casing a merge with linkedin.
   const PROD_ALLOWLIST = [
     'x', 'linkedin', 'reddit', 'linkedin-page',
     'medium', 'devto', 'hackernews', 'quora',
   ];
 
-  it('multiplies the per-platform caps by the POST-domain allowlist', async () => {
+  it('multiplies the per-platform caps by the global platform catalog', async () => {
     const service = new PostPlanLimitsService(
       settingsMock({ [ALLOWLIST_KEY]: PROD_ALLOWLIST })
     );
@@ -267,8 +269,8 @@ describe('PostPlanLimitsService.resolveDraftLimits', () => {
     });
   });
 
-  it('follows the allowlist rather than a frozen number', async () => {
-    // Widening the allowlist must widen the budget, not squeeze every existing
+  it('follows the catalog rather than a frozen number', async () => {
+    // Widening the catalog must widen the budget, not squeeze every existing
     // platform's share of a fixed total.
     const service = new PostPlanLimitsService(
       settingsMock({ [ALLOWLIST_KEY]: ['x', 'reddit'] })
@@ -278,9 +280,9 @@ describe('PostPlanLimitsService.resolveDraftLimits', () => {
     expect(limits.projectMax).toBe(1000);
   });
 
-  it('treats an empty allowlist as the default count, never as zero platforms', async () => {
-    // Empty means "no extra restriction" for the allowlist itself; reading it as
-    // zero platforms would collapse the cap and refuse every draft.
+  it('treats an empty catalog as the default count, never as zero platforms', async () => {
+    // An absent/empty catalog must not be read as zero platforms — that would
+    // collapse the cap and refuse every draft.
     const service = new PostPlanLimitsService(settingsMock({ [ALLOWLIST_KEY]: [] }));
     const limits = await service.resolveDraftLimits('growth-loop');
     expect(limits.platformCount).toBe(DEFAULT_DRAFT_PLATFORM_COUNT);
@@ -292,6 +294,14 @@ describe('PostPlanLimitsService.resolveDraftLimits', () => {
       settingsMock({ [ALLOWLIST_KEY]: ['x', 'X', ' x ', 'reddit'] })
     );
     expect((await service.resolveDraftLimits('pro')).platformCount).toBe(2);
+  });
+
+  it('ignores operation_plan.allowed_platforms when sizing the caps', async () => {
+    const service = new PostPlanLimitsService(
+      settingsMock({ 'operation_plan.allowed_platforms': ['x'] })
+    );
+    const limits = await service.resolveDraftLimits('growth-loop');
+    expect(limits.platformCount).toBe(DEFAULT_DRAFT_PLATFORM_COUNT);
   });
 
   it('keeps null (unlimited) unlimited through the multiplication', async () => {

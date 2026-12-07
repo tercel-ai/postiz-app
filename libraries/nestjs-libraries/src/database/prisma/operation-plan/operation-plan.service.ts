@@ -196,10 +196,16 @@ const DEFAULT_MAX_THREAD_PARTS = 3;
 // drifting from the slot the plan (or the LLM) intended. 0 disables jitter.
 const DEFAULT_PUBLISH_TIME_JITTER_MINUTES = 30;
 
-// An allowlist that can only NARROW the platform set, never widen it: a plan
-// platform must still resolve to a connected Integration (twice — here and at
-// materialization), so listing e.g. "medium" would NOT make Medium publishable.
-// Empty/absent = no extra restriction (every connected platform is allowed).
+// The ONLY platform gate the plan create endpoint applies — a plain allowlist
+// over the provider identifiers, nothing more. Empty/absent = no extra
+// restriction (any requested identifier is accepted).
+//
+// A connected Integration is deliberately NOT required: publishing is
+// by-platform through the plugin, so a plan may target a platform this
+// organization has not connected yet and its materialized DRAFT posts simply
+// carry a null `integrationId`. Do NOT re-add a connection check here — the
+// allowlist scopes which platforms an admin wants plans to use, it does not
+// grant or verify publishability.
 const DEFAULT_ALLOWED_PLATFORMS: string[] = [];
 
 // Per-platform ENGAGE reply volume — the sibling of DEFAULT_PLATFORM_CADENCE:
@@ -575,8 +581,8 @@ export class OperationPlanService implements OnApplicationBootstrap {
         type: 'json',
         description:
           'Allowlist of platforms an operation plan may use, e.g. ["x","linkedin"]. Empty = no extra restriction. ' +
-          'This can only NARROW the set: a platform must still have a connected integration, so listing a channel ' +
-          'without one (e.g. "medium") does NOT make it publishable.',
+          'A connected integration is NOT required: publishing is by-platform through the plugin, so a platform ' +
+          'listed here (or requested without one) still generates DRAFT posts, with a null integrationId.',
       },
       {
         key: OPERATION_PLAN_PLATFORM_CADENCE_KEY,
@@ -1329,6 +1335,12 @@ export class OperationPlanService implements OnApplicationBootstrap {
           .map(canonicalOperationPlanPlatform)
       ),
     ];
+    // The earlier length check ran on the RAW array, so ["   "] passed it and then
+    // normalized to []. Reject that here, before the allowlist check / any LLM
+    // call, rather than persisting a plan with no platforms.
+    if (!platforms.length) {
+      throw new BadRequestException('taskId and at least one platform are required');
+    }
     // Generation does not select a sender. Materialization creates an inherited
     // draft; enqueue must resolve the actor before coordinated execution.
     // A connected account is therefore not required by the generation allowlist.

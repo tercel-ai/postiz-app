@@ -1138,9 +1138,10 @@ describe('OperationPlanService.create', () => {
       warnings: [],
     };
 
-    it('keeps canonical linkedin even when only a company page is connected', async () => {
+    it('keeps canonical linkedin regardless of which integrations are connected', async () => {
+      // Generation/enqueue selects the actor later; connectivity is irrelevant
+      // here, so the service must not consult it at all.
       const { repo, service } = createGenerationDependencies(linkedinFixture);
-      repo.getConnectedPlatforms.mockResolvedValue(['linkedin-page']);
 
       const result = await service.create('org-1', 'proj-1', {
         taskId: 'task-1',
@@ -1150,34 +1151,7 @@ describe('OperationPlanService.create', () => {
       }, { dryRun: true });
 
       expect(result.contentItems[0].platforms[0].platform).toBe('linkedin');
-    });
-
-    it('previews "linkedin" when the org has a personal integration connected (even if a page is also connected)', async () => {
-      const { repo, service } = createGenerationDependencies(linkedinFixture);
-      repo.getConnectedPlatforms.mockResolvedValue(['linkedin', 'linkedin-page']);
-
-      const result = await service.create('org-1', 'proj-1', {
-        taskId: 'task-1',
-        startAt: '2030-01-01T00:00:00.000Z',
-        endAt: '2030-01-02T00:00:00.000Z',
-        platforms: ['linkedin'],
-      }, { dryRun: true });
-
-      expect(result.contentItems[0].platforms[0].platform).toBe('linkedin');
-    });
-
-    it('previews "linkedin" unresolved when the org has connected neither', async () => {
-      const { repo, service } = createGenerationDependencies(linkedinFixture);
-      repo.getConnectedPlatforms.mockResolvedValue([]);
-
-      const result = await service.create('org-1', 'proj-1', {
-        taskId: 'task-1',
-        startAt: '2030-01-01T00:00:00.000Z',
-        endAt: '2030-01-02T00:00:00.000Z',
-        platforms: ['linkedin'],
-      }, { dryRun: true });
-
-      expect(result.contentItems[0].platforms[0].platform).toBe('linkedin');
+      expect(repo.getConnectedPlatforms).not.toHaveBeenCalled();
     });
   });
 
@@ -1828,7 +1802,8 @@ describe('OperationPlanService.create', () => {
     expect(systemPrompt).toMatch(/UTC "YYYY-MM-DD"/);
   });
 
-  // P0-2: an admin allowlist that can only NARROW the connected platform set.
+  // P0-2: the admin allowlist narrows the requested platform set; it is the
+  // only platform gate (a connected integration is not required).
   it('rejects a platform that is connected but not on the Settings allowlist', async () => {
     const { repo, settingsService, service } = createGenerationDependencies({
       contentItems: [],
@@ -1936,9 +1911,8 @@ describe('OperationPlanService.create', () => {
       engagePolicies: [],
       warnings: [],
     });
-    // 'reddit' is NOT in the getConnectedPlatforms mock (['x']). With the
-    // connectivity gate removed it must still be accepted — the plugin publishes
-    // by platform, and materialize creates the post with a null integrationId.
+    // Connectivity is irrelevant: the plugin publishes by platform, and
+    // materialize creates the post with a null integrationId.
     const result = await service.create('org-1', 'proj-1', {
       taskId: 'task-1',
       startAt: '2030-01-01T00:00:00.000Z',

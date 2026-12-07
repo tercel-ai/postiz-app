@@ -1,10 +1,11 @@
 import 'reflect-metadata';
+import { HttpException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { AdminSettingsController } from '../admin-settings.controller';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import { OperationPlanService } from '@gitroom/nestjs-libraries/database/prisma/operation-plan/operation-plan.service';
 import { SettingsService } from '@gitroom/nestjs-libraries/database/prisma/settings/settings.service';
-import { LEGACY_PROVIDER_ALLOWLIST_KEY, USER_PROVIDER_ALLOWLIST_KEY } from '@gitroom/nestjs-libraries/integrations/user-provider-policy';
+import { USER_PROVIDER_ALLOWLIST_KEY } from '@gitroom/nestjs-libraries/integrations/user-provider-policy';
 import {
   canonicalOperationPlanPlatform,
   PlatformCadence,
@@ -77,7 +78,7 @@ describe('Engage admin platform settings', () => {
 
   it('returns effective values for supported platforms outside the active scan allowlist', async () => {
     const settings = new Map<string, unknown>([
-      ['operation_plan.allowed_platforms', ['x']],
+      ['providers.user_allowed_platforms', ['x']],
       [ENGAGE_SCAN_FRESHNESS_KEY, { toutiao: 48 }],
       [ENGAGE_OPPORTUNITY_TTL_DAYS_BY_PLATFORM_KEY, { toutiao: 16 }],
       [ENGAGE_REPLY_DAILY_CEILING_KEY, { toutiao: 8, unknown: 3 }],
@@ -110,12 +111,14 @@ describe('Engage admin platform settings', () => {
 });
 
 describe('User provider allowlist', () => {
-  it('reads legacy only until a global override is saved, including an empty override', async () => {
-    const { controller, settingsService } = makeController(null);
-    settingsService.get.mockResolvedValueOnce(null).mockResolvedValueOnce(['x', 'reddit']);
+  it('reads only its own setting: absent means the full catalog, an explicit [] hides it', async () => {
+    const { controller, settingsService, integrationManager } = makeController(null);
+    const registered = integrationManager.getAllowedSocialsIntegrations();
+    settingsService.get.mockResolvedValueOnce(null);
     expect(await controller.getSetting(USER_PROVIDER_ALLOWLIST_KEY))
-      .toEqual({ key: USER_PROVIDER_ALLOWLIST_KEY, source: 'legacy', value: ['x', 'reddit'] });
-    expect(settingsService.get).toHaveBeenLastCalledWith('operation_plan.allowed_platforms');
+      .toEqual({ key: USER_PROVIDER_ALLOWLIST_KEY, source: 'default', value: registered });
+    // Never falls back to the operation-plan allowlist any more.
+    expect(settingsService.get).toHaveBeenCalledExactlyOnceWith(USER_PROVIDER_ALLOWLIST_KEY);
 
     settingsService.get.mockClear().mockResolvedValueOnce([]);
     expect(await controller.getSetting(USER_PROVIDER_ALLOWLIST_KEY))
@@ -132,12 +135,39 @@ describe('User provider allowlist', () => {
     expect(settingsService.set).toHaveBeenCalledExactlyOnceWith(USER_PROVIDER_ALLOWLIST_KEY, ['x', 'toutiao'], { type: 'json' });
   });
 
+  it.each([
+    ['a non-array', 'x,reddit'],
+    ['null', null],
+    ['an object', { x: true }],
+    ['a numeric entry', ['x', 42]],
+    ['an unknown identifier', ['not-registered']],
+  ])('rejects %s with HTTP 400 INVALID_USER_PROVIDER_ALLOWLIST', async (_label, value) => {
+    const { controller, settingsService } = makeController(null);
+    const error = await controller
+      .upsertSetting(USER_PROVIDER_ALLOWLIST_KEY, { value })
+      .catch((e) => e);
+    expect(error).toBeInstanceOf(HttpException);
+    expect((error as HttpException).getStatus()).toBe(400);
+    expect((error as HttpException).getResponse()).toBe('INVALID_USER_PROVIDER_ALLOWLIST');
+    expect(settingsService.set).not.toHaveBeenCalled();
+  });
+
+  it('accepts an explicit [] as "close every provider"', async () => {
+    const { controller, settingsService } = makeController(null);
+    await controller.upsertSetting(USER_PROVIDER_ALLOWLIST_KEY, { value: [] });
+    expect(settingsService.set).toHaveBeenCalledExactlyOnceWith(
+      USER_PROVIDER_ALLOWLIST_KEY,
+      [],
+      { type: 'json' }
+    );
+  });
+
   it('preserves empty and historical string values on independent operation plan writes', async () => {
     const { controller, settingsService } = makeController(null);
-    await controller.upsertSetting(LEGACY_PROVIDER_ALLOWLIST_KEY, { value: [], type: 'json' });
-    await controller.upsertSetting(LEGACY_PROVIDER_ALLOWLIST_KEY, { value: 'x,reddit', type: 'string' });
+    await controller.upsertSetting('operation_plan.allowed_platforms', { value: [], type: 'json' });
+    await controller.upsertSetting('operation_plan.allowed_platforms', { value: 'x,reddit', type: 'string' });
     expect(settingsService.set.mock.calls.map(([key, value]) => [key, value])).toEqual([
-      [LEGACY_PROVIDER_ALLOWLIST_KEY, []], [LEGACY_PROVIDER_ALLOWLIST_KEY, 'x,reddit'],
+      ['operation_plan.allowed_platforms', []], ['operation_plan.allowed_platforms', 'x,reddit'],
     ]);
   });
 });

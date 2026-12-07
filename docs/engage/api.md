@@ -166,15 +166,15 @@ interface EngageConfig {
   // docs/operation-plan-api.md § Admin Settings.
   operationPlan: {
     maxDurationDays: number;    // operation_plan.max_duration_days (default 30)
-    // RESOLVED, ready-to-use list — see the note below. NOT the raw setting.
+    // RAW allowlist, returned verbatim — see the note below.
     allowedPlatforms: string[];
   };
 }
 ```
 
-> **`allowedPlatforms` is resolved, not raw.** It is `connected integrations ∩ operation_plan.allowed_platforms` (or simply every connected platform when that allowlist is empty) — i.e. exactly the set `POST /projects/:projectId/operation-plans` will accept, since it applies both gates. Render the platform picker straight from this list and it can never offer something the server rejects.
+> **`allowedPlatforms` is raw, not resolved.** It is `operation_plan.allowed_platforms` exactly as stored, and it is the **only** platform gate `POST /projects/:projectId/operation-plans` applies. It is deliberately **not** intersected with connected integrations: publishing is by-platform through the plugin, so an allowlisted-but-unconnected platform is still plannable and POST accepts it (its posts get a null `integrationId`). Filtering by connection would hide platforms the create endpoint would happily accept.
 >
-> Because it is resolved, an **empty array means "no platform is available"** (nothing connected, or the allowlist excludes everything connected) — a real, actionable state. It never means "everything", even though the underlying setting's empty value does mean "no extra restriction" server-side.
+> Because it is raw, an **empty array means "the admin has not scoped platforms"**, not "no platform is available". The create endpoint is then unrestricted (any platform is accepted), but a picker cannot render "anything", so it should fall back to a known platform list. User-facing (non-plan) pickers must read the global catalog from `GET /integrations` (`allowedProviderIds`) — NOT `GET /admin/social-providers`, which is SuperAdmin-only and returns `403` to normal users. Only the operation-plan creation UI should use this raw allowlist to drive its picker.
 
 > `operationPlan` deliberately omits `operation_plan.platform_cadence`: that key steers the generator's editorial strategy (posting rhythm / AI-citation weight) and no client has a use for it. The block degrades to the backend defaults (`30` / `[]`) if the Settings rows are unset or unreadable — a settings hiccup never fails the Engage page.
 
