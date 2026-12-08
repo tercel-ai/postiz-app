@@ -135,6 +135,36 @@ beforeEach(() => {
 });
 
 describe('EngageService.generateReferencePost', () => {
+  it('requires a text target for a YouTube reference before generating, saving or billing', async () => {
+    const getOpportunityById = vi.fn(async () => ({
+      id: 'opp1',
+      platform: 'youtube',
+      externalPostUrl: 'https://www.youtube.com/watch?v=example',
+      authorUsername: 'creator',
+      postContent: 'Video transcript',
+    }));
+    const { service, posts, aisee, referencePost } = buildService({
+      repo: { getOpportunityById },
+    });
+
+    await expect(
+      service.generateReferencePost(ORG, 'user1', 'opp1', GEN_DTO)
+    ).rejects.toMatchObject({ status: 400 });
+    expect(referencePost.generate).not.toHaveBeenCalled();
+    expect(posts.createPost).not.toHaveBeenCalled();
+    expect(aisee.billCollectedUsages).not.toHaveBeenCalled();
+
+    await service.generateReferencePost(ORG, 'user1', 'opp1', {
+      ...GEN_DTO, targetPlatform: 'x',
+    });
+    expect(posts.mapTypeToPost).toHaveBeenCalledWith(
+      expect.objectContaining({
+        posts: [expect.objectContaining({ providerIdentifier: 'x' })],
+      }), ORG.id
+    );
+    expect(aisee.billCollectedUsages).toHaveBeenCalledTimes(1);
+  });
+
   it('resolves the opportunity, generates with strategy/brandStrength, and bills exactly the reported usages', async () => {
     const { service, aisee, referencePost } = buildService();
 

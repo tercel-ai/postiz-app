@@ -9,6 +9,7 @@ import {
   Body,
   Controller,
   Delete,
+  BadRequestException,
   ForbiddenException,
   Get,
   Logger,
@@ -1131,7 +1132,7 @@ export class EngageController {
 
   @ApiOperation({
     summary:
-      'Generate AND save an AI-written ORIGINAL post inspired by an opportunity, via SSE (text/event-stream) — not a reply. Always persists as an account-less DRAFT Post; `targetPlatform` (optional, one of the scannable platforms) names the platform the post is WRITTEN FOR — omitted, it is the opportunity\'s own platform, and supplied it makes this a cross-platform generation whose character budget, format rules and house style all come from the TARGET while the opportunity stays the reference; `targetChannel` (bare name, no `r/`) names the subreddit a `targetPlatform: \'reddit\'` post is submitted to, and is REQUIRED when the opportunity is not itself a reddit post — a reddit→reddit generation reuses the subreddit the scanner already recorded, but nothing in an X or LinkedIn opportunity implies one, so without it the request is refused rather than guessing a community; `sourceAdaptation` (PRESERVE_STRUCTURE | REFRAME | FRESH_ANGLE, default REFRAME) sets how closely it may follow the reference, and `thread: true` produces a native thread (anchor + parentPostId-chained follow-ups) where the TARGET platform supports one. `maxThreadParts` sets how many posts that chain has IN TOTAL, the anchor INCLUDED (1-5, default 3) — despite the name it is an EXACT count of POSTS, not a maximum and not a count of follow-ups.',
+      'Generate AND save an AI-written ORIGINAL post inspired by an opportunity, via SSE (text/event-stream) — not a reply. Always persists as an account-less DRAFT Post; `targetPlatform` (optional, one of the supported text-post platforms) names the platform the post is WRITTEN FOR — required for YouTube opportunities; otherwise, omitted, it is the opportunity\'s own platform, and supplied it makes this a cross-platform generation whose character budget, format rules and house style all come from the TARGET while the opportunity stays the reference; `targetChannel` (bare name, no `r/`) names the subreddit a `targetPlatform: \'reddit\'` post is submitted to, and is REQUIRED when the opportunity is not itself a reddit post — a reddit→reddit generation reuses the subreddit the scanner already recorded, but nothing in an X or LinkedIn opportunity implies one, so without it the request is refused rather than guessing a community; `sourceAdaptation` (PRESERVE_STRUCTURE | REFRAME | FRESH_ANGLE, default REFRAME) sets how closely it may follow the reference, and `thread: true` produces a native thread (anchor + parentPostId-chained follow-ups) where the TARGET platform supports one. `maxThreadParts` sets how many posts that chain has IN TOTAL, the anchor INCLUDED (1-5, default 3) — despite the name it is an EXACT count of POSTS, not a maximum and not a count of follow-ups.',
   })
   @ApiResponse({
     status: 200,
@@ -1207,6 +1208,14 @@ export class EngageController {
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
         return;
+      }
+      if (err instanceof BadRequestException) {
+        const response = err.getResponse();
+        if (typeof response === 'object' && 'code' in response &&
+            response.code === 'reference_post_target_required' && !res.writableEnded) {
+          res.status(400).type('application/json').json(response);
+          return;
+        }
       }
       if (err instanceof NotFoundException) {
         if (!res.writableEnded) {

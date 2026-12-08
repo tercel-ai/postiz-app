@@ -1745,6 +1745,12 @@ export class EngageService implements OnApplicationBootstrap {
     const targetPlatform = normalizeEngagePlatform(
       dto.targetPlatform ?? opportunity.platform
     );
+    if (targetPlatform === 'youtube') {
+      throw new BadRequestException({
+        code: 'reference_post_target_required',
+        message: 'Choose a text-post platform for this YouTube reference.',
+      });
+    }
 
     // A thread is only ever produced on a platform that can actually chain
     // one — and it is the TARGET that has to chain it, not the platform the
