@@ -18,10 +18,36 @@ export async function assertLocalVideosAvailableIn(
   })) throw new ConflictException('LOCAL_VIDEO_RELEASED');
 }
 
+export async function readLocalVideoPostsIn(
+  tx: Prisma.TransactionClient, organizationId: string, nodeId: string, localAssetId: string,
+) {
+  const id = localAssetId.toLowerCase();
+  const [receipt, candidates] = await Promise.all([
+    tx.sendMutationReceipt.findFirst({
+      where: { organizationId, operation: releaseOperation(nodeId), requestId: id },
+      select: { id: true },
+    }),
+    tx.post.findMany({
+      where: {
+        organizationId, deletedAt: null, parentPostId: null, providerIdentifier: 'youtube',
+        image: { contains: id, mode: 'insensitive' },
+      },
+      orderBy: [{ publishDate: 'desc' }, { id: 'desc' }],
+      select: { id: true, title: true, state: true, publishDate: true, image: true },
+    }),
+  ]);
+  const posts = candidates.flatMap(({ image, ...post }) => {
+    const asset = localOpfsVideo(image);
+    return asset?.ownerNodeId === nodeId && asset.localAssetId.toLowerCase() === id ? [post] : [];
+  });
+  return { released: !!receipt, posts };
+}
+
 /** Called in the same serializable transaction as node authentication and the mode lock. */
 export async function releaseUnreferencedLocalVideosIn(
   tx: Prisma.TransactionClient, organizationId: string, userId: string, node: { id: string; nodeId: string },
   assetIds: string[],
+  selectedPosts?: ReadonlySet<string>,
 ) {
   const ids = [...new Set(assetIds.map(id => id.toLowerCase()))];
   const operation = releaseOperation(node.nodeId);
@@ -29,7 +55,7 @@ export async function releaseUnreferencedLocalVideosIn(
     where: { organizationId, operation, requestId: { in: ids } }, select: { requestId: true },
   });
   const released = new Set(receipts.map(receipt => receipt.requestId));
-  const candidates = ids.filter(id => !released.has(id));
+  const candidates = selectedPosts ? ids : ids.filter(id => !released.has(id));
   if (!candidates.length) return { releasedAssetIds: ids };
 
   // A public installation ID can have more than one authenticated user row.
@@ -42,10 +68,10 @@ export async function releaseUnreferencedLocalVideosIn(
     tx.post.findMany({
       where: {
         organizationId, deletedAt: null,
-        OR: [{ state: { not: 'PUBLISHED' } }, { intervalInDays: { gt: 0 } }],
+        ...(!selectedPosts ? { OR: [{ state: { not: 'PUBLISHED' as const } }, { intervalInDays: { gt: 0 } }] } : {}),
         AND: [{ OR: candidates.map(id => ({ image: { contains: id, mode: 'insensitive' } })) }],
       },
-      select: { image: true },
+      select: { id: true, state: true, intervalInDays: true, image: true },
     }),
     tx.sendExecution.findMany({
       where: {
@@ -59,17 +85,30 @@ export async function releaseUnreferencedLocalVideosIn(
     }),
   ]);
   // Search even malformed or historical serialized media conservatively.
-  const protectedContent = [
-    ...posts.map(post => post.image ?? ''),
-    ...executions.map(execution => JSON.stringify(execution.payload)),
-  ].map(content => content.toLowerCase());
-  const available = candidates.filter(id => !protectedContent.some(content => content.includes(id)));
-  if (available.length) {
+  const postContent = posts.filter(post => post.state !== 'PUBLISHED' || (post.intervalInDays ?? 0) > 0 ||
+    (selectedPosts && !selectedPosts.has(post.id))).map(post => (post.image ?? '').toLowerCase());
+  const executionContent = executions.map(execution => JSON.stringify(execution.payload).toLowerCase());
+  const available: string[] = [];
+  const blockedAssets: Array<{ assetId: string; reason: 'POST_IN_USE' | 'SEND_UNRESOLVED' }> = [];
+  for (const assetId of candidates) {
+    if (executionContent.some(content => content.includes(assetId))) {
+      blockedAssets.push({ assetId, reason: 'SEND_UNRESOLVED' });
+    } else if (postContent.some(content => content.includes(assetId))) {
+      blockedAssets.push({ assetId, reason: 'POST_IN_USE' });
+    } else {
+      available.push(assetId);
+    }
+  }
+  const newlyReleased = available.filter(id => !released.has(id));
+  if (newlyReleased.length) {
     await tx.sendMutationReceipt.createMany({
-      data: available.map(requestId => ({
+      data: newlyReleased.map(requestId => ({
         organizationId, userId, operation, requestId, requestHash: requestId, result: { released: true },
       })),
     });
   }
-  return { releasedAssetIds: ids.filter(id => released.has(id) || available.includes(id)) };
+  return {
+    releasedAssetIds: ids.filter(id => available.includes(id) || (!selectedPosts && released.has(id))),
+    ...(blockedAssets.length ? { blockedAssets } : {}),
+  };
 }

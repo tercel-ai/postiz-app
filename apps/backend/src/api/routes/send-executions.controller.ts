@@ -10,6 +10,7 @@ import {
   Headers,
   Param,
   ParseIntPipe,
+  ParseUUIDPipe,
   Post,
 } from '@nestjs/common';
 import { Organization, User } from '@prisma/client';
@@ -22,6 +23,7 @@ import {
 import {
   ClaimSendDto,
   ReleaseLocalVideosDto,
+  ReleaseSelectedLocalVideosDto,
   QueueStoredReplyDto,
   SendOutcomeDto,
   EnqueueSendDto,
@@ -84,6 +86,25 @@ export class SendExecutionsController {
     @Body() body: ReleaseLocalVideosDto,
   ) {
     return this.sends.releaseLocalVideos(this.auth(org, user, headers), body.assetIds);
+  }
+  @Post('/local-videos/release-selected')
+  releaseSelectedLocalVideos(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
+    @Headers() headers: Record<string, string>,
+    @Body() body: ReleaseSelectedLocalVideosDto,
+  ) {
+    return this.sends.releaseLocalVideos(this.auth(org, user, headers), body.assetIds, new Set(body.postIds));
+  }
+  @Get('/local-videos/:assetId/posts')
+  @ApiOperation({ summary: 'List YouTube Posts using a video from the authenticated browser' })
+  localVideoPosts(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
+    @Headers() headers: Record<string, string>,
+    @Param('assetId', new ParseUUIDPipe({ version: '4' })) localAssetId: string,
+  ) {
+    return this.sends.localVideoPosts(this.auth(org, user, headers), localAssetId);
   }
   @Get('/:id/resume-thread')
   threadResumeEligibility(@GetOrgFromRequest() org: Organization, @GetUserFromRequest() user: User,

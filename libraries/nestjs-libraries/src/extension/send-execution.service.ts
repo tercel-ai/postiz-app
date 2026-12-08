@@ -1,4 +1,4 @@
-import { releaseUnreferencedLocalVideosIn } from './local-video-release';
+import { readLocalVideoPostsIn, releaseUnreferencedLocalVideosIn } from './local-video-release';
 import { claimControlledSend } from './send-claim';
 import { hashSecret, sessionActorKey } from './extension-node.protocol';
 import { StartSendDto, StopSendDto } from './send-execution.dto';
@@ -54,11 +54,18 @@ export class SendExecutionService {
       (execution, nodeId) => this.claimResponse(execution, nodeId));
   }
 
-  async releaseLocalVideos(auth: NodeAuthentication, assetIds: string[]) {
+  async releaseLocalVideos(auth: NodeAuthentication, assetIds: string[], selectedPosts?: ReadonlySet<string>) {
     return sendTransaction(this.db, async tx => {
       await this.sends.assertControlledIn(tx, auth.org);
       const node = await this.nodes.authenticateIn(tx, auth.org, auth.user, auth.nodeId, auth.token);
-      return releaseUnreferencedLocalVideosIn(tx, auth.org, auth.user, node, assetIds);
+      return releaseUnreferencedLocalVideosIn(tx, auth.org, auth.user, node, assetIds, selectedPosts);
+    });
+  }
+
+  async localVideoPosts(auth: NodeAuthentication, localAssetId: string) {
+    return sendTransaction(this.db, async tx => {
+      const node = await this.nodes.authenticateIn(tx, auth.org, auth.user, auth.nodeId, auth.token);
+      return readLocalVideoPostsIn(tx, auth.org, node.nodeId, localAssetId);
     });
   }
 

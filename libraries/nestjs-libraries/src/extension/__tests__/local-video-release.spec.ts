@@ -13,7 +13,7 @@ describe('local video release', () => {
   it('retains shared Post references and unresolved frozen uploads, and replays the durable release', async () => {
     const receipt = { findMany: vi.fn().mockResolvedValue([]), createMany: vi.fn().mockResolvedValue({ count: 1 }) };
     const tx = {
-      post: { findMany: vi.fn().mockResolvedValue([{ image: reference(active) }]) },
+      post: { findMany: vi.fn().mockResolvedValue([{ image: reference(active) }, { image: reference(uncertain) }]) },
       extensionNode: { findMany: vi.fn().mockResolvedValue([{ id: 'same-installation-other-user' }]) },
       sendExecution: { findMany: vi.fn().mockResolvedValue([{ payload: [{ image: reference(uncertain) }] }]) },
       sendMutationReceipt: receipt,
@@ -23,7 +23,13 @@ describe('local video release', () => {
     const sends = { assertControlledIn: vi.fn() };
     const service = new SendExecutionService(db as never, nodes as never, sends as never);
     await expect(service.releaseLocalVideos(auth, [active, uncertain, unused]))
-      .resolves.toEqual({ releasedAssetIds: [unused] });
+      .resolves.toEqual({
+        releasedAssetIds: [unused],
+        blockedAssets: [
+          { assetId: active, reason: 'POST_IN_USE' },
+          { assetId: uncertain, reason: 'SEND_UNRESOLVED' },
+        ],
+      });
     expect(nodes.authenticateIn).toHaveBeenCalledWith(tx, auth.org, auth.user, auth.nodeId, auth.token);
     expect(sends.assertControlledIn).toHaveBeenCalledWith(tx, auth.org);
     expect(tx.post.findMany).toHaveBeenCalledWith(expect.objectContaining({
@@ -41,6 +47,31 @@ describe('local video release', () => {
     receipt.createMany.mockClear();
     await expect(service.releaseLocalVideos(auth, [unused])).resolves.toEqual({ releasedAssetIds: [unused] });
     expect(receipt.createMany).not.toHaveBeenCalled();
+  });
+
+  it('retains a file shared with an unselected published Post even when an older release receipt exists', async () => {
+    const receipt = { findMany: vi.fn().mockResolvedValue([{ requestId: active }]), createMany: vi.fn() };
+    const tx = {
+      post: { findMany: vi.fn().mockResolvedValue([
+        { id: 'selected-a', state: 'PUBLISHED', image: reference(active) },
+        { id: 'other', state: 'PUBLISHED', image: reference(active) },
+        { id: 'selected-b', state: 'PUBLISHED', image: reference(unused) },
+        { id: 'selected-c', state: 'QUEUE', image: reference(uncertain) },
+      ]) },
+      extensionNode: { findMany: vi.fn().mockResolvedValue([]) },
+      sendExecution: { findMany: vi.fn().mockResolvedValue([]) },
+      sendMutationReceipt: receipt,
+    };
+    const db = { $transaction: vi.fn((work: Function) => work(tx)) };
+    const nodes = { authenticateIn: vi.fn().mockResolvedValue({ id: 'node-row', nodeId: 'browser' }) };
+    const service = new SendExecutionService(db as never, nodes as never, { assertControlledIn: vi.fn() } as never);
+    await expect(service.releaseLocalVideos(auth, [active, uncertain, unused], new Set(['selected-a', 'selected-b', 'selected-c'])))
+      .resolves.toEqual({
+        releasedAssetIds: [unused],
+        blockedAssets: [{ assetId: active, reason: 'POST_IN_USE' }, { assetId: uncertain, reason: 'POST_IN_USE' }],
+      });
+    expect(tx.post.findMany.mock.calls[0][0].where).not.toHaveProperty('OR');
+    expect(receipt.createMany).toHaveBeenCalledExactlyOnceWith({ data: [expect.objectContaining({ requestId: unused })] });
   });
 
   it('blocks a stale attachment after retirement, including when another user saved the Post', async () => {
@@ -63,4 +94,34 @@ describe('local video release', () => {
     await expect(service.releaseLocalVideos(auth, [active])).rejects.toThrow('invalid node');
     expect(tx.post.findMany).not.toHaveBeenCalled();
   });
+});
+
+it('reads exact YouTube Post references for an authenticated browser without releasing the asset', async () => {
+  const post = { id: 'published', title: 'Published demo', state: 'PUBLISHED', publishDate: new Date('2026-12-01T10:00:00Z') };
+  const draft = { ...post, id: 'draft', state: 'DRAFT' };
+  const findMany = vi.fn().mockResolvedValue([
+    { ...post, image: reference(active) },
+    { ...draft, image: reference(active.toUpperCase()) },
+    { ...draft, id: 'foreign-node', image: reference(active).replace('browser', 'another-browser') },
+    { ...draft, id: 'different-asset', image: reference(unused) },
+    { ...draft, id: 'malformed', image: `invalid ${active}` },
+  ]);
+  const release = { findFirst: vi.fn().mockResolvedValue({ id: 'receipt' }), createMany: vi.fn() };
+  const tx = { post: { findMany }, sendMutationReceipt: release };
+  const db = { $transaction: vi.fn((work: Function) => work(tx)) };
+  const nodes = { authenticateIn: vi.fn().mockResolvedValue({ id: 'node-row', nodeId: 'browser' }) };
+  const service = new SendExecutionService(db as never, nodes as never, { assertControlledIn: vi.fn() } as never);
+  await expect(service.localVideoPosts(auth, active.toUpperCase())).resolves.toEqual({ released: true, posts: [post, draft] });
+  expect(nodes.authenticateIn).toHaveBeenCalledWith(tx, auth.org, auth.user, auth.nodeId, auth.token);
+  expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+    where: expect.objectContaining({ organizationId: auth.org, providerIdentifier: 'youtube', deletedAt: null, parentPostId: null }),
+  }));
+  expect(release.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+    where: { organizationId: auth.org, operation: 'local-video-release:browser', requestId: active },
+  }));
+  expect(release.createMany).not.toHaveBeenCalled();
+  nodes.authenticateIn.mockRejectedValue(new Error('invalid node'));
+  findMany.mockClear();
+  await expect(service.localVideoPosts(auth, active)).rejects.toThrow('invalid node');
+  expect(findMany).not.toHaveBeenCalled();
 });
