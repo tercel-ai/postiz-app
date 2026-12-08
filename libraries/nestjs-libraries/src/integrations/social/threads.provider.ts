@@ -1,3 +1,4 @@
+import { oauthCallbackOrigin } from './oauth-callback-context';
 import {
   AccountMetrics,
   AnalyticsData,
@@ -77,9 +78,9 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         `?client_id=${process.env.THREADS_APP_ID}` +
         `&redirect_uri=${encodeURIComponent(
           `${
-            process?.env.FRONTEND_URL?.indexOf('https') == -1
-              ? `https://redirectmeto.com/${process?.env.FRONTEND_URL}`
-              : `${process?.env.FRONTEND_URL}`
+            oauthCallbackOrigin()?.indexOf('https') == -1
+              ? `https://redirectmeto.com/${oauthCallbackOrigin()}`
+              : `${oauthCallbackOrigin()}`
           }/integrations/social/threads`
         )}` +
         `&state=${state}` +
@@ -100,9 +101,9 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
           `?client_id=${process.env.THREADS_APP_ID}` +
           `&redirect_uri=${encodeURIComponent(
             `${
-              process?.env.FRONTEND_URL?.indexOf('https') == -1
-                ? `https://redirectmeto.com/${process?.env.FRONTEND_URL}`
-                : `${process?.env.FRONTEND_URL}`
+              oauthCallbackOrigin()?.indexOf('https') == -1
+                ? `https://redirectmeto.com/${oauthCallbackOrigin()}`
+                : `${oauthCallbackOrigin()}`
             }/integrations/social/threads`
           )}` +
           `&grant_type=authorization_code` +

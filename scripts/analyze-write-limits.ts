@@ -24,6 +24,7 @@ import * as dotenv from 'dotenv';
 dotenv.config();
 
 import { PrismaClient } from '@prisma/client';
+import { USER_PROVIDER_ALLOWLIST_KEY } from '../libraries/nestjs-libraries/src/integrations/user-provider-policy';
 
 const args = process.argv.slice(2);
 const days = Number(args.find((a) => a.startsWith('--days='))?.split('=')[1] ?? 30);
@@ -102,7 +103,8 @@ async function main() {
   const planLimits = await readSetting<Record<string, Record<string, number | null>>>(
     'post_plan_limits'
   );
-  const allowlist = (await readSetting<string[]>('operation_plan.allowed_platforms')) ?? [];
+  const allowlist =
+    (await readSetting<string[]>(USER_PROVIDER_ALLOWLIST_KEY)) ?? [];
   const platformCount = new Set(allowlist.map((p) => String(p).toLowerCase())).size || 8;
 
   // Mirrors DEFAULT_POST_PLAN_LIMITS. Applied per FIELD, exactly as

@@ -70,6 +70,7 @@ import { isExtensionSessionStale } from '@gitroom/nestjs-libraries/database/pris
 import { ExtensionNodeService } from '@gitroom/nestjs-libraries/extension/extension-node.service';
 import { SettingsService } from '@gitroom/nestjs-libraries/database/prisma/settings/settings.service';
 import { resolveUserProviderPolicy } from '@gitroom/nestjs-libraries/integrations/user-provider-policy';
+import { withOAuthCallbackOrigin } from '@gitroom/nestjs-libraries/integrations/social/oauth-callback-context';
 import { XUsernameLookupThrottleGuard } from './x-username-lookup-throttle.guard';
 
 @ApiTags('Integrations')
@@ -92,42 +93,88 @@ export class IntegrationsController {
     return this._sendModes ? this._sendModes.isControlled(org) : isAccountBoundSendingEnabled();
   }
 
+  /**
+   * Provider methods the generic `/integrations/function` bridge may invoke.
+   * `IntegrationFunctionDto.name` is only validated as a string, so without this
+   * allowlist an authenticated user could dispatch internal provider methods
+   * (`getClient`, `refreshToken`, `generateAuthUrl`, `autoRepostPost`, …) that
+   * were never meant to be reachable from the browser. Add a name here only when
+   * a frontend actually calls it, and only when the provider method is safe to
+   * expose to the integration's owner.
+   */
+  private static readonly ALLOWED_INTEGRATION_FUNCTIONS = new Set([
+    'boards',
+    'channels',
+    'companies',
+    'company',
+    'fetchTweet',
+    'list',
+    'organizations',
+    'pages',
+    'postTypes',
+    'publications',
+    'restrictions',
+    'subreddits',
+    'tags',
+    'teams',
+    'templates',
+  ]);
+
+  private async userProviderCatalog() {
+    if (!this._settingsService) {
+      throw new ServiceUnavailableException('USER_PROVIDER_POLICY_UNAVAILABLE');
+    }
+    return resolveUserProviderPolicy(
+      this._settingsService,
+      this._integrationManager.getAllowedSocialsIntegrations()
+    );
+  }
+
+  private async assertUserProviderAllowed(provider: string) {
+    if (!(await this.userProviderCatalog()).allowedProviderIds.includes(provider)) {
+      throw new HttpException('USER_PROVIDER_NOT_ALLOWED', 403);
+    }
+  }
+
+  private async extensionCreationPlatforms(): Promise<string[]> {
+    try {
+      return (await this.userProviderCatalog()).allowedProviderIds;
+    } catch {
+      // A catalog outage must stop new connections without stopping the
+      // session and identity observations of channels already linked.
+      return [];
+    }
+  }
+
   private resolveCallbackBaseUrl(origin?: string): string {
-    if (!origin) return process.env.FRONTEND_URL!;
+    const configuredFrontendUrl = process.env.FRONTEND_URL!;
+    if (!origin) return configuredFrontendUrl;
 
     const allowedOrigins = [
-      process.env.FRONTEND_URL,
+      configuredFrontendUrl,
       'http://localhost:6274',
       'http://localhost:3000',
       'http://localhost:3001',
       'http://localhost:4200',
-      ...(process.env.MAIN_URL ? [process.env.MAIN_URL] : []),
-    ].filter(Boolean).map(o => o!.replace(/\/$/, ''));
+      process.env.MAIN_URL,
+    ].filter((url): url is string => Boolean(url));
 
     const normalized = origin.replace(/\/$/, '');
-    const matched = allowedOrigins.find((o) => o!.startsWith(normalized));
-    return matched ? matched : process.env.FRONTEND_URL!;
+    return allowedOrigins.find((url) => {
+      try {
+        return new URL(url).origin === normalized;
+      } catch {
+        return false;
+      }
+    })?.replace(/\/$/, '') ?? configuredFrontendUrl;
   }
 
-  private async withCallbackUrl<T>(callbackBaseUrl: string, fn: () => Promise<T>): Promise<T> {
-    const original = process.env.FRONTEND_URL;
-    process.env.FRONTEND_URL = callbackBaseUrl;
-    try {
-      return await fn();
-    } finally {
-      process.env.FRONTEND_URL = original;
-    }
-  }
   @Get('/')
   @ApiOkResponse({
     description: 'Returns all available social integrations',
   })
   async getIntegrations() {
-    if (!this._settingsService) throw new ServiceUnavailableException('USER_PROVIDER_POLICY_UNAVAILABLE');
-    const { allowedProviderIds } = await resolveUserProviderPolicy(
-      this._settingsService,
-      this._integrationManager.getAllowedSocialsIntegrations(),
-    );
+    const { allowedProviderIds } = await this.userProviderCatalog();
     const result = await this._integrationManager.getAllIntegrations(allowedProviderIds);
     return { ...result, allowedProviderIds };
   }
@@ -259,6 +306,7 @@ export class IntegrationsController {
       catch { /* Existing actors still report when creation entitlement is unavailable. */ }
       const result = await this._extensionNodes.report(org.id, user.id, nodeId, nodeToken, body, {
         canCreateChannels: maxChannels !== undefined, maxChannels,
+        allowedProviderIds: maxChannels !== undefined ? await this.extensionCreationPlatforms() : [],
       });
       const results = result && typeof result === 'object' && !Array.isArray(result) && 'results' in result && Array.isArray(result.results)
         ? result.results : [];
@@ -299,6 +347,7 @@ export class IntegrationsController {
     return this._integrationService.reportExtensionSession(org.id, body, {
       canCreateChannels,
       maxChannels,
+      allowedProviderIds: canCreateChannels ? await this.extensionCreationPlatforms() : [],
     });
   }
 
@@ -452,6 +501,11 @@ export class IntegrationsController {
     @GetUserFromRequest() user: User
   ) {
     await this.assertUnscopedChannelCreation(org, user, integration);
+    const refreshTarget = refresh
+      ? await this._integrationService.findOAuthRefreshTarget(org.id, integration, refresh)
+      : null;
+    if (refresh && !refreshTarget) throw new HttpException('INVALID_REFRESH_TARGET', 400);
+    if (!refreshTarget) await this.assertUserProviderAllowed(integration);
     if (
       !this._integrationManager
         .getAllowedSocialsIntegrations()
@@ -472,33 +526,23 @@ export class IntegrationsController {
         req.headers['origin'] as string | undefined
       );
 
-      const getExternalUrl = integrationProvider.externalUrl
-        ? {
-            ...(await integrationProvider.externalUrl(externalUrl)),
-            instanceUrl: externalUrl,
-          }
-        : undefined;
-
-      const { codeVerifier, state, url } =
-        await this.withCallbackUrl(callbackBaseUrl, () =>
-          integrationProvider.generateAuthUrl(getExternalUrl)
-        );
-
-      if (refresh) {
-        // The frontend may pass either the integration's primary key (id) or
-        // its internalId.  The /connect callback compares the value stored
-        // here against the provider's account id (internalId), so we must
-        // always store the internalId.
-        let refreshValue = refresh;
-        const existing =
-          await this._integrationService.getIntegrationById(
-            org.id,
-            refresh
-          );
-        if (existing?.internalId) {
-          refreshValue = existing.internalId;
+      const { codeVerifier, state, url, getExternalUrl } = await withOAuthCallbackOrigin(
+        callbackBaseUrl,
+        async () => {
+          const getExternalUrl = integrationProvider.externalUrl
+            ? { ...(await integrationProvider.externalUrl(externalUrl)), instanceUrl: externalUrl }
+            : undefined;
+          return { ...(await integrationProvider.generateAuthUrl(getExternalUrl)), getExternalUrl };
         }
-        await ioRedis.set(`refresh:${state}`, refreshValue, 'EX', 300);
+      );
+
+      if (refreshTarget) {
+        await ioRedis.set(`refresh:${state}`, JSON.stringify({
+          org: org.id,
+          provider: integration,
+          id: refreshTarget.id,
+          internalId: refreshTarget.internalId,
+        }), 'EX', 300);
       }
 
       if (onboarding === 'true') {
@@ -758,6 +802,22 @@ export class IntegrationsController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: IntegrationFunctionDto
   ): Promise<any> {
+    return this.runIntegrationFunction(org, body, 0);
+  }
+
+  private async runIntegrationFunction(
+    org: Organization,
+    body: IntegrationFunctionDto,
+    depth: number
+  ): Promise<any> {
+    // The refresh path re-invokes this method after rotating the token. Bound it
+    // so a provider that keeps raising RefreshToken cannot recurse forever.
+    if (depth > 2) {
+      throw new Error('Function refresh retry limit exceeded');
+    }
+    if (!IntegrationsController.ALLOWED_INTEGRATION_FUNCTIONS.has(body.name)) {
+      throw new Error('Function not allowed');
+    }
     const getIntegration = await this._integrationService.getIntegrationById(
       org.id,
       body.id
@@ -801,7 +861,7 @@ export class IntegrationsController {
             if (integrationProvider.refreshWait) {
               await timer(10000);
             }
-            return this.functionIntegration(org, body);
+            return this.runIntegrationFunction(org, body, depth + 1);
           }
 
           return false;
@@ -833,21 +893,15 @@ export class IntegrationsController {
     const integrationProvider =
       this._integrationManager.getSocialIntegration(integration);
 
-    // TEMP DIAGNOSTIC (Reddit connect debugging) — remove once resolved.
-    console.log(
-      `[connect] hit integration=${integration} state=${body?.state} hasCode=${!!body?.code} codeLen=${body?.code?.length ?? 0}`
-    );
-
     const getCodeVerifier = integrationProvider.customFields
       ? 'none'
       : await ioRedis.get(`login:${body.state}`);
     if (!getCodeVerifier) {
-      console.error(`[connect] INVALID STATE: no login:${body?.state} in redis`);
       throw new Error('Invalid state');
     }
 
-    if (!integrationProvider.customFields) {
-      await ioRedis.del(`login:${body.state}`);
+    if (!integrationProvider.customFields && !(await ioRedis.del(`login:${body.state}`))) {
+      throw new HttpException('Invalid state', 400);
     }
 
     const details = integrationProvider.externalUrl
@@ -858,10 +912,28 @@ export class IntegrationsController {
       await ioRedis.del(`external:${body.state}`);
     }
 
-    const refresh = await ioRedis.get(`refresh:${body.state}`);
-    if (refresh) {
+    const refreshState = await ioRedis.get(`refresh:${body.state}`);
+    let refreshTarget: { id: string; internalId: string; identityNamespace: string } | null = null;
+    if (refreshState) {
       await ioRedis.del(`refresh:${body.state}`);
+      let saved: { org?: string; provider?: string; id?: string; internalId?: string } | null;
+      try {
+        saved = JSON.parse(refreshState);
+      } catch {
+        saved = null;
+      }
+      if (saved?.org !== org.id || saved.provider !== integration || typeof saved.id !== 'string') {
+        throw new HttpException('INVALID_REFRESH_TARGET', 400);
+      }
+      const current = await this._integrationService.getIntegrationById(org.id, saved.id);
+      if (!current || current.deletedAt || current.inBetweenSteps || current.providerIdentifier !== integration || current.internalId !== saved.internalId) {
+        throw new HttpException('INVALID_REFRESH_TARGET', 400);
+      }
+      refreshTarget = current;
+    } else {
+      await this.assertUserProviderAllowed(integration);
     }
+    const refresh = refreshTarget?.internalId;
 
     const onboarding = await ioRedis.get(`onboarding:${body.state}`);
     if (onboarding) {
@@ -883,63 +955,35 @@ export class IntegrationsController {
       picture,
       username,
       additionalSettings,
-      // eslint-disable-next-line no-async-promise-executor
-    } = await new Promise<AuthTokenDetails>(async (res, rej) => {
-      try {
-        const auth = await this.withCallbackUrl(
-          callbackBaseUrl || process.env.FRONTEND_URL!,
-          () => integrationProvider.authenticate(
+    } = await withOAuthCallbackOrigin(
+      callbackBaseUrl || process.env.FRONTEND_URL!,
+      async (): Promise<AuthTokenDetails> => {
+        try {
+          const auth = await integrationProvider.authenticate(
             {
               code: body.code,
               codeVerifier: getCodeVerifier,
               refresh: body.refresh,
             },
             details ? JSON.parse(details) : undefined
-          )
-        );
-
-        if (typeof auth === 'string') {
-          return res({
-            error: auth,
-            accessToken: '',
-            id: '',
-            name: '',
-            picture: '',
-            username: '',
-            additionalSettings: [],
-          });
-        }
-
-        if (refresh && integrationProvider.reConnect) {
-          const newAuth = await integrationProvider.reConnect(
-            auth.id,
-            refresh,
-            auth.accessToken
           );
-          return res({ ...newAuth, refreshToken: body.refresh });
-        }
 
-        return res(auth);
-      } catch (err: any) {
-        // TEMP DIAGNOSTIC (Reddit connect debugging) — remove once resolved.
-        // BadBody/RefreshToken carry Reddit's raw response in err.details.
-        console.error(
-          `[connect:${integration}] authenticate threw:`,
-          'message=', JSON.stringify(err?.message),
-          'type=', err?.type,
-          'details=', JSON.stringify(err?.details)?.slice(0, 1500)
-        );
-        return res({
-          error: err?.message || 'Authentication failed',
-          accessToken: '',
-          id: '',
-          name: '',
-          picture: '',
-          username: '',
-          additionalSettings: [],
-        });
+          if (typeof auth !== 'string') {
+            if (refresh && integrationProvider.reConnect) {
+              const newAuth = await integrationProvider.reConnect(auth.id, refresh, auth.accessToken);
+              return { ...newAuth, refreshToken: auth.refreshToken, expiresIn: auth.expiresIn };
+            }
+            return auth;
+          }
+          return { error: auth, accessToken: '', id: '', name: '', picture: '', username: '', additionalSettings: [] };
+        } catch (err: unknown) {
+          return {
+            error: err instanceof Error ? err.message : 'Authentication failed',
+            accessToken: '', id: '', name: '', picture: '', username: '',
+          };
+        }
       }
-    });
+    );
 
     if (error) {
       throw new NotEnoughScopes(error);
@@ -951,9 +995,6 @@ export class IntegrationsController {
 
     if (refresh && (oauthSocialIdentity(integration, 'legacy', String(id))?.id ?? String(id)) !==
       (oauthSocialIdentity(integration, 'legacy', String(refresh))?.id ?? String(refresh))) {
-      console.error(
-        `[Refresh mismatch] provider=${integration}, oauth_id="${String(id)}", expected_internalId="${String(refresh)}", state=${body.state}`
-      );
       throw new NotEnoughScopes(
         'Please refresh the channel that needs to be refreshed'
       );
@@ -987,14 +1028,14 @@ export class IntegrationsController {
         validName.trim(),
         picture,
         'social',
-        String(id),
+        refreshTarget?.internalId ?? String(id),
         integration,
         accessToken,
         refreshToken,
         expiresIn,
         username,
         refresh ? false : integrationProvider.isBetweenSteps,
-        body.refresh,
+        refresh,
         +body.timezone,
         details
           ? AuthService.fixedEncryption(details)
@@ -1003,8 +1044,9 @@ export class IntegrationsController {
               Buffer.from(body.code, 'base64').toString()
             )
           : undefined,
-        'legacy',
-        (await this.controlled(org.id)) ? { maxChannels: await this._permissionsService.channelCreationLimit(org.id, user.id) } : undefined
+        refreshTarget?.identityNamespace ?? 'legacy',
+        !refreshTarget && (await this.controlled(org.id)) ? { maxChannels: await this._permissionsService.channelCreationLimit(org.id, user.id) } : undefined,
+        refreshTarget?.id
       );
 
     this._refreshIntegrationService
@@ -1071,6 +1113,10 @@ export class IntegrationsController {
     @Body() body: any,
     @GetOrgFromRequest() org: Organization
   ) {
+    const pending = await this._integrationService.getIntegrationById(org.id, id);
+    if (pending?.inBetweenSteps && !pending.deletedAt) {
+      await this.assertUserProviderAllowed(pending.providerIdentifier);
+    }
     return this._integrationService.saveProviderPage(org.id, id, body);
   }
 

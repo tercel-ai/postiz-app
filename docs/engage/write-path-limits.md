@@ -289,9 +289,11 @@ Billing was the wrong fix — a free scratchpad is the intended product semantic
   `draftsPerPlatformPerProjectMax` (project), both **per platform** for the same
   reason `priorityAccountsMax` is: a draft budget is spent per surface, and a
   flat total would mean adding a platform silently cut every other platform's
-  share. The effective ceiling is the per-platform number × the size of
-  `operation_plan.allowed_platforms` — the POST-domain allowlist, because a plan
-  generates drafts for exactly those platforms. Default 500/platform/project
+  share. The effective ceiling is the per-platform number × the size of the
+  global platform catalog (`providers.user_allowed_platforms`) — NOT
+  `operation_plan.allowed_platforms`, which only scopes plan generation, so
+  reading it here let a plan-scoping edit move every org's draft budget.
+  Empty/absent catalog → 8 platforms. Default 500/platform/project
   (8 platforms → 4,000) and 5,000/platform org-wide (→ 40,000), the same 10×
   org:project ratio the engage caps use.
 - **Route throttle.** `@Throttle({ limit: 300, ttl: 1h })`, generous because

@@ -250,6 +250,15 @@ Engage includes 5 core asynchronous workflows with **different trigger timings**
 | `ENGAGE_CHANNEL_SCAN_INTERVAL_HOURS` | `3` | Reddit monitored subreddit scan |
 | `ENGAGE_TRACKED_SCAN_INTERVAL_HOURS` | `3` | X tracked account scan |
 
+**Before deploying the split global platform catalog:** Explicitly save the
+intended provider IDs with `PUT /admin/settings/providers.user_allowed_platforms`.
+Review the list for the target environment before saving. The absence of a
+saved setting exposes every registered provider to the website, while a saved
+empty list closes every provider. After deployment, confirm `source: "global"`
+with the admin settings endpoint and compare the website-facing
+`GET /integrations` response's `allowedProviderIds` with the intended list.
+See the [admin settings contract](../admin-api.md#get-adminsettingskey).
+
 **Platform Kill Switches** (Optional `.env` config):
 
 X scanning on the **orchestrator (server) path** — `engageScanTickerWorkflow` →
@@ -261,13 +270,15 @@ which honours two env vars:
 | Variable | Default | Effect on X scanning (orchestrator path) |
 |---|---|---|
 | `ENGAGE_X_SCAN_ENABLED` | _unset_ → **enabled** | Set to the literal `false` to disable X (keyword bucket + tracked + X initial scan all skipped). Any other value, or unset, leaves X **enabled**. Opt-out, not opt-in. |
-| `ENGAGE_SUPPORTED_PLATFORMS` | _unset_ → `x,reddit` | Shared with the extension path. When set and it does **not** list `x` (e.g. `reddit`), X scanning is disabled on **both** the orchestrator and the extension. |
+| `ENGAGE_SUPPORTED_PLATFORMS` | _unset_ → `x,reddit` | Shared with the extension path, and consulted only when the global platform catalog (`providers.user_allowed_platforms`) is **absent/blank**. An explicitly saved catalog is authoritative: a saved `[]` (or a list sharing nothing with the scannable set) disables all scans, and does **not** fall back to this env var. When the effective list does **not** include `x` (e.g. `reddit`), X scanning is disabled on **both** the orchestrator and the extension. |
 
-X is OFF when **either** `ENGAGE_X_SCAN_ENABLED=false` **or**
-`ENGAGE_SUPPORTED_PLATFORMS` excludes `x`. With nothing set, X scans (default
-enabled) — chosen for backward compatibility so an upgrade never silently stops
-X. Reddit is unaffected by both switches. Changes require an orchestrator restart
-(or terminate + auto-restart of the ticker) to take effect.
+X is OFF when **either** `ENGAGE_X_SCAN_ENABLED=false` **or** the resolved
+allowlist excludes `x`. With nothing set, X scans (default enabled) — chosen for
+backward compatibility so an upgrade never silently stops X. Reddit is unaffected
+by `ENGAGE_X_SCAN_ENABLED`; it is gated by the resolved allowlist exactly like X.
+The global catalog is read at runtime (no restart needed); only
+`ENGAGE_X_SCAN_ENABLED` / `ENGAGE_SUPPORTED_PLATFORMS` changes require an
+orchestrator restart (or terminate + auto-restart of the ticker) to take effect.
 
 > Note: only the literal string `false` disables `ENGAGE_X_SCAN_ENABLED`; `0`,
 > `no`, `off` are treated as enabled. The extension used to carry its own

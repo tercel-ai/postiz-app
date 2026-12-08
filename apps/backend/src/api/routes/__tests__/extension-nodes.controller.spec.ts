@@ -101,14 +101,16 @@ describe('session report API compatibility', () => {
       check: vi.fn().mockResolvedValue({ can: () => true }),
     };
     const controller = new IntegrationsController(
-      {} as any,
+      { getAllowedSocialsIntegrations: () => ['x', 'reddit'] } as any,
       integrations as any,
       {} as any,
       {} as any,
       {} as any,
       {} as any,
       permissions as any,
-      nodes as any
+      nodes as any,
+      undefined,
+      { get: async () => ['reddit'] } as any
     );
     return { integrations, nodes, controller };
   }
@@ -145,7 +147,7 @@ describe('session report API compatibility', () => {
     expect(integrations.reportExtensionSession).toHaveBeenCalledWith(
       'org',
       payload,
-      { canCreateChannels: true }
+      { canCreateChannels: true, maxChannels: undefined, allowedProviderIds: ['reddit'] }
     );
   });
   it('uses node authentication for both verbs without touching legacy global sessions', async () => {

@@ -4782,28 +4782,49 @@ describe('EngageRepository.getOrgScanStatus', () => {
 
   // A status reader must not narrow to zero because a caller could not resolve
   // the allowlist (no scan-config service wired in, or the Settings read threw):
-  // an unresolvable gate degrades to the old, wider reading.
-  it('applies no platform gate when the allowlist is absent or empty', async () => {
-    for (const platforms of [undefined, []]) {
-      const {
-        repo,
-        channelFindMany,
-        trackedFindMany,
-        cursorFindMany,
-        keywordFindMany,
-      } = buildRepo();
-      channelFindMany.mockResolvedValue([]);
-      trackedFindMany.mockResolvedValue([]);
-      keywordFindMany.mockResolvedValue([{ keyword: 'ai' }]);
-      cursorFindMany.mockResolvedValue([]);
+  // an unresolvable gate degrades to the old, wider reading. An EXPLICIT `[]` is
+  // different — it is the operator saying "scan nothing" and must filter all
+  // platforms out.
+  it('applies no platform gate when the allowlist is absent', async () => {
+    const {
+      repo,
+      channelFindMany,
+      trackedFindMany,
+      cursorFindMany,
+      keywordFindMany,
+    } = buildRepo();
+    channelFindMany.mockResolvedValue([]);
+    trackedFindMany.mockResolvedValue([]);
+    keywordFindMany.mockResolvedValue([{ keyword: 'ai' }]);
+    cursorFindMany.mockResolvedValue([]);
 
-      await repo.getOrgScanStatus('org1', 24, platforms);
+    await repo.getOrgScanStatus('org1', 24, undefined);
 
-      const kwCall = cursorFindMany.mock.calls.find(
-        ([args]: any) => args?.where?.scanType === 'keyword'
-      );
-      expect(kwCall?.[0].where.platform).toBeUndefined();
-    }
+    const kwCall = cursorFindMany.mock.calls.find(
+      ([args]: any) => args?.where?.scanType === 'keyword'
+    );
+    expect(kwCall?.[0].where.platform).toBeUndefined();
+  });
+
+  it('treats an explicit empty allowlist as "scan nothing"', async () => {
+    const {
+      repo,
+      channelFindMany,
+      trackedFindMany,
+      cursorFindMany,
+      keywordFindMany,
+    } = buildRepo();
+    channelFindMany.mockResolvedValue([]);
+    trackedFindMany.mockResolvedValue([]);
+    keywordFindMany.mockResolvedValue([{ keyword: 'ai' }]);
+    cursorFindMany.mockResolvedValue([]);
+
+    await repo.getOrgScanStatus('org1', 24, []);
+
+    const kwCall = cursorFindMany.mock.calls.find(
+      ([args]: any) => args?.where?.scanType === 'keyword'
+    );
+    expect(kwCall?.[0].where.platform).toEqual({ in: [] });
   });
 
   // These decorate each keyword / channel / account on /engage/config with its

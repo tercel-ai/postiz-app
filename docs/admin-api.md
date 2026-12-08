@@ -73,6 +73,25 @@ Response: `{ "key": "my_key", "value": ... }`
 
 Returns 404 if key doesn't exist.
 
+**Exception — `providers.user_allowed_platforms`:** this key has its own resolved
+contract and never 404s. It returns the effective catalog and its source:
+
+```json
+{ "key": "providers.user_allowed_platforms", "source": "default", "value": ["x", "reddit", "linkedin"] }
+```
+
+- `source: "default"` — never saved; `value` is every registered provider.
+- `source: "global"` — explicitly saved; `value` is the stored catalog
+  (`[]` means every provider is closed).
+- `source: "legacy"` — only returned by older backends (the pre-split
+  `operation_plan.allowed_platforms` fallback); clients should tolerate it for
+  one release during a rolling deploy.
+
+On `PUT`, `value` must be an array of registered provider identifiers. Anything
+else (non-array, non-string entries, unknown identifiers) returns
+`400 INVALID_USER_PROVIDER_ALLOWLIST`. Duplicate identifiers are deduplicated
+before storage. This key is independent of `operation_plan.allowed_platforms`.
+
 #### POST /admin/settings
 
 Create a new setting. Returns 409 if key already exists.
@@ -277,7 +296,7 @@ Each orphan carries a `reason`:
 | `reason` | Cause |
 | --- | --- |
 | `null-project` | the unit belongs to the legacy null-project config that `253cce37` excluded from all scan operations; every one of those cursors froze on the day it shipped |
-| `platform-disabled` | the platform is not in the resolved scan allowlist (`ENGAGE_SUPPORTED_PLATFORMS` / the operation-plan allowlist), so the unit is never enumerated |
+| `platform-disabled` | the platform is not in the resolved scan allowlist (`providers.user_allowed_platforms` ∩ scannable, else `ENGAGE_SUPPORTED_PLATFORMS`), so the unit is never enumerated |
 | `unit-removed` | the keyword / channel / tracked account was deleted or disabled |
 
 Each orphan also carries `sweepable`, and `summary.sweepableCount` counts them.

@@ -415,7 +415,7 @@ export class ExtensionNodeService {
     id: string | undefined,
     token: string | undefined,
     body: ExtensionSessionReportDto,
-    creation: { canCreateChannels?: boolean; maxChannels?: number | null } = {}
+    creation: { canCreateChannels?: boolean; maxChannels?: number | null; allowedProviderIds?: readonly string[] } = {}
   ) {
     if (!Number.isSafeInteger(body.reportSequence) || body.reportSequence! < 1)
       throw new BadRequestException('REPORT_SEQUENCE_REQUIRED');
@@ -564,7 +564,8 @@ export class ExtensionNodeService {
           const identityService = new SocialAccountIdentityService(this.db);
           const options = {
             source: 'EXTENSION' as const,
-            canCreate: creation.canCreateChannels === true,
+            canCreate: creation.canCreateChannels === true &&
+              (creation.allowedProviderIds?.includes(observationProvider(entry)) ?? true),
             maxChannels: creation.maxChannels,
             handle: entry.handle,
             name: entry.name,

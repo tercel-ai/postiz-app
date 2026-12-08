@@ -946,18 +946,36 @@ type check retained the staged baseline's 22 diagnostics with no additions. The
 original staged diff was unchanged; only these lock/test/documentation follow-ups
 were left unstaged. Every generated test database was removed.
 
-# User-facing provider catalog
+# Global platform catalog
 
-`providers.user_allowed_platforms` is a global Settings override for the user
-catalog returned by `GET /integrations`. A stored empty array hides every
-provider. An absent override reads `operation_plan.allowed_platforms`; an empty
-legacy value keeps the unrestricted catalog. Management reads the effective
-array and its source from the existing admin settings endpoint. Each setting is
-saved independently. The fallback reads the legacy allowlist only until an
-explicit user catalog is saved. Saving publishing cadence writes the platform
-allowlist only if the administrator edited that control. Operation-plan, scan
-and draft quota continue using their own allowlist and its existing empty
-value semantics.
+`providers.user_allowed_platforms` is the ONE global platform catalog, and the
+only list read by everything that is NOT the operation-plan generator:
+
+| Consumer | Resolution |
+|---|---|
+| User integration catalog (`GET /integrations`) | catalog ∩ registered providers; absent = every provider; stored `[]` hides every provider |
+| Engage scan platform allowlist (`EngageScanConfigService.getSupportedScanPlatforms`) | catalog ∩ `SCANNABLE_PLATFORMS`; **absent** → `ENGAGE_SUPPORTED_PLATFORMS` → `x,reddit`; **explicitly stored `[]`** (or a list sharing nothing with the scannable set) → scan nothing |
+| Per-platform draft caps multiplier (`PostPlanLimitsService.resolveDraftLimits`) | catalog size; empty/absent → `DEFAULT_DRAFT_PLATFORM_COUNT` (8), never zero (draft quota keeps a floor so existing drafts stay manageable) |
+
+`operation_plan.allowed_platforms` scopes ONLY the platforms a generated plan may
+target (create-time gate + the plan-creation picker). It is no longer read by the
+catalog, scan or draft-quota paths, so narrowing plan platforms — e.g. removing a
+video-only provider the generator cannot produce for — cannot hide providers from
+users, stop scanning, or move a draft budget. The `aisee-app` non-plan surfaces
+(Calendar channel filter, Automation publishing/reply pickers, Engage Signal Feed
+and Sent Replies filters) read the same global catalog via `GET /integrations`
+(`allowedProviderIds`). Management reads the effective catalog and its `source`
+(`global` = explicitly saved, `default` = never saved) from the existing admin
+settings endpoint; each setting is saved independently, and saving publishing
+cadence writes the operation-plan allowlist only if the administrator edited that
+control.
+
+Existing global catalogs are retained as-is. The catalog gates new OAuth
+connections, pending page selection and new extension-linked accounts (including
+restores), not reports for active linked accounts or existing send executions.
+OAuth reauthorization of a linked account uses the verified target in server-side
+state and cannot create or restore an account. No settings migration is applied.
+See [the Integration API contract](./multi-node-sending-api-ownership.md#integration-catalog-and-account-connection) for rollout details.
 
 # Toutiao account discovery
 

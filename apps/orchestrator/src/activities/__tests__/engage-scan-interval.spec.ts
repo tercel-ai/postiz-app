@@ -261,13 +261,29 @@ describe('xScanEnabled (X kill switch)', () => {
     });
 
     it('honours a resolved allowlist argument over the env var', () => {
-      // Simulates settings.operation_plan.allowed_platforms winning: env still lists
+      // Simulates settings.providers.user_allowed_platforms winning: env still lists
       // x, but the resolved allowlist (passed in) does not → X disabled.
       allowServerXApi();
       delete process.env.ENGAGE_X_SCAN_ENABLED;
       process.env.ENGAGE_SUPPORTED_PLATFORMS = 'x,reddit';
       expect(xScanEnabled(['reddit', 'linkedin'])).toBe(false);
       expect(xScanEnabled(['x', 'reddit'])).toBe(true);
+    });
+
+    it('treats an explicit empty resolved allowlist as OFF (never unrestricted)', () => {
+      // `[]` is authoritative "scan nothing"; it must not fall through to the
+      // env allowlist and silently re-enable X.
+      allowServerXApi();
+      delete process.env.ENGAGE_X_SCAN_ENABLED;
+      process.env.ENGAGE_SUPPORTED_PLATFORMS = 'x,reddit';
+      expect(xScanEnabled([])).toBe(false);
+    });
+
+    it('matches x case-insensitively inside a resolved allowlist', () => {
+      allowServerXApi();
+      delete process.env.ENGAGE_X_SCAN_ENABLED;
+      delete process.env.ENGAGE_SUPPORTED_PLATFORMS;
+      expect(xScanEnabled([' X ', 'reddit'])).toBe(true);
     });
 
     it('explicit ENGAGE_X_SCAN_ENABLED=false still wins over a resolved allowlist with x', () => {

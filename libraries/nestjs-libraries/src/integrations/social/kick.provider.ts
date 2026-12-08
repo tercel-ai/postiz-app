@@ -1,3 +1,4 @@
+import { oauthCallbackOrigin } from './oauth-callback-context';
 import {
   AuthTokenDetails,
   PostDetails,
@@ -71,7 +72,7 @@ export class KickProvider extends SocialAbstract implements SocialProvider {
     const state = makeId(32);
     const { codeVerifier, codeChallenge } = this.generatePKCE();
 
-    const redirectUri = `${process.env.FRONTEND_URL}/integrations/social/kick`;
+    const redirectUri = `${oauthCallbackOrigin()}/integrations/social/kick`;
 
     const url =
       `https://id.kick.com/oauth/authorize` +
@@ -95,7 +96,7 @@ export class KickProvider extends SocialAbstract implements SocialProvider {
     codeVerifier: string;
     refresh?: string;
   }) {
-    const redirectUri = `${process.env.FRONTEND_URL}/integrations/social/kick${
+    const redirectUri = `${oauthCallbackOrigin()}/integrations/social/kick${
       params.refresh ? `?refresh=${params.refresh}` : ''
     }`;
 

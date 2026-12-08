@@ -1,3 +1,4 @@
+import { oauthCallbackOrigin } from './oauth-callback-context';
 import {
   AuthTokenDetails,
   PostDetails,
@@ -56,7 +57,7 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
   async generateAuthUrl() {
     const state = makeId(32);
 
-    const redirectUri = `${process.env.FRONTEND_URL}/integrations/social/twitch`;
+    const redirectUri = `${oauthCallbackOrigin()}/integrations/social/twitch`;
 
     const url =
       `https://id.twitch.tv/oauth2/authorize` +
@@ -78,7 +79,7 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
     codeVerifier: string;
     refresh?: string;
   }) {
-    const redirectUri = `${process.env.FRONTEND_URL}/integrations/social/twitch${
+    const redirectUri = `${oauthCallbackOrigin()}/integrations/social/twitch${
       params.refresh ? `?refresh=${params.refresh}` : ''
     }`;
 

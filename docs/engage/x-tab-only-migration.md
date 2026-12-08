@@ -82,7 +82,7 @@ cutting all five at once.
       paths (`pack-ext:prod` reads `scripts/env/prod.env`; `build:prod` does
       not). X now follows the same contract as every other session-driven
       platform — **a leased task IS the authorization to run it** — governed by
-      `settings.operation_plan.allowed_platforms` / `ENGAGE_SUPPORTED_PLATFORMS`.
+      `settings.providers.user_allowed_platforms` / `ENGAGE_SUPPORTED_PLATFORMS`.
       Requires one more extension release to reach existing installs; after
       that, X is a runtime toggle.
 

@@ -703,21 +703,23 @@ export class EngageService implements OnApplicationBootstrap {
    * this file.
    */
   /**
-   * The live scan-platform allowlist (settings.operation_plan.allowed_platforms
-   * || ENGAGE_SUPPORTED_PLATFORMS), as EngageScanTasksService resolves it for
-   * unit enumeration. Handed to the scan-status readers so they report the same
-   * set the scan loop actually works on.
+   * The live scan-platform allowlist (settings.providers.user_allowed_platforms;
+   * absent → ENGAGE_SUPPORTED_PLATFORMS), as EngageScanTasksService resolves it
+   * for unit enumeration. Handed to the scan-status readers so they report the
+   * same set the scan loop actually works on.
    *
-   * Returns undefined rather than [] when it cannot be resolved (`_scanConfig`
+   * Returns undefined rather than [] ONLY when it cannot be resolved (`_scanConfig`
    * not wired in, or the Settings read threw): the callers treat undefined as
    * "no platform gate", so a wiring gap degrades to the old, wider reading
-   * instead of silently reporting that nothing is scheduled.
+   * instead of silently reporting that nothing is scheduled. An authoritative
+   * `[]` (operator saved an empty catalog) is passed through and gates everything
+   * out.
    */
   private async _resolveScanPlatforms(): Promise<string[] | undefined> {
     if (!this._scanConfig?.getSupportedScanPlatforms) return undefined;
     try {
       const resolved = await this._scanConfig.getSupportedScanPlatforms();
-      return resolved?.length ? [...resolved] : undefined;
+      return Array.isArray(resolved) ? [...resolved] : undefined;
     } catch (err) {
       this.logger.warn(
         `Scan platform resolution failed; reporting scan status ungated: ${
@@ -774,10 +776,16 @@ export class EngageService implements OnApplicationBootstrap {
             (p): p is string => typeof p === 'string' && p.trim().length > 0
           )
         : [];
+      // `SettingsService.get` returns null on a missing key, and `Number(null)`
+      // is 0 — which would pass Number.isFinite and cap every plan at zero days.
+      // Only an actual positive number may override the default.
+      const maxDaysValue =
+        maxDays === null || maxDays === undefined ? NaN : Number(maxDays);
       return {
-        maxDurationDays: Number.isFinite(Number(maxDays))
-          ? Number(maxDays)
-          : fallback.maxDurationDays,
+        maxDurationDays:
+          Number.isFinite(maxDaysValue) && maxDaysValue > 0
+            ? maxDaysValue
+            : fallback.maxDurationDays,
         allowedPlatforms: allowlist,
       };
     } catch (err) {

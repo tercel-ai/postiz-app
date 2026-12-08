@@ -34,7 +34,7 @@ function fixture() {
   const report = (
     id = 'node-a',
     patch = {},
-    creation = { canCreateChannels: true, maxChannels: 2 }
+    creation: Parameters<ExtensionNodeService['report']>[5] = { canCreateChannels: true, maxChannels: 2 }
   ) =>
     service.report(
       'org',
@@ -66,6 +66,21 @@ function fixture() {
   return { db, service, report };
 }
 describe('terminal identity synchronization', () => {
+  it('applies the catalog only to creation, without blocking existing actor verification', async () => {
+    const f = fixture();
+    const closed = { canCreateChannels: true, maxChannels: 2, allowedProviderIds: [] };
+    const rejected = await f.report('node-a', {}, closed);
+    expect(rejected.results[0]).toMatchObject({ integrationId: null, blockCode: 'ACCOUNT_CREATION_NOT_ALLOWED' });
+    expect(f.db.rows('integration')).toHaveLength(0);
+
+    const created = await f.report('node-a', {}, { ...closed, allowedProviderIds: ['x'] });
+    const integrationId = created.results[0].integrationId;
+    expect(integrationId).toBeTruthy();
+
+    const verified = await f.report('node-b', {}, closed);
+    expect(verified.results[0]).toMatchObject({ integrationId, verificationStatus: 'VERIFIED' });
+    expect(f.db.rows('integration')).toHaveLength(1);
+  });
   it.each([
     { platform: 'youtube', id: 'UC1234567890123456789012', identityNamespace: 'youtube.channel_id', handle: 'tercelyi', evidenceKind: 'LIVE_PAGE_ACTOR' },
     { platform: 'x', id: '123', identityNamespace: 'x.rest_id', handle: 'alice', evidenceKind: 'LIVE_COOKIE_ID' },
