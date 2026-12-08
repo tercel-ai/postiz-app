@@ -250,6 +250,15 @@ Engage includes 5 core asynchronous workflows with **different trigger timings**
 | `ENGAGE_CHANNEL_SCAN_INTERVAL_HOURS` | `3` | Reddit monitored subreddit scan |
 | `ENGAGE_TRACKED_SCAN_INTERVAL_HOURS` | `3` | X tracked account scan |
 
+**Before deploying the split global platform catalog:** Explicitly save the
+intended provider IDs with `PUT /admin/settings/providers.user_allowed_platforms`.
+Review the list for the target environment before saving. The absence of a
+saved setting exposes every registered provider to the website, while a saved
+empty list closes every provider. After deployment, confirm `source: "global"`
+with the admin settings endpoint and compare the website-facing
+`GET /integrations` response's `allowedProviderIds` with the intended list.
+See the [admin settings contract](../admin-api.md#get-adminsettingskey).
+
 **Platform Kill Switches** (Optional `.env` config):
 
 X scanning on the **orchestrator (server) path** — `engageScanTickerWorkflow` →
