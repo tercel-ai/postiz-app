@@ -1,7 +1,9 @@
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
-import type { ScanPlatform } from '@gitroom/nestjs-libraries/engage/engage-scan-config.service';
+import type { CONTROLLED_REPLY_PLATFORMS } from '@gitroom/nestjs-libraries/extension/controlled-platforms';
+
+type ReplyPlatform = typeof CONTROLLED_REPLY_PLATFORMS[number];
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -97,7 +99,7 @@ export const DEFAULT_REPLY_DAILY_LIMIT = 4;
  * these numbers is the likeliest way to lose one. There is no account-age
  * signal in the model yet; when there is, these should scale with it.
  */
-export const PLATFORM_REPLY_RISK_CEILING: Record<ScanPlatform, number> = {
+export const PLATFORM_REPLY_RISK_CEILING: Record<ReplyPlatform, number> = {
   x: 30,
   reddit: 25,
   linkedin: 25,
@@ -203,7 +205,7 @@ export const MAX_REPLY_DAILY_CEILING = 100;
 // only runs that way — engage must never import from operation-plan, see the
 // note in engage-scan-config.service.ts).
 //
-// Keyed by ScanPlatform (the engage CAPABILITY list) and declared as a total
+// Keyed by the browser reply capability list and declared as a total
 // Record, not a partial map: adding a platform there fails the build here until
 // it is given a reply volume, instead of silently letting that platform reply
 // without a bound. A platform outside the union has no scanner, therefore no
@@ -232,7 +234,7 @@ export const MAX_REPLY_DAILY_CEILING = 100;
 // the plan gate enforces on `targetRepliesPerDay`, so a loose number here has
 // nothing downstream to catch it.
 export type ReplyVolume = { typical: string; max: number; why: string };
-export const OPERATION_PLAN_REPLY_VOLUME: Record<ScanPlatform, ReplyVolume> = {
+export const OPERATION_PLAN_REPLY_VOLUME: Record<ReplyPlatform, ReplyVolume> = {
   x: {
     typical: '3-4',
     max: 4,

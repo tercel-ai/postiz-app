@@ -65,6 +65,26 @@ const USER = { id: 'user1' } as any;
 const BODY = { strategy: 'EXPERT_ANSWER', brandStrength: 1, outputLength: 260 } as any;
 
 describe('EngageController.generateReferencePost', () => {
+  it('returns HTTP 400 as JSON when a YouTube reference has no valid target', async () => {
+    const error = { code: 'reference_post_target_required', message: 'Choose a text-post platform.' };
+    const { controller } = build({
+      generateReferencePost: vi.fn(async () => { throw new BadRequestException(error); }),
+    });
+    const { res, frames } = makeRes();
+    res.status = vi.fn(() => res);
+    res.type = vi.fn(() => res);
+    res.json = vi.fn(() => res.end());
+    const { req } = makeReq();
+
+    await controller.generateReferencePost(ORG, USER, 'opp1', BODY, req, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.type).toHaveBeenCalledWith('application/json');
+    expect(res.json).toHaveBeenCalledWith(error);
+    expect(frames).toEqual([]);
+    expect(res.end).toHaveBeenCalledTimes(1);
+  });
+
   it('streams the generated text + postId then [DONE] on success', async () => {
     const { controller } = build();
     const { res, frames } = makeRes();

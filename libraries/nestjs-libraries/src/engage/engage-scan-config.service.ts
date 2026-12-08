@@ -48,6 +48,7 @@ export interface ScanFreshnessHours {
   medium: number;
   quora: number;
   toutiao: number;
+  youtube: number;
 }
 export const DEFAULT_SCAN_FRESHNESS_HOURS: ScanFreshnessHours = {
   x: 24,
@@ -58,6 +59,7 @@ export const DEFAULT_SCAN_FRESHNESS_HOURS: ScanFreshnessHours = {
   medium: 24,
   quora: 24,
   toutiao: 24,
+  youtube: 168,
 };
 
 // Per-call page size for X keyword scans (X `max_results`). Resolution order:
@@ -132,6 +134,7 @@ export const DEFAULT_OPPORTUNITY_TTL_DAYS_BY_PLATFORM: OpportunityTtlDays = {
   medium: 30,
   quora: 30,
   toutiao: 14,
+  youtube: 14,
 };
 
 /**
@@ -230,7 +233,8 @@ export type ScanPlatform =
   | 'hackernews'
   | 'medium'
   | 'quora'
-  | 'toutiao';
+  | 'toutiao'
+  | 'youtube';
 export type ScanPhase = 'initial' | 'incremental';
 export type ScanPath = 'workflow' | 'extension';
 
@@ -259,6 +263,7 @@ export const SCANNABLE_PLATFORMS: readonly ScanPlatform[] = [
   'medium',
   'quora',
   'toutiao',
+  'youtube',
 ];
 
 /**
@@ -288,6 +293,7 @@ export const PLATFORM_HOSTS: Record<ScanPlatform, readonly string[]> = {
   medium: ['medium.com'],
   quora: ['quora.com'],
   toutiao: ['toutiao.com'],
+  youtube: ['youtube.com', 'youtu.be'],
 };
 
 /**
@@ -420,6 +426,10 @@ export const DEFAULT_SCAN_PACING: EngageScanPacing = {
       initial: { maxPages: 1, pageSize: 20, pageDelayMs: 1500, jitterMs: 600 },
       incremental: { maxPages: 1, pageSize: 20, pageDelayMs: 1500, jitterMs: 600 },
     },
+    youtube: {
+      initial: { maxPages: 1, pageSize: 20, pageDelayMs: 1500, jitterMs: 600 },
+      incremental: { maxPages: 1, pageSize: 20, pageDelayMs: 1500, jitterMs: 600 },
+    },
     toutiao: {
       initial: { maxPages: 1, pageSize: 10, pageDelayMs: 1500, jitterMs: 600 },
       incremental: { maxPages: 1, pageSize: 10, pageDelayMs: 1500, jitterMs: 600 },
@@ -460,6 +470,10 @@ export const DEFAULT_SCAN_PACING: EngageScanPacing = {
     quora: {
       initial: { maxPages: 1, pageSize: 20, pageDelayMs: 8000, jitterMs: 60000 },
       incremental: { maxPages: 1, pageSize: 20, pageDelayMs: 8000, jitterMs: 60000 },
+    },
+    youtube: {
+      initial: { maxPages: 1, pageSize: 20, pageDelayMs: 1500, jitterMs: 600 },
+      incremental: { maxPages: 1, pageSize: 20, pageDelayMs: 1500, jitterMs: 600 },
     },
     toutiao: {
       initial: { maxPages: 1, pageSize: 10, pageDelayMs: 8000, jitterMs: 60000 },

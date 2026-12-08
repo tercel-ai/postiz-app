@@ -27,7 +27,7 @@ import { IsReplyPolicyMap } from '@gitroom/nestjs-libraries/engage/reply-policy.
 import { Transform, Type } from 'class-transformer';
 import { OmitType, PickType } from '@nestjs/swagger';
 import { EngageOpportunityStatus } from '@prisma/client';
-import { SCANNABLE_PLATFORMS } from '@gitroom/nestjs-libraries/engage/engage-scan-config.service';
+import { CONTROLLED_REPLY_PLATFORMS } from '@gitroom/nestjs-libraries/extension/controlled-platforms';
 
 // @IsIn rejects values missing here at the controller boundary (400) before
 // either generator service sees them. Two prompt maps key off this list:
@@ -1323,15 +1323,10 @@ export class GenerateReferencePostDto {
   // Which platform the generated post is WRITTEN FOR. Omitted → the
   // opportunity's own platform, which is what this endpoint always did.
   //
-  // Constrained to SCANNABLE_PLATFORMS rather than the ~30 providers the app
-  // can publish to: those seven are the platforms Engage has a scanner (and
-  // therefore opportunities) for, so they are the vocabulary every other
-  // engage field already speaks. Sourced from that one exported list, never a
-  // literal copy — a platform added there must not need a second edit here to
-  // become a valid target.
+  // These browser reply platforms have text-generation rules for reference posts.
   @IsOptional()
   @IsString()
-  @IsIn(SCANNABLE_PLATFORMS as readonly string[])
+  @IsIn(CONTROLLED_REPLY_PLATFORMS as readonly string[])
   targetPlatform?: string;
 
   // The community a post is submitted INTO, where the target platform has one

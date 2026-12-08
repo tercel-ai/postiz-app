@@ -1806,7 +1806,7 @@ Generates AND saves a normal calendar **Post** inspired by an opportunity's cont
 
 ### POST `/api/engage/opportunities/:id/generate-post`
 
-Stream an AI-generated **original** post via SSE (`text/event-stream`) and persist it as an account-less **DRAFT** `Post` in one call — there is no separate save step (see the design-revision note at the top of `docs/engage/reference-post-generation.md` for why: unlike `/save-draft`, this feature has no "fully hand-typed, AI never involved" case to decouple generation from). No `integrationId` in the request — the caller names the platform to write for directly (`targetPlatform`) rather than resolving it from one of their accounts. Omitting it keeps the original behaviour: the post is written for the reference opportunity's own platform (`opportunity.platform`). Creative controls mirror `GenerateDraftDto` (`/draft`'s own body), not a bespoke shape — see `docs/engage/reference-post-generation.md` §6 for why the prompt *text* per strategy is still its own reworded set even though the field names match.
+Stream an AI-generated **original** post via SSE (`text/event-stream`) and persist it as an account-less **DRAFT** `Post` in one call — there is no separate save step (see the design-revision note at the top of `docs/engage/reference-post-generation.md` for why: unlike `/save-draft`, this feature has no "fully hand-typed, AI never involved" case to decouple generation from). No `integrationId` in the request — the caller names the platform to write for directly (`targetPlatform`) rather than resolving it from one of their accounts. Omitting it writes for the reference opportunity's own platform (`opportunity.platform`). For YouTube references, choose a supported text-post target explicitly. If the effective target is YouTube, the API returns HTTP 400 with code `reference_post_target_required` before generation, draft creation or billing. Creative controls mirror `GenerateDraftDto` (`/draft`'s own body), not a bespoke shape — see `docs/engage/reference-post-generation.md` §6 for why the prompt *text* per strategy is still its own reworded set even though the field names match.
 
 Stored as a normal `Post` with `source='calendar'` (behaves exactly like any other calendar post — publish queue, dashboard analytics, billing), `state='DRAFT'`, no bound `integrationId` (`providerIdentifier` set to the resolved TARGET platform instead — `targetPlatform` when the caller names one, otherwise the opportunity's own), `referenceOpportunityId` set to the opportunity id, plus a content snapshot merged into `settings.referenceOpportunity` (the opportunity itself can be deleted or its content can drift later; the snapshot is what survives). **No** `EngageSentReply` is created and the opportunity is **not** claimed. Picking which account to publish through, further edits, and scheduling/publishing all happen afterward through the **generic** `POST /api/posts/` edit flow (re-post with the same `group`) — exactly like any other draft already in the calendar.
 
@@ -1822,7 +1822,7 @@ Listing them back: `GET /api/posts` and `GET /api/posts/list` (and `/posts/list/
 | `outputLength` | `integer` (≥ 2) | — | Recognized single-post picker value sets the inclusive maximum, with the previous bound as a suggested minimum. Threads and other numeric values use the existing generation targets |
 | `maxWeighted` | `integer` (280–25000) | — | **X targets only.** Weighted generation ceiling. The website passes 4000 for its long-form picker. Omitted → 280 |
 | `projectId` | `string` | — | Optional project scope |
-| `targetPlatform` | `string` (one of `SCANNABLE_PLATFORMS` — `x`, `reddit`, `linkedin`, `devto`, `hackernews`, `medium`, `quora`) | — | The platform the post is **written for**. Omitted ⇒ the opportunity's own platform, which is what this endpoint always did. Supplied ⇒ a cross-platform generation: the character budget, the format rules and the house style all come from the TARGET, while the opportunity stays the reference. `providerIdentifier` on the saved draft is the target. See `reference-post-generation.md` §6.4 |
+| `targetPlatform` | `string` (one of `x`, `reddit`, `linkedin`, `devto`, `hackernews`, `medium`, `quora`, `toutiao`) | — | The platform the post is **written for**. Omitted ⇒ the opportunity's own platform. YouTube references require an explicit target. Supplied ⇒ a cross-platform generation: the character budget, the format rules and the house style all come from the TARGET, while the opportunity stays the reference. `providerIdentifier` on the saved draft is the target. See `reference-post-generation.md` §6.4 |
 | `targetChannel` | `string` (bare subreddit name, 3–21 of `[a-z0-9_]`, no `r/`) | — | The community a `targetPlatform: 'reddit'` post is submitted into; ignored for every other target. **Required in practice when the opportunity is not itself a reddit post** — a reddit→reddit generation reuses the subreddit the scanner recorded, but nothing in an X or LinkedIn opportunity implies one, so without it the request is refused rather than guessing a community. See `reference-post-generation.md` §6.4 for the full three-source resolution order |
 | `sourceAdaptation` | `PRESERVE_STRUCTURE` \| `REFRAME` \| `FRESH_ANGLE` | — | How closely the post may follow the reference. Default `REFRAME`. Orthogonal to `strategy` (which picks the voice) — see the table below |
 | `includeReferenceMedia` | `boolean` | — | Opt-in (default `false`): re-host the reference's own images/video onto the generated post. Unlike the text, media is reused as-is — see `reference-post-generation.md` §6.1 |
@@ -2058,6 +2058,10 @@ degrades to a single post and reports it in the response.
 ```
 
 **Response** `200 OK` — Returns `EngageSentReply`
+
+For an actionable YouTube opportunity, this endpoint returns `400 Bad Request`
+in either sending mode, even when the request omits the reply URL. It rejects
+the request before claiming the opportunity or recording a reply.
 
 > After calling this endpoint, the record enters the Sent list with status "⚠ No reply URL submitted" until the URL is provided.
 
@@ -2890,3 +2894,17 @@ For first admission, the stored organization/project opportunity state must be N
 `RECONCILING`, unknown segments, confirmed partial work, active executions and all statuses other than a definite final failure prohibit retry. A safe retry uses the same intent/root and re-checks project activation and membership. Account changes and rescheduling of already queued controlled content remain unavailable: expose `SEND_INTENT_IMMUTABLE` / `SEND_INTENT_REQUIRES_CONTROLLED_RESCHEDULE` and preserve the original task rather than canceling/recreating it.
 
 The legacy `PATCH /engage/sent/:id` editor now rejects controlled replies with `SEND_INTENT_IMMUTABLE`, including metadata-only edits. Its transactional Post write also predicates on organization, QUEUE state, no intent and a legacy protocol so concurrent enrollment cannot bypass the initial check; a lost write race returns `SEND_REPLY_CHANGED`. Reading a controlled thread segment returns the intent's canonical root identity and root revisions in `sending`.
+
+### YouTube keyword scan
+
+The extension sends `youtubeSearch=true` on `POST /engage/scan-tasks/ingest`
+to advertise support for YouTube keyword tasks. The backend still requires
+YouTube to be in the resolved scan allowlist, returned as `scanPlatforms` by
+`GET /engage/config`. Clients without the flag continue
+to claim their existing platforms. YouTube has no channel or tracked-account
+scan units. A claimed task uses the usual rotating lease and normalized ingest
+body, with the same quota, keyword matching, scoring, expiry and deduplication
+as other keyword scans. This scan path only collects public video results. A
+failed YouTube search does not submit a completion or advance the cursor. Its
+lease expires normally while the extension continues claiming other due work
+within the same bounded run.

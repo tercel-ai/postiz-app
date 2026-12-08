@@ -36,6 +36,7 @@ describe('EngageService reply pacing gate (§6/§6.1)', () => {
     const createManualXPost = vi.fn(async () => ({ id: 'manual-post-1' }));
 
     const engageRepository = {
+      getOpportunityForReply: vi.fn(async () => ({ platform: 'x' })),
       claimOpportunityForReply: claim,
       releaseOpportunityClaim: releaseClaim,
       deletePostById: vi.fn(async () => undefined),

@@ -10,6 +10,7 @@ import { EngageService } from '../engage.service';
 describe('EngageService.confirmManualReply — URL verification gating', () => {
   const org = { id: 'org-1' } as any;
 
+  let getOpportunityForReply: ReturnType<typeof vi.fn>;
   let claim: ReturnType<typeof vi.fn>;
   let createX: ReturnType<typeof vi.fn>;
   let createReddit: ReturnType<typeof vi.fn>;
@@ -22,6 +23,7 @@ describe('EngageService.confirmManualReply — URL verification gating', () => {
   const flush = () => new Promise((r) => setImmediate(r));
 
   beforeEach(() => {
+    getOpportunityForReply = vi.fn(async () => ({ platform: 'x' }));
     claim = vi.fn(async () => ({ opp: { platform: 'x', externalPostId: 't1' }, priorStatus: 'NEW' }));
     createX = vi.fn(async () => ({ id: 'post-1' }));
     createReddit = vi.fn(async () => ({ id: 'post-1' }));
@@ -31,6 +33,7 @@ describe('EngageService.confirmManualReply — URL verification gating', () => {
     fetchEngageXAuthor = vi.fn(async () => ({ handle: 'benppoulton', id: 't2_1', name: 'Ben' }));
 
     const repo = {
+      getOpportunityForReply,
       claimOpportunityForReply: claim,
       createManualXPost: createX,
       createManualCommunityPost: createReddit,
@@ -58,6 +61,24 @@ describe('EngageService.confirmManualReply — URL verification gating', () => {
     expect(createSentReply).toHaveBeenCalledTimes(1);
     expect(release).not.toHaveBeenCalled();
   });
+
+  it.each([undefined, 'https://www.youtube.com/watch?v=abcdefghijk&lc=comment'])(
+    'rejects YouTube manual replies before claiming the opportunity (reply URL: %s)',
+    async (replyUrl) => {
+      getOpportunityForReply.mockResolvedValue({ platform: 'youtube' });
+      claim.mockResolvedValue({ opp: { platform: 'youtube' }, priorStatus: 'NEW' });
+
+      await expect(service.confirmManualReply(org, undefined, 'opp-1', body({
+        projectId: 'project-1', replyUrl,
+      }))).rejects.toThrow('Engage manual replies are not supported for YouTube');
+
+      expect(getOpportunityForReply).toHaveBeenCalledWith('org-1', 'opp-1', 'project-1');
+      expect(claim).not.toHaveBeenCalled();
+      expect(createReddit).not.toHaveBeenCalled();
+      expect(createSentReply).not.toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+    }
+  );
 
   it('with a URL: creates the post WITHOUT engageAuthor, then enriches in the background', async () => {
     await service.confirmManualReply(

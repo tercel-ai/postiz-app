@@ -400,7 +400,7 @@ export class EngageScanTasksService {
   /** Complete (if any) + claim next batch. Bootstrap = call with no `completed`. */
   async sync(
     orgId: string,
-    body: { completed?: CompletedUnitInput; want?: number; force?: boolean; selectedUnits?: ScanUnitSelector[] }
+    body: { completed?: CompletedUnitInput; want?: number; force?: boolean; selectedUnits?: ScanUnitSelector[]; youtubeSearch?: boolean }
   ): Promise<{ accepted: number; reason?: string; nextTasks: EngageScanTask[] }> {
     let accepted = 0;
     // Why nothing was stored, when nothing was. `accepted: 0` alone has at
@@ -422,6 +422,7 @@ export class EngageScanTasksService {
     const nextTasks = await this.claimNext(orgId, want, {
       force: body.force,
       selectedUnits: body.selectedUnits,
+      youtubeSearch: body.youtubeSearch,
     });
     // Nothing left to hand out → drop the fast-lane hint so the extension's
     // 1-min probe stops asking for this expensive endpoint until new work is
@@ -542,7 +543,7 @@ export class EngageScanTasksService {
   private async claimNext(
     orgId: string,
     want: number,
-    opts: { force?: boolean; selectedUnits?: ScanUnitSelector[] } = {}
+    opts: { force?: boolean; selectedUnits?: ScanUnitSelector[]; youtubeSearch?: boolean } = {}
   ): Promise<EngageScanTask[]> {
     // ALL enabled configs — the legacy null-project row plus every project-scoped
     // one. A keyword/channel/tracked account activated on a project's config
@@ -558,7 +559,9 @@ export class EngageScanTasksService {
     const cadenceMs =
       (await this._entitlement.getScanIntervalHours(orgId)) * 3_600_000;
     const pacing = await this._config.getPacing();
-    const platforms = await this._resolveScanPlatforms();
+    const platforms = (await this._resolveScanPlatforms()).filter(
+      platform => platform !== 'youtube' || opts.youtubeSearch === true
+    );
     const selectedUnitSet = Array.isArray(opts.selectedUnits)
       ? new Set(opts.selectedUnits.map((u) => this._selectorKey(u)))
       : null;
@@ -689,8 +692,7 @@ export class EngageScanTasksService {
       // the raw column against `supported` would classify a legacy `"Reddit"`
       // row as a channel here and as an author target in every SQL filter.
       const platform = normalizePlatform(t.platform) as ScanTaskPlatform;
-      // Toutiao currently supports keyword search only, not author firehoses.
-      if (platform === 'toutiao') continue;
+      if (platform === 'toutiao' || platform === 'youtube') continue;
       if (!supported.has(platform)) {
         this.logger.debug(
           `[scan-units] skipping ${t.platform}:${t.key} — platform not in the resolved allowlist`
