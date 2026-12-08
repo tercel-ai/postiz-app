@@ -7121,7 +7121,7 @@ export class EngageRepository {
         // before the write — see markExtensionReplyRemoved.
         removedAt: true,
         post: { select: { state: true, releaseURL: true, sendIntentId: true, executionProtocol: true, deletedAt: true } },
-        opportunity: { select: { platform: true } },
+        opportunity: { select: { platform: true, externalPostId: true } },
       },
     });
     if (!reply) return null;
@@ -7135,6 +7135,7 @@ export class EngageRepository {
       deletedAt: reply.post?.deletedAt ?? null,
       releaseURL: reply.post?.releaseURL ?? null,
       platform: reply.opportunity?.platform ?? null,
+      externalPostId: reply.opportunity?.externalPostId ?? null,
       sendIntentId: reply.post?.sendIntentId ?? null,
       executionProtocol: reply.post?.executionProtocol ?? null,
     };

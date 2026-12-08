@@ -77,6 +77,27 @@ describe('publishExtensionReply — commit on confirmed extension success', () =
     });
   });
 
+  it.each([undefined, 'wrong-id'])('rejects YouTube callback without matching receipt (%s)', async (releaseId) => {
+    const url = 'https://www.youtube.com/watch?v=5tigibIvyFo&lc=actual123';
+    const { service, updateReplyUrl, postOverage } = build({ ...draftCtx, platform: 'youtube', externalPostId: '5tigibIvyFo' });
+    const getConfirmedBrowserReply = vi.fn().mockResolvedValue(releaseId ? { releaseId } : null);
+    Object.assign(service, { _sendModes: { getConfirmedBrowserReply } });
+    await expect(service.publishExtensionReply(org, 'u1', 'r1', url, undefined, releaseId ? 'write' : undefined))
+      .rejects.toThrow('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
+    expect(updateReplyUrl).not.toHaveBeenCalled();
+    expect(postOverage.deductIfOverage).not.toHaveBeenCalled();
+  });
+
+  it('publishes the YouTube comment with the original matching native receipt', async () => {
+    const url = 'https://www.youtube.com/watch?v=5tigibIvyFo&lc=actual123';
+    const { service, updateReplyUrl } = build({ ...draftCtx, platform: 'youtube', externalPostId: '5tigibIvyFo' });
+    const getConfirmedBrowserReply = vi.fn().mockResolvedValue({ releaseId: 'actual123' });
+    Object.assign(service, { _sendModes: { getConfirmedBrowserReply } });
+    await expect(service.publishExtensionReply(org, 'u1', 'r1', url, undefined, 'write'))
+      .resolves.toMatchObject({ state: 'PUBLISHED', replyUrl: url });
+    expect(updateReplyUrl).toHaveBeenCalledWith('org-1', 'r1', url, undefined, { markPublished: true, releaseId: 'actual123' });
+  });
+
   it('rejects a reference to a different browser receipt', async () => {
     const { service, updateReplyUrl, postOverage } = build({ ...draftCtx, platform: 'hackernews' });
     const getConfirmedBrowserReply = vi.fn().mockResolvedValue(null);

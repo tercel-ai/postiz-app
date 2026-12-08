@@ -2023,6 +2023,8 @@ export class SendModeService {
     const platform = this.browserPlatform(body.platform);
     if (!/^[a-z][a-z0-9-]{0,63}$/.test(platform))
       throw new BadRequestException('INVALID_BROWSER_WRITE');
+    if (platform === 'youtube' && body.sentReplyId && body.youtubeReply !== true)
+      throw new BadRequestException('YOUTUBE_REPLY_EXTENSION_UPDATE_REQUIRED');
     const integrationId = `browser:${userId}:${platform}`;
     const requestId = sendHash(['browser-write-v1', userId, body.requestId]);
     const requestHash = sendHash({

@@ -1,9 +1,9 @@
 export const canonicalControlledPlatform = (platform: string) => platform === 'linkedin-page' ? 'linkedin' : platform;
 
 export const CONTROLLED_REPLY_PLATFORMS = [
-  'x', 'reddit', 'linkedin', 'medium', 'quora', 'hackernews', 'devto', 'toutiao',
+  'x', 'reddit', 'linkedin', 'medium', 'quora', 'hackernews', 'devto', 'toutiao', 'youtube',
 ] as const;
-export const CONTROLLED_SEND_PLATFORMS = [...CONTROLLED_REPLY_PLATFORMS, 'youtube'] as const;
+export const CONTROLLED_SEND_PLATFORMS = CONTROLLED_REPLY_PLATFORMS;
 
 export function controlledReplySettings(platform: string, id: string, url?: string) {
   platform = canonicalControlledPlatform(platform);
@@ -21,6 +21,12 @@ export function hasControlledReplyTarget(platform: string, settings: Record<stri
   if (!(CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(platform) || typeof settings.replyUrl !== 'string') return false;
   try {
     const url = new URL(settings.replyUrl);
+    if (platform === 'youtube') {
+      const ids = url.searchParams.getAll('v');
+      return url.origin === 'https://www.youtube.com' && !url.username && !url.password &&
+        url.pathname === '/watch' && ids.length === 1 && /^[\w-]{11}$/.test(ids[0]) &&
+        settings.replyToId === ids[0] && !url.searchParams.has('lc');
+    }
     const hosts: Record<string, string[]> = {
       linkedin: ['linkedin.com', 'www.linkedin.com', 'lnkd.in'],
       medium: ['medium.com', 'www.medium.com'], quora: ['quora.com', 'www.quora.com'],

@@ -755,6 +755,36 @@ it.each([null, new Date('2020-01-01T00:00:00Z')])('claims and authorizes a bound
   expect(permit.granted).toBe(true);
 });
 
+it('lets a Reply-capable YouTube node claim a text comment and rejects a different video receipt', async () => {
+  const f = fixture();
+  await f.create('root', 'EXTENSION');
+  const video = '5tigibIvyFo';
+  const url = `https://www.youtube.com/watch?v=${video}`;
+  const actor = { platform: 'youtube', id: 'UC1234567890123456789012', namespace: 'youtube.channel_id', evidence: 'LIVE_PAGE_ACTOR' };
+  Object.assign(f.db.rows('post')[0], {
+    providerIdentifier: 'youtube', source: 'engage', image: '[]',
+    settings: JSON.stringify({ replyToId: video, replyUrl: url }),
+  });
+  Object.assign(f.db.rows('sendIntent')[0], { platform: 'youtube', action: 'REPLY', target: { id: actor.id, idNamespace: actor.namespace } });
+  Object.assign(f.db.rows('integration')[0], { providerIdentifier: 'youtube', internalId: actor.id, identityNamespace: actor.namespace });
+  Object.assign(f.db.rows('extensionNodeSession')[0], { platform: 'youtube', accountIdentity: { id: actor.id, namespace: actor.namespace } });
+  const node = f.db.rows('extensionNode')[0];
+  const body = { action: 'REPLY' as const, authorizationMode: 'NATIVE_FLOW_V1' as const };
+  node.capabilities = { youtube: { post: true, reply: false, strictAccountVerification: true } };
+  expect((await f.executions.claim(auth, { ...body, requestId: 'old-extension' })).items).toEqual([]);
+  node.capabilities.youtube.reply = true;
+  const [item] = (await f.executions.claim(auth, { ...body, requestId: 'new-extension' })).items;
+  expect(item?.action).toBe('REPLY');
+  await f.proof(item, actor);
+  expect((await f.executions.start(auth, item.executionId, 0, item.leaseToken, body)).granted).toBe(true);
+  const receipt = { status: 'confirmed' as const, platformId: 'comment123', eventId: 'comment-receipt' };
+  await expect(f.executions.outcome(auth, item.executionId, 0, item.leaseToken, {
+    ...receipt, url: 'https://www.youtube.com/watch?v=abcdefghijk&lc=comment123',
+  })).rejects.toThrow('PLATFORM_RESULT_REQUIRED');
+  await f.executions.outcome(auth, item.executionId, 0, item.leaseToken, { ...receipt, url: `${url}&lc=comment123` });
+  expect(f.db.rows('post')[0]).toMatchObject({ state: 'PUBLISHED', releaseId: 'comment123', releaseURL: `${url}&lc=comment123` });
+});
+
 describe('local video account occupancy and late receipts', () => {
   const youtubeActor = { platform: 'youtube', id: 'UC1234567890123456789012', namespace: 'youtube.channel_id', evidence: 'LIVE_PAGE_ACTOR' };
   const videoId = 'DraftVid123';

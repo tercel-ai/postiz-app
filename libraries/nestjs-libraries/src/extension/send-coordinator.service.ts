@@ -1437,7 +1437,7 @@ export class SendCoordinatorService {
         throw new BadRequestException('SEND_BINDING_RECONFIRMATION_REQUIRED');
       if (!((reply ? CONTROLLED_REPLY_PLATFORMS : CONTROLLED_SEND_PLATFORMS) as readonly string[]).includes(canonicalControlledPlatform(first.providerIdentifier!)))
         throw new BadRequestException('CONTROLLED_PLATFORM_UNSUPPORTED');
-      assertControlledYoutubePost(posts);
+      if (action === 'POST') assertControlledYoutubePost(posts);
       if (posts.length > 1 && ['medium', 'quora', 'devto', 'toutiao'].includes(canonicalControlledPlatform(first.providerIdentifier!)))
         throw new BadRequestException('CONTROLLED_PLATFORM_THREAD_UNSUPPORTED');
       const policy = await this.policies.snapshotInTransaction(
@@ -2581,6 +2581,14 @@ export class SendCoordinatorService {
     if (isLongLocalVideoExecution(execution) && outcome.status === 'confirmed' &&
         (!/^[A-Za-z0-9_-]{11}$/.test(outcome.platformId ?? '') || outcome.url !== `https://www.youtube.com/watch?v=${outcome.platformId}`))
       throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
+    if (execution.platform === 'youtube' && execution.action === 'REPLY' && outcome.status === 'confirmed') {
+      const manifest = execution.payload as Array<{ settings?: string }>;
+      let settings: Record<string, unknown> = {};
+      try { settings = JSON.parse(manifest[0]?.settings ?? '{}') ?? {}; } catch { /* Reject an unreadable target below. */ }
+      if (!hasControlledReplyTarget('youtube', settings) || !/^[\w-]{1,128}$/.test(outcome.platformId ?? '') ||
+          outcome.url !== `https://www.youtube.com/watch?v=${settings.replyToId}&lc=${outcome.platformId}`)
+        throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
+    }
     const previousResult = segment.result as { platformId?: string; url?: string } | null;
     if (outcome.status === 'confirmed' && !outcome.platformId?.trim()) {
       // A verified permalink identifies a single browser publication. Threads
@@ -3384,7 +3392,7 @@ export class SendCoordinatorService {
         return { status: 'review-required' as const, reason: 'The previous attempt may already have posted this reply. Retrying could create a duplicate.' };
       // Read-only retry decisions do not need to update the shared sending mode rows.
       await this.assertControlledIn(tx, org);
-      assertControlledYoutubePost(posts);
+      if (execution.action === 'POST') assertControlledYoutubePost(posts);
       if (body.redditFlair && account.activeExecutionId === executionId && original.status === 'RECONCILING')
         account = await releaseExpiredAccountWriterIn(tx, account, now);
       const locked = await tx.accountWriteState.updateMany({ where: { id: account.id, revision: account.revision }, data: { revision: { increment: 1 } } });

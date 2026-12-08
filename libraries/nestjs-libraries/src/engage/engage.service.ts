@@ -2512,7 +2512,7 @@ export class EngageService implements OnApplicationBootstrap {
     }
     const platform = ctx.platform ?? '';
     // The backfill URL is mandatory here, so always validate format + reachability.
-    await this._validateReplyUrl(platform, url);
+    await this._validateReplyUrl(platform, url, ctx.externalPostId);
     // Save the URL immediately. When the caller already supplies the real poster
     // (e.g. the browser extension captured it from X's CreateTweet response), pass
     // it straight through so it's recorded synchronously — and skip the slow
@@ -2689,15 +2689,20 @@ export class EngageService implements OnApplicationBootstrap {
     // A linkless publication needs the original browser write. The older
     // link-only callback and the manual link endpoint keep their URL validation.
     if (url) {
-      await this._validateReplyUrl(ctx.platform, url);
+      await this._validateReplyUrl(ctx.platform, url, ctx.externalPostId);
     }
+
+    const youtubeCommentId = ctx.platform === 'youtube' && url ? new URL(url).searchParams.get('lc') : undefined;
+    if (ctx.platform === 'youtube' && (!youtubeCommentId || !browserWriteId))
+      throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
 
     let releaseId: string | undefined;
     if (!url || browserWriteId !== undefined) {
       if (!userId || (browserWriteId !== undefined && (typeof browserWriteId !== 'string' || !/^\S{1,128}$/.test(browserWriteId))))
         throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
       const receipt = await this._sendModes?.getConfirmedBrowserReply(org.id, userId, browserWriteId, ctx.postId, ctx.platform, url);
-      if (!receipt) throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
+      if (!receipt || (youtubeCommentId && receipt.releaseId !== youtubeCommentId))
+        throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
       releaseId = receipt.releaseId;
     }
 
@@ -2878,7 +2883,8 @@ export class EngageService implements OnApplicationBootstrap {
    */
   private async _validateReplyUrl(
     platform: string,
-    url: string
+    url: string,
+    externalPostId?: string | null
   ): Promise<void> {
     if (platform === 'toutiao') {
       throw new BadRequestException('TOUTIAO_REPLY_PERMALINK_UNVERIFIED');
@@ -2905,6 +2911,15 @@ export class EngageService implements OnApplicationBootstrap {
     // releaseURL nothing could ever sync — a silent, permanent no-metrics state.
     // Everything else has no releaseURL-dependent id parser, so the host IS the
     // whole check; when one gains a parser, add it here next to these.
+    if (platform === 'youtube') {
+      const link = new URL(url);
+      const videos = link.searchParams.getAll('v');
+      const comments = link.searchParams.getAll('lc');
+      if (link.origin !== 'https://www.youtube.com' || link.username || link.password || link.pathname !== '/watch' ||
+          videos.length !== 1 || !/^[\w-]{11}$/.test(videos[0]) || (externalPostId && videos[0] !== externalPostId) ||
+          comments.length !== 1 || !/^[\w-]{1,128}$/.test(comments[0]))
+        throw new BadRequestException('Invalid YouTube reply URL — link directly to the comment.');
+    }
     if (platform === 'reddit' && !parseRedditCommentId(url)) {
       throw new BadRequestException(
         'Invalid Reddit comment URL — must link to a specific comment, e.g. ' +
@@ -4114,11 +4129,6 @@ export class EngageService implements OnApplicationBootstrap {
     opportunityId: string,
     body: ConfirmManualReplyDto
   ) {
-    const opportunity = await this.getOpportunityForReply(org, opportunityId, body.projectId);
-    if (opportunity.platform === 'youtube') {
-      throw new BadRequestException('Engage manual replies are not supported for YouTube');
-    }
-
     // No _assertReplyPacing gate here (unlike sendReply/scheduleReply/batch*):
     // the reply was already sent manually, outside Postiz, before this call —
     // blocking the CONFIRMATION doesn't undo an already-sent reply, it only
@@ -4148,8 +4158,10 @@ export class EngageService implements OnApplicationBootstrap {
       // backfill path: validate format. When omitted, skip the check entirely
       // ("I'll add the link later"). A failure here is caught below and releases
       // the claim, so the opportunity isn't stuck in REPLIED.
+      if (opp.platform === 'youtube' && !body.replyUrl?.trim())
+        throw new BadRequestException('A YouTube comment link is required to confirm publication.');
       if (body.replyUrl) {
-        await this._validateReplyUrl(opp.platform, body.replyUrl);
+        await this._validateReplyUrl(opp.platform, body.replyUrl, opp.externalPostId);
       }
       // The reply author (handle + avatar) is recorded out of band after the
       // EngageSentReply exists — see _storeReplyAuthorInBackground below. Resolving

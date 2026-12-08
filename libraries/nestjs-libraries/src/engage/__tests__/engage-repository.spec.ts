@@ -1732,6 +1732,7 @@ describe('EngageRepository — two-table reads', () => {
         hackernews: 0,
         quora: 0,
         toutiao: 1,
+        youtube: 0,
       });
       // repliesCount / platformSplit are ALL-TIME, PUBLISHED-only (no week window).
       expect(sentCount.mock.calls[2][0].where.post.is).toEqual({
@@ -2461,6 +2462,7 @@ describe('EngageRepository — two-table reads', () => {
           hackernews: 0,
           quora: 0,
           toutiao: 1,
+          youtube: 0,
         },
         rollups: { settled: 280, awaiting: 60 },
         awaitingBreakdown: { drafts: 25, link: 30, expired: 5 },

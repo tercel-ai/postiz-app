@@ -89,6 +89,10 @@ export class BeginBrowserWriteDto extends BrowserWriteOwnerDto {
   @IsBoolean()
   handoverAccountVerification?: boolean;
 
+  @IsOptional()
+  @IsBoolean()
+  youtubeReply?: boolean;
+
   @IsString()
   @Matches(/\S/)
   @MaxLength(128)

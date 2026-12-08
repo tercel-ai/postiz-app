@@ -64,12 +64,12 @@ function setup() {
 }
 
 describe('independent sending account resources', () => {
-  it('accepts YouTube post defaults without enabling YouTube replies', async () => {
+  it('accepts independent YouTube Post and Reply defaults', async () => {
     const payload = (action: string) => plainToInstance(SaveSendingAccountsDto, {
       accounts: { youtube: { [action]: { integrationId: 'youtube-channel' } } }, requestId: 'youtube-save',
     });
     expect(await validate(payload('POST'))).toEqual([]);
-    expect((await validate(payload('REPLY'))).length).toBeGreaterThan(0);
+    expect(await validate(payload('REPLY'))).toEqual([]);
   });
   it('saves and reads a YouTube post default through the existing account bindings', async () => {
     const { service, db } = setup();
@@ -82,7 +82,7 @@ describe('independent sending account resources', () => {
     db.integrationProject.findMany.mockResolvedValue([{ integrationId: 'yt1', disabled: false, engageEnabled: true }]);
     const defaults = await service.getDefaults('org', 'user', 'project');
     expect(defaults.accounts.youtube.POST).toMatchObject({ effectiveIntegrationId: 'yt1', source: 'PROJECT', blockCode: null });
-    expect(defaults.accounts.youtube.REPLY?.blockCode).toBe('CONTROLLED_PLATFORM_UNSUPPORTED');
+    expect(defaults.accounts.youtube.REPLY).toMatchObject({ effectiveIntegrationId: null, source: 'UNBOUND', blockCode: 'SEND_BINDING_REQUIRED' });
   });
   it('accepts account choices without client revisions', async () => {
     expect(await validate(plainToInstance(SaveSendingAccountsDto, {

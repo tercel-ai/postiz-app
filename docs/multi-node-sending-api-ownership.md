@@ -1023,7 +1023,7 @@ server retry decision after a complete lookup supports absence.
 
 ## Controlled YouTube local-video execution
 
-YouTube POST defaults use the existing project or organization sending-account binding API. The account defaults DTO and read response use the controlled sending platform catalog, while YouTube REPLY remains unsupported. This is a backend compatibility fix: deploy the updated backend before the website attempts to save a YouTube default. Existing bindings require no migration.
+YouTube POST defaults use the existing project or organization sending-account binding API. The account defaults DTO and read response use the controlled sending platform catalog, and YouTube Reply defaults use the same contracts. This is a backend compatibility fix: deploy the updated backend before the website attempts to save a YouTube default. Existing bindings require no migration.
 
 The website stores a single `local_opfs` media reference in the original Post. The reference contains its installation owner, asset ID and file metadata. The YouTube claim transaction authenticates the node before checking that the public node ID equals the owner in the frozen content. Other nodes leave the Post queued. Post status returns `LOCAL_VIDEO_OWNER_OFFLINE` through the existing timing reason once the Post is due and the owner is offline.
 
@@ -1096,3 +1096,15 @@ The controlled review and retry also accept a frozen legacy Reddit target stored
 An autonomous browser stopped before submission can read and synchronize monitored-channel Flair choices through the existing capability endpoint. The browser waits for an explicit choice locally, then reuses its original queue row and the normal browser-write admission. Loading or choosing Flair does not reserve an account, authorize a platform write, or change the original attempt's outcome.
 
 The autonomous due payload forwards a saved Reddit template ID and its existing label, with the nested template name as a fallback. The browser checks the ID against the final community before using it.
+
+
+## YouTube video comments
+
+A Signal Feed YouTube Reply is a top-level comment on the original video. The saved Reply and existing `POST /sending/intents/reply` path freeze the video ID and the matching HTTPS watch URL in the existing reply settings. Multi claims are restricted to a node that declares YouTube Reply capability and has the verified account session. Auto uses the existing browser-write admission with the current account. The admission request must
+include `youtubeReply: true` before the server creates any autonomous write.
+The Auto extension success callback requires the original confirmed write ID,
+and its native comment ID must match the submitted link's `lc`. Manual
+confirmation requires a comment link for the opportunity's original video.
+The confirmed controlled outcome carries the comment's own ID and its canonical `watch?v=…&lc=…` URL for that video. The status and history responses consume the existing result fields. Studio possession and video-file checks apply to YouTube Post.
+
+Deploy the backend first, upgrade the browser extension, then expose the website UI. No schema migration is required.

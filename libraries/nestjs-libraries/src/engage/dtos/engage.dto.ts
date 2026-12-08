@@ -27,7 +27,7 @@ import { IsReplyPolicyMap } from '@gitroom/nestjs-libraries/engage/reply-policy.
 import { Transform, Type } from 'class-transformer';
 import { OmitType, PickType } from '@nestjs/swagger';
 import { EngageOpportunityStatus } from '@prisma/client';
-import { CONTROLLED_REPLY_PLATFORMS } from '@gitroom/nestjs-libraries/extension/controlled-platforms';
+import { PROFILED_PLATFORMS } from '@gitroom/nestjs-libraries/integrations/platform-content-profile';
 
 // @IsIn rejects values missing here at the controller boundary (400) before
 // either generator service sees them. Two prompt maps key off this list:
@@ -1323,10 +1323,10 @@ export class GenerateReferencePostDto {
   // Which platform the generated post is WRITTEN FOR. Omitted → the
   // opportunity's own platform, which is what this endpoint always did.
   //
-  // These browser reply platforms have text-generation rules for reference posts.
+  // Only platforms with a text content profile accept generated reference posts.
   @IsOptional()
   @IsString()
-  @IsIn(CONTROLLED_REPLY_PLATFORMS as readonly string[])
+  @IsIn(PROFILED_PLATFORMS)
   targetPlatform?: string;
 
   // The community a post is submitted INTO, where the target platform has one

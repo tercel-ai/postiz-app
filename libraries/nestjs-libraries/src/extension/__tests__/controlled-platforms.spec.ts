@@ -20,6 +20,15 @@ describe('controlled platform coverage', () => {
     expect(hasControlledReplyTarget('toutiao', { replyUrl: 'https://www.toutiao.com/w/1/' })).toBe(true);
     expect(hasControlledReplyTarget('toutiao', { replyUrl: 'https://www.toutiao.com/article/1/' })).toBe(false);
   });
+  it('only accepts a YouTube watch target for the opportunity video ID', () => {
+    const id = '5tigibIvyFo';
+    const replyUrl = `https://www.youtube.com/watch?v=${id}`;
+    expect(CONTROLLED_REPLY_PLATFORMS).toContain('youtube');
+    expect(controlledReplySettings('youtube', id, replyUrl)).toEqual({ replyToId: id, replyUrl });
+    expect(hasControlledReplyTarget('youtube', { replyToId: id, replyUrl })).toBe(true);
+    expect(hasControlledReplyTarget('youtube', { replyToId: 'abcdefghijk', replyUrl })).toBe(false);
+    expect(hasControlledReplyTarget('youtube', { replyToId: id, replyUrl: `${replyUrl}&lc=comment` })).toBe(false);
+  });
   it('preserves the existing X and Reddit reply contract', () => {
     expect(controlledReplySettings('x', '1', 'unused')).toEqual({ reply_to_tweet_id: '1' });
     expect(controlledReplySettings('reddit', 't3_1')).toEqual({ replyToId: 't3_1' });

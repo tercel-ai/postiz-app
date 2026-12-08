@@ -201,9 +201,9 @@ export async function claimControlledSend<T>(
           await sends.verifyPolicyIn(tx);
           const post = await tx.post.findFirst({ where: { ...cycleWhere(lane), id: candidate.id, projectId: candidate.projectId } });
           if (!post) return null;
-          if (post.providerIdentifier === 'youtube') {
+          if (post.providerIdentifier === 'youtube' && body.action === 'POST') {
             const video = localOpfsVideo(post.image);
-            if (!video || body.action !== 'POST' || body.authorizationMode !== 'NATIVE_FLOW_V1') return null;
+            if (!video || body.authorizationMode !== 'NATIVE_FLOW_V1') return null;
             if (video.ownerNodeId !== currentNode.nodeId) {
               reason = 'LOCAL_VIDEO_WRONG_NODE';
               return null;

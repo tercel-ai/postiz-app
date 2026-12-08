@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { GenerateReferencePostDto } from '@gitroom/nestjs-libraries/engage/dtos/engage.dto';
-import { CONTROLLED_REPLY_PLATFORMS } from '@gitroom/nestjs-libraries/extension/controlled-platforms';
+import { PROFILED_PLATFORMS } from '@gitroom/nestjs-libraries/integrations/platform-content-profile';
 
 // `targetPlatform` turns reference-post generation from a→a into a→any: the
 // opportunity stays the reference, this names the platform the post is WRITTEN
@@ -19,7 +19,7 @@ describe('GenerateReferencePostDto targetPlatform', () => {
   }
 
   it('accepts platforms with text-generation rules', () => {
-    for (const platform of CONTROLLED_REPLY_PLATFORMS) {
+    for (const platform of PROFILED_PLATFORMS) {
       expect(validate({ targetPlatform: platform })).toHaveLength(0);
     }
   });
@@ -27,10 +27,10 @@ describe('GenerateReferencePostDto targetPlatform', () => {
   it('uses the shared platform capability list', () => {
     const errors = validate({ targetPlatform: 'x' });
     expect(errors).toHaveLength(0);
-    expect(CONTROLLED_REPLY_PLATFORMS).toContain('x');
+    expect(PROFILED_PLATFORMS).toContain('x');
   });
 
-  it('rejects scan-only and other unsupported reference-post targets', () => {
+  it('rejects YouTube and other unsupported reference-post targets', () => {
     for (const platform of ['youtube', 'facebook', 'mastodon', 'not-a-platform', '']) {
       const errors = validate({ targetPlatform: platform });
       expect(errors).toHaveLength(1);

@@ -35,6 +35,14 @@ function setup() {
 beforeEach(() => vi.stubEnv('ACCOUNT_BOUND_SENDING_ENABLED', 'true'));
 afterEach(() => vi.unstubAllEnvs());
 describe('durable browser write admission', () => {
+  it('rejects old YouTube reply writers before recording an autonomous effect', async () => {
+    const { service, db } = setup();
+    await expect(service.beginBrowserWrite('org', 'user', {
+      ...begin, platform: 'youtube', sentReplyId: 'youtube-reply',
+    })).rejects.toThrow('YOUTUBE_REPLY_EXTENSION_UPDATE_REQUIRED');
+    expect(db.rows('sendMutationReceipt')).toHaveLength(0);
+  });
+
   it.each([
     { redditTargetPending: { title: 'Post', reason: 'flair-pending' } },
     { subreddit: [{ value: { subreddit: 'test', flairRequired: true } }] },

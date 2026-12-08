@@ -1067,3 +1067,8 @@ Controlled Reddit owner retry advertises `supportsRedditFlairSelectionNotice`. A
 A deferred Reddit Flair selection notice is scoped to the same organization, user, original Post and execution. In CONTROLLED mode it uses the owner-review transaction to record the existing selection requirement without claiming or scheduling; mode handover and stopped-attempt evidence remain authoritative. A delayed notice cannot alter a changed execution or confirmed Post.
 
 A controlled Reddit Post stopped before authorization because a required Flair is missing or invalid retains the original NOT_SUBMITTED receipt and releases its write slot. The user selects a current Flair through the existing owner retry while Controlled mode is active. Unknown prior outcomes still require attended review. The original account, active project and current community observation remain part of retry admission.
+
+
+## YouTube Reply
+
+YouTube supports top-level video comments. Multi requires the existing verified project Reply channel and browser capability. Auto uses the browser's current channel and requires a YouTube Reply-capable extension before authorizing a write. Channel bindings, pacing, permits and recovery follow the applicable mode, and the existing Reply history shows the verified comment permalink. The Studio video-upload path is separate.

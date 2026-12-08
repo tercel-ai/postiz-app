@@ -43,6 +43,24 @@ const selection = {
 };
 
 describe('saved reply enqueue contract', () => {
+  it('freezes the original YouTube watch target on the same Reply without a video upload', async () => {
+    const { db, service, bindings } = await draft();
+    const video = '5tigibIvyFo';
+    const url = `https://www.youtube.com/watch?v=${video}`;
+    Object.assign(db.rows('post')[0], { providerIdentifier: 'youtube', image: '[]' });
+    Object.assign(db.rows('engageSentReply')[0], { opportunity: { externalPostId: video, externalPostUrl: url } });
+    const route = await bindings.resolveForEnqueueInTransaction();
+    bindings.resolveForEnqueueInTransaction.mockResolvedValueOnce({
+      ...route, providerIdentifier: 'youtube', targetAccount: {
+        id: 'UC1234567890123456789012', idNamespace: 'youtube.channel_id', handle: 'alice',
+      },
+    });
+    await service.enqueueSavedReply('org', 'user', 'reply', selection);
+    expect(db.rows('post')).toHaveLength(1);
+    expect(db.rows('sendIntent')[0]).toMatchObject({ rootPostId: 'root', action: 'REPLY', platform: 'youtube' });
+    expect(JSON.parse(db.rows('post')[0].settings)).toMatchObject({ replyToId: video, replyUrl: url });
+  });
+
   it('atomically binds the same root and replays concurrent identical requests once', async () => {
     const { db, service, bindings } = await draft();
     const results = await Promise.all(Array.from({ length: 5 }, () => service.enqueueSavedReply('org', 'user', 'reply', selection)));

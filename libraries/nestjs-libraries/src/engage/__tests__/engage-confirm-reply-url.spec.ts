@@ -62,23 +62,30 @@ describe('EngageService.confirmManualReply — URL verification gating', () => {
     expect(release).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, 'https://www.youtube.com/watch?v=abcdefghijk&lc=comment'])(
-    'rejects YouTube manual replies before claiming the opportunity (reply URL: %s)',
-    async (replyUrl) => {
-      getOpportunityForReply.mockResolvedValue({ platform: 'youtube' });
-      claim.mockResolvedValue({ opp: { platform: 'youtube' }, priorStatus: 'NEW' });
+  it('records a YouTube manual reply with a native comment link', async () => {
+    const replyUrl = 'https://www.youtube.com/watch?v=abcdefghijk&lc=comment';
+    claim.mockResolvedValue({ opp: { platform: 'youtube', externalPostId: 'abcdefghijk' }, priorStatus: 'NEW' });
+    await service.confirmManualReply(org, undefined, 'opp-1', body({ replyUrl }));
+    expect(createReddit).toHaveBeenCalledWith(expect.objectContaining({ platform: 'youtube', replyUrl }));
+    expect(createSentReply).toHaveBeenCalledTimes(1);
+  });
 
-      await expect(service.confirmManualReply(org, undefined, 'opp-1', body({
-        projectId: 'project-1', replyUrl,
-      }))).rejects.toThrow('Engage manual replies are not supported for YouTube');
+  it('requires a comment link before recording a manual YouTube publication', async () => {
+    claim.mockResolvedValue({ opp: { platform: 'youtube', externalPostId: 'abcdefghijk' }, priorStatus: 'NEW' });
+    await expect(service.confirmManualReply(org, undefined, 'opp-1', body())).rejects.toThrow('A YouTube comment link is required');
+    expect(createReddit).not.toHaveBeenCalled();
+    expect(createSentReply).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalled();
+  });
 
-      expect(getOpportunityForReply).toHaveBeenCalledWith('org-1', 'opp-1', 'project-1');
-      expect(claim).not.toHaveBeenCalled();
-      expect(createReddit).not.toHaveBeenCalled();
-      expect(createSentReply).not.toHaveBeenCalled();
-      expect(release).not.toHaveBeenCalled();
-    }
-  );
+  it('rejects a bare YouTube video link and releases the opportunity claim', async () => {
+    claim.mockResolvedValue({ opp: { platform: 'youtube', externalPostId: 'abcdefghijk' }, priorStatus: 'NEW' });
+    await expect(service.confirmManualReply(org, undefined, 'opp-1', body({
+      replyUrl: 'https://www.youtube.com/watch?v=abcdefghijk',
+    }))).rejects.toThrow('Invalid YouTube reply URL');
+    expect(createSentReply).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalled();
+  });
 
   it('with a URL: creates the post WITHOUT engageAuthor, then enriches in the background', async () => {
     await service.confirmManualReply(

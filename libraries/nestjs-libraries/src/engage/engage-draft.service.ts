@@ -579,6 +579,9 @@ export class EngageDraftService {
     const requiredMentions = requiresMention(effectiveStrength, mentions);
     const communityGuardrails =
       platform === "reddit" ? `\n${REDDIT_COMMUNITY_GUARDRAILS}\n` : "";
+    const youtubeGuidance = platform === "youtube"
+      ? "\nWrite a top-level video comment. Respond to the title and available description with a concrete opinion or an actionable suggestion. Do not claim to have watched the video or infer details beyond the available context."
+      : "";
     const mandatoryBrandBlock = requiredMentions.length
       ? `\n${buildMandatoryBrandBlock(requiredMentions)}\n`
       : "";
@@ -601,7 +604,7 @@ ${ceilingGuidance}
 
 ${strategyInstruction}
 ${brandInstruction}
-${communityGuardrails}${intentInstruction}
+${communityGuardrails}${intentInstruction}${youtubeGuidance}
 Aim for ${target}.${ceilingReminder}${paragraphGuidance}
 Relevance requirements:
 - Reply directly to the central point, question, or situation in the original post.
