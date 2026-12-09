@@ -1,5 +1,5 @@
 import { SocialAccountIdentityService, oauthSocialIdentity } from '../../../extension/social-account-identity.service';
-import { sendHash, sendTransaction } from '../../../extension/send-coordination.utils';
+import { clearAccountSendBindings, sendHash, sendTransaction } from '../../../extension/send-coordination.utils';
 import { PrismaService } from '../prisma.service';
 import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
@@ -931,14 +931,14 @@ export class IntegrationRepository {
   }
 
   deleteChannel(org: string, id: string) {
-    return this._integration.model.integration.update({
-      where: {
-        id,
-        organizationId: org,
-      },
-      data: {
-        deletedAt: new Date(),
-      },
+    const db = this._integration.model as PrismaService;
+    return sendTransaction(db, async (tx) => {
+      const account = await tx.integration.update({
+        where: { id, organizationId: org },
+        data: { deletedAt: new Date() },
+      });
+      await clearAccountSendBindings(tx, org, id);
+      return account;
     });
   }
 

@@ -3,7 +3,7 @@ import { requiresLegacyIdentityKey } from './integration-identity-schema';
 import { Injectable } from '@nestjs/common';
 import { Integration, Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma/prisma.service';
-import { sendHash, sendTransaction } from './send-coordination.utils';
+import { clearAccountSendBindings, sendHash, sendTransaction } from './send-coordination.utils';
 import { hasIntegrationProfileConflict, isNewIntegrationProfileClaim } from '../database/prisma/integrations/integration-profile.utils';
 
 export interface StableSocialIdentity {
@@ -316,6 +316,10 @@ export class SocialAccountIdentityService {
           },
         },
       });
+      if (account.deletedAt) {
+        // Older deletions may still have saved defaults for this account.
+        await clearAccountSendBindings(tx, org, account.id);
+      }
       return { account: updated, registrationStatus: 'EXISTING' };
     }
     if (!options.canCreate || options.maxChannels === undefined)

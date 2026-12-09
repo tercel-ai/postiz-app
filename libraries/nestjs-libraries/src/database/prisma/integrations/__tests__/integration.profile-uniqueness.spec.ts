@@ -18,6 +18,30 @@ function fixture() {
   return { db, repository, seed, connect };
 }
 
+describe('social account deletion', () => {
+  it('clears its project and organization sending defaults without changing other accounts', async () => {
+    const f = fixture();
+    f.seed({ id: 'deleted' });
+    f.seed({ id: 'other', internalId: 'another-actor' });
+    for (const scope of ['projectSendBinding', 'organizationSendBinding']) {
+      f.db.seed(scope, { organizationId: 'org', integrationId: 'deleted', action: 'POST', revision: 2 });
+      f.db.seed(scope, { organizationId: 'org', integrationId: 'deleted', action: 'REPLY', revision: 3 });
+      f.db.seed(scope, { organizationId: 'org', integrationId: 'other', action: 'POST', revision: 1 });
+    }
+
+    await expect(f.repository.deleteChannel('org', 'deleted'))
+      .resolves.toMatchObject({ deletedAt: expect.any(Date) });
+    await f.repository.deleteChannel('org', 'deleted');
+    for (const scope of ['projectSendBinding', 'organizationSendBinding']) {
+      expect(f.db.rows(scope)).toMatchObject([
+        { integrationId: null, revision: 3 },
+        { integrationId: null, revision: 4 },
+        { integrationId: 'other', revision: 1 },
+      ]);
+    }
+  });
+});
+
 describe('verified OAuth refresh writes', () => {
   it('rotates only the linked row and will not restore it if it was removed after initiation', async () => {
     const f = fixture();

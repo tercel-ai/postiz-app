@@ -119,6 +119,17 @@ export async function lockSendSettingIn(tx: Prisma.TransactionClient, key: strin
   }
 }
 
+export async function clearAccountSendBindings(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  integrationId: string
+): Promise<void> {
+  const where = { organizationId, integrationId };
+  const data = { integrationId: null, revision: { increment: 1 } };
+  await tx.projectSendBinding.updateMany({ where, data });
+  await tx.organizationSendBinding.updateMany({ where, data });
+}
+
 export async function sendTransaction<T>(
   db: { $transaction: Function },
   work: (tx: Prisma.TransactionClient) => Promise<T>,

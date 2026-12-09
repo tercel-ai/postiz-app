@@ -241,7 +241,7 @@ describe('shared stable social actor identity', () => {
     ).toBe('ACCOUNT_IDENTITY_IN_USE');
     expect(f.db.rows('integration')[0].identityNamespace).toBe('legacy');
   });
-  it('keeps organizations isolated and restores the same deleted actor on extension reports', async () => {
+  it('keeps organizations isolated and restores a deleted actor without reactivating its historical sending defaults', async () => {
     const f = fixture();
     f.db.seed('integration', {
       id: 'other',
@@ -255,10 +255,19 @@ describe('shared stable social actor identity', () => {
       new Date();
     const account = f.db.rows('integration').find((r) => r.organizationId === 'org');
     account.disabled = true;
+    for (const scope of ['projectSendBinding', 'organizationSendBinding']) {
+      f.db.seed(scope, {
+        organizationId: 'org', integrationId: account.id,
+        platform: 'x', action: 'POST', revision: 4,
+      });
+    }
     const restored = await f.resolve();
     expect(restored.account?.id).toBe(account.id);
     expect(restored.account?.deletedAt).toBeNull();
     expect(restored.account?.disabled).toBe(true);
+    for (const scope of ['projectSendBinding', 'organizationSendBinding']) {
+      expect(f.db.rows(scope)).toMatchObject([{ integrationId: null, revision: 5 }]);
+    }
   });
   it.each(['', 'alice', '1e9', '00123'])(
     'rejects an invalid X platform ID: %s',
