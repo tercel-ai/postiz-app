@@ -3637,7 +3637,7 @@ export class SendCoordinatorService {
       if (!sendBusinessSummary(post!, intent, executions, segments, null, true).allowedActions.retry.allowed)
         reject('SEND_RETRY_UNSAFE');
       const posts = await tx.post.findMany({ where: { organizationId: org, sendIntentId: intent.id } });
-      if (post!.providerIdentifier === 'youtube')
+      if (intent.action === 'POST')
         assertControlledYoutubePost([post!, ...posts.filter(item => item.id !== rootId && !item.deletedAt)]);
       await tx.sendIntent.update({
         where: { id: intent.id },

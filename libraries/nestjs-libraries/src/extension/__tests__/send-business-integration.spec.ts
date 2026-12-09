@@ -61,6 +61,55 @@ describe('saved reply enqueue contract', () => {
     expect(JSON.parse(db.rows('post')[0].settings)).toMatchObject({ replyToId: video, replyUrl: url });
   });
 
+  it.each(['NOT_SUBMITTED', 'UNKNOWN'] as const)('checks %s evidence before retrying the same YouTube Reply without a video file', async status => {
+    const { db, service, bindings } = await draft('EXTENSION');
+    const video = '5tigibIvyFo';
+    const url = `https://www.youtube.com/watch?v=${video}`;
+    const targetAccount = { id: 'UC1234567890123456789012', idNamespace: 'youtube.channel_id', handle: 'alice' };
+    const post = db.rows('post')[0];
+    Object.assign(post, { providerIdentifier: 'youtube', image: '[]' });
+    Object.assign(db.rows('engageSentReply')[0], { opportunity: { externalPostId: video, externalPostUrl: url } });
+    const route = await bindings.resolveForEnqueueInTransaction();
+    bindings.resolveForEnqueueInTransaction.mockResolvedValueOnce({ ...route, providerIdentifier: 'youtube', targetAccount });
+    await service.enqueueSavedReply('org', 'user', 'reply', selection);
+
+    const intent = db.rows('sendIntent')[0];
+    Object.assign(intent, { status: 'FAILED_FINAL', activeExecutionId: null });
+    Object.assign(post, { state: 'ERROR', error: 'SEND_DEFINITELY_NOT_SUBMITTED' });
+    const execution = { id: 'stopped', organizationId: 'org', sendIntentId: intent.id, kind: 'EXTENSION', status: 'FAILED_FINAL' };
+    const segment = { executionId: execution.id, organizationId: 'org', postId: 'root', status };
+    db.seed('sendExecution', execution);
+    db.seed('sendSegment', segment);
+    const previousExecutions = structuredClone(db.rows('sendExecution'));
+    const previousSegments = structuredClone(db.rows('sendSegment'));
+
+    if (status === 'UNKNOWN') {
+      await expect(service.retry('org', 'root', 'user')).rejects.toThrow('SEND_RETRY_UNSAFE');
+      expect(db.rows('post')[0].state).toBe('ERROR');
+    } else {
+      await expect(service.retry('org', 'root', 'user')).resolves.toEqual({ sendIntentId: intent.id, status: 'QUEUED' });
+      expect(db.rows('post')[0]).toMatchObject({ id: 'root', state: 'QUEUE', sendIntentId: intent.id, image: '[]' });
+      expect(JSON.parse(db.rows('post')[0].settings)).toMatchObject({ replyToId: video, replyUrl: url });
+      expect(db.rows('sendIntent')[0]).toMatchObject({ action: 'REPLY', integrationId: 'account', status: 'QUEUED' });
+    }
+    expect(db.rows('sendIntent')).toHaveLength(1);
+    expect(db.rows('engageSentReply')).toHaveLength(1);
+    expect(db.rows('sendExecution')).toEqual(previousExecutions);
+    expect(db.rows('sendSegment')).toEqual(previousSegments);
+    expect(db.rows('sendQuotaReservation')).toEqual([]);
+  });
+
+  it('still requires local video when retrying a YouTube Post', async () => {
+    const { service, db, create } = setupSend();
+    await create('root', 'EXTENSION');
+    Object.assign(db.rows('sendIntent')[0], { platform: 'youtube', status: 'FAILED_FINAL', activeExecutionId: null });
+    Object.assign(db.rows('post')[0], { providerIdentifier: 'youtube', state: 'ERROR', image: '[]' });
+
+    await expect(service.retry('org', 'root', 'user')).rejects.toThrow('YOUTUBE_LOCAL_VIDEO_REQUIRED');
+    expect(db.rows('post')[0].state).toBe('ERROR');
+    expect(db.rows('sendIntent')[0].status).toBe('FAILED_FINAL');
+  });
+
   it('atomically binds the same root and replays concurrent identical requests once', async () => {
     const { db, service, bindings } = await draft();
     const results = await Promise.all(Array.from({ length: 5 }, () => service.enqueueSavedReply('org', 'user', 'reply', selection)));

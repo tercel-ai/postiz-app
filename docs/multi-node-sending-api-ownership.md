@@ -1107,4 +1107,11 @@ and its native comment ID must match the submitted link's `lc`. Manual
 confirmation requires a comment link for the opportunity's original video.
 The confirmed controlled outcome carries the comment's own ID and its canonical `watch?v=…&lc=…` URL for that video. The status and history responses consume the existing result fields. Studio possession and video-file checks apply to YouTube Post.
 
+For a controlled YouTube Reply with a definite pre-submission stop, the
+existing `POST /posts/:rootPostId/retry` requeues the same intent when
+`allowedActions.retry` permits it. It keeps the frozen watch target, account
+binding, and prior execution evidence. Local-video validation applies to
+YouTube Post retries. An unknown or confirmed outcome remains protected by
+the existing retry checks. The correction requires only a backend rollout.
+
 Deploy the backend first, upgrade the browser extension, then expose the website UI. No schema migration is required.
