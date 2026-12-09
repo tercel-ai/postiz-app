@@ -3,6 +3,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { SendBindingService } from '../send-binding.service';
 import { SaveSendingAccountsDto } from '../send-binding.dto';
+import { SocialAccountIdentityService } from '../social-account-identity.service';
 import { memorySendDatabase } from './support/memory-send-database';
 
 const actor = {
@@ -475,6 +476,41 @@ function persistedDefaults() {
   const projects = { assertProjectActive: vi.fn(), assertProjectAccess: vi.fn() };
   return { db, service: new SendBindingService(db as any, projects as any) };
 }
+
+it('keeps the project account explicitly saved after restoring a previously deleted actor', async () => {
+  const { db, service } = persistedDefaults();
+  const save = (integrationId: string, requestId: string) =>
+    service.saveDefaults('org', 'user', {
+      accounts: { x: { POST: { integrationId }, REPLY: { integrationId } } },
+      requestId,
+    }, 'project');
+  const identity = new SocialAccountIdentityService(db as any);
+  const syncFirstAccount = () => identity.resolve('org', 'x', 'x.rest_id', '123', {
+    source: 'EXTENSION', canCreate: true, maxChannels: 2,
+  });
+
+  await save('x1', 'initial-selection');
+  // Older versions marked the integration deleted while keeping its defaults.
+  await db.integration.update({ where: { id: 'x1' }, data: { deletedAt: new Date() } });
+  expect(await syncFirstAccount()).toMatchObject({ account: { id: 'x1', deletedAt: null } });
+  const afterRestore = await service.getDefaults('org', 'user', 'project');
+  expect(afterRestore.accounts.x).toMatchObject({
+    POST: { effectiveIntegrationId: null, source: 'UNBOUND' },
+    REPLY: { effectiveIntegrationId: null, source: 'UNBOUND' },
+  });
+
+  await save('x2', 'user-selected-second-account');
+  expect(await syncFirstAccount()).toMatchObject({ account: { id: 'x1' } });
+  const afterSync = await service.getDefaults('org', 'user', 'project');
+  expect(afterSync.accounts.x).toMatchObject({
+    POST: { effectiveIntegrationId: 'x2', source: 'PROJECT' },
+    REPLY: { effectiveIntegrationId: 'x2', source: 'PROJECT' },
+  });
+  expect(db.rows('projectSendBinding')).toMatchObject([
+    { action: 'POST', integrationId: 'x2', revision: 3 },
+    { action: 'REPLY', integrationId: 'x2', revision: 3 },
+  ]);
+});
 
 describe.each([undefined, 'project'])('last-write-wins defaults at scope %s', project => {
   const body = (requestId: string, integrationId: string | null) => ({
