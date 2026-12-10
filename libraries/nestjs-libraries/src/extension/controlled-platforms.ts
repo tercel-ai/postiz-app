@@ -1,7 +1,7 @@
 export const canonicalControlledPlatform = (platform: string) => platform === 'linkedin-page' ? 'linkedin' : platform;
 
 export const CONTROLLED_REPLY_PLATFORMS = [
-  'x', 'reddit', 'linkedin', 'medium', 'quora', 'hackernews', 'devto', 'toutiao', 'youtube',
+  'x', 'reddit', 'linkedin', 'medium', 'quora', 'hackernews', 'devto', 'toutiao', 'youtube', 'tiktok',
 ] as const;
 export const CONTROLLED_SEND_PLATFORMS = CONTROLLED_REPLY_PLATFORMS;
 
@@ -21,6 +21,11 @@ export function hasControlledReplyTarget(platform: string, settings: Record<stri
   if (!(CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(platform) || typeof settings.replyUrl !== 'string') return false;
   try {
     const url = new URL(settings.replyUrl);
+    if (platform === 'tiktok') {
+      const id = /^\/@[a-z\d_.]{1,24}\/video\/(\d{18,20})\/?$/i.exec(url.pathname)?.[1];
+      return url.origin === 'https://www.tiktok.com' && !url.username && !url.password &&
+        !!id && settings.replyToId === id && !url.searchParams.has('comment') && !url.searchParams.has('comment_id');
+    }
     if (platform === 'youtube') {
       const ids = url.searchParams.getAll('v');
       return url.origin === 'https://www.youtube.com' && !url.username && !url.password &&

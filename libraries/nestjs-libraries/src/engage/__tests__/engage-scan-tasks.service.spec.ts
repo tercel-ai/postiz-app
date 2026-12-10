@@ -108,27 +108,28 @@ describe('EngageScanTasksService.sync — claim (bootstrap)', () => {
     expect(units).toEqual([{ platform: 'toutiao', scanType: 'keyword', scanKey: 'deepseek' }]);
   });
 
-  it('claims only keyword units for YouTube and only for an executor that supports it', async () => {
-    const youtube = snap({ platform: 'youtube', scanKey: 'ai agent' });
+  it.each([['youtube', 'youtubeSearch'], ['tiktok', 'tiktokSearch']] as const)(
+    'claims only %s keyword units for an executor that supports the platform', async (platform, capability) => {
+    const leaseSnapshot = snap({ platform, scanKey: 'ai agent' });
     const pacing = {
       ...DEFAULT_SCAN_PACING,
-      extension: { ...DEFAULT_SCAN_PACING.extension, youtube: DEFAULT_SCAN_PACING.extension.x },
+      extension: { ...DEFAULT_SCAN_PACING.extension, [platform]: DEFAULT_SCAN_PACING.extension.x },
     };
     const { svc, lease } = build({
       orgContext: {
         keywords: [{ keyword: ' AI Agent ', enabled: true }],
-        monitoredChannels: [{ platform: 'youtube', channelId: 'channel' }],
-        trackedAccounts: [{ platform: 'youtube', username: 'creator' }],
+        monitoredChannels: [{ platform, channelId: 'channel' }],
+        trackedAccounts: [{ platform, username: 'creator' }],
       },
-      scanPlatforms: ['youtube'],
-      claimResults: [youtube],
+      scanPlatforms: [platform],
+      claimResults: [leaseSnapshot],
       pacing,
     });
 
     await expect(svc.sync('org1', {})).resolves.toEqual({ accepted: 0, nextTasks: [] });
     expect(lease.claim).not.toHaveBeenCalled();
-    const result = await svc.sync('org1', { youtubeSearch: true, want: 2 });
-    expect(result.nextTasks).toMatchObject([{ platform: 'youtube', scanType: 'keyword', scanKey: 'ai agent' }]);
+    const result = await svc.sync('org1', { [capability]: true, want: 2 });
+    expect(result.nextTasks).toMatchObject([{ platform, scanType: 'keyword', scanKey: 'ai agent' }]);
     expect(lease.claim).toHaveBeenCalledTimes(1);
   });
 

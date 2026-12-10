@@ -56,6 +56,7 @@ describe('isThreadCapablePlatform', () => {
       devto: false,
       toutiao: false,
       youtube: false,
+      tiktok: false,
     });
   });
 

@@ -1103,7 +1103,32 @@ export class DashboardTrafficsDto {
 
 // ─── Draft Generation ─────────────────────────────────────────────────────────
 
+export class TikTokDraftContextDto {
+  @IsString()
+  @Matches(/^\d{18,20}$/)
+  videoId: string;
+
+  @IsString()
+  @MaxLength(300)
+  title: string;
+
+  @IsString()
+  @MaxLength(1000)
+  description: string;
+
+  @IsArray()
+  @ArrayMaxSize(5)
+  @IsString({ each: true })
+  @MaxLength(300, { each: true })
+  comments: string[];
+}
+
 export class GenerateDraftDto {
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => TikTokDraftContextDto)
+  tiktokContext?: TikTokDraftContextDto;
+
   @IsOptional()
   @IsString()
   projectId?: string;

@@ -195,7 +195,7 @@ export function localOpfsVideo(image: string | null | undefined): LocalOpfsVideo
 }
 
 export function isLongLocalVideoExecution(execution: SendExecution): boolean {
-  if (execution.kind !== 'EXTENSION' || execution.platform !== 'youtube' || execution.action !== 'POST' ||
+  if (execution.kind !== 'EXTENSION' || !['youtube', 'tiktok'].includes(execution.platform) || execution.action !== 'POST' ||
       (execution.context as { authorizationMode?: string } | null)?.authorizationMode !== 'NATIVE_FLOW_V1' ||
       !Array.isArray(execution.payload) || execution.payload.length !== 1) return false;
   const { image } = execution.payload[0] as { image?: string };
@@ -220,7 +220,7 @@ export function readYouTubeDraftRetry(context: unknown): YouTubeDraftRetry | und
 
 export function recordedYouTubeDraft(execution: SendExecution, segment: Pick<SendSegment, 'status' | 'result' | 'authorizedAt' | 'permitHash' | 'submitBefore'>): YouTubeDraftRetry | undefined {
   const stopped = isYouTubePreSaveStopped(segment);
-  if (!isLongLocalVideoExecution(execution) || (!stopped && (segment.status !== 'UNKNOWN' ||
+  if (execution.platform !== 'youtube' || !isLongLocalVideoExecution(execution) || (!stopped && (segment.status !== 'UNKNOWN' ||
       !segment.authorizedAt || !segment.permitHash || !segment.submitBefore))) return;
   const result = segment.result as { status?: string; url?: string } | null;
   const match = (stopped || result?.status === 'unknown') && /^https:\/\/www\.youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})$/.exec(result?.url ?? '');

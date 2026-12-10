@@ -1115,3 +1115,45 @@ YouTube Post retries. An unknown or confirmed outcome remains protected by
 the existing retry checks. The correction requires only a backend rollout.
 
 Deploy the backend first, upgrade the browser extension, then expose the website UI. No schema migration is required.
+
+## TikTok keyword scans
+
+TikTok scan support extends the existing Engage scan task and ingest routes.
+The platform catalog and the demand-driven scheduler determine whether
+TikTok keyword units are due. New extension builds pass `tiktokSearch=true` to
+`POST /engage/scan-tasks/ingest` to receive those units. Older builds omit the
+parameter and never claim TikTok work. TikTok uses the existing lease,
+freshness, scoring, ingest quotas, and project subscriptions. The extension
+scans the first video results page and leaves an incomplete lease to expire
+without ingesting or advancing it. Channel and tracked account units are
+unsupported. There is no data migration.
+
+The scan capability leaves the OAuth provider and sending capabilities
+unchanged. TikTok native local-video uploads require verified actor, permit and
+receipt support before the existing bind, retain, and release contracts can
+apply to TikTok Posts.
+
+## TikTok native local-video Posts and replies
+
+Controlled TikTok video Posts use the existing single-segment Post and
+`local_opfs` media contract. The node that owns the asset must claim the
+execution. TikTok uses the existing long-upload permit, occupancy renewal,
+and authenticated release endpoints. The stable browser actor is
+`tiktok.user_id`; the OAuth provider keeps its own identity and media path.
+A confirmed Post requires the canonical video link for the frozen account.
+The new `tiktokLocalVideo` compatibility bit leaves the list understood by
+old extensions unchanged. Unconfirmed uploads retain their asset and audit
+history. This needs no database migration.
+
+Controlled replies require a canonical TikTok video target and a native
+comment receipt on that video. Autonomous browser-write admission requires
+the updated reply client with `tiktokReply: true`. An ambiguous result
+remains in reconciliation. Unattended TikTok replies are disabled until
+the native comment receipt is validated on a live comment-enabled target.
+
+The optional `tiktokContext` field on the existing draft stream contains
+the original video ID, title, description, and up to five top-level comment
+samples. The generator requires the same video ID as the saved opportunity.
+Text remains transient and is escaped before entering the model prompt.
+Viewer opinions supply discussion context without becoming facts about the
+video. A request without fresh context uses the saved opportunity.

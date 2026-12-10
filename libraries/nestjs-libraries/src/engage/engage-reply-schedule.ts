@@ -109,6 +109,7 @@ export const PLATFORM_REPLY_RISK_CEILING: Record<ReplyPlatform, number> = {
   hackernews: 10,
   toutiao: 10,
   youtube: 10,
+  tiktok: 10,
 };
 
 /** Admin-tunable override of PLATFORM_REPLY_RISK_CEILING, as `{ platform: n }`. */
@@ -235,7 +236,7 @@ export const MAX_REPLY_DAILY_CEILING = 100;
 // the plan gate enforces on `targetRepliesPerDay`, so a loose number here has
 // nothing downstream to catch it.
 export type ReplyVolume = { typical: string; max: number; why: string };
-export const OPERATION_PLAN_REPLY_VOLUME: Record<Exclude<ReplyPlatform, 'youtube'>, ReplyVolume> = {
+export const OPERATION_PLAN_REPLY_VOLUME: Record<Exclude<ReplyPlatform, 'youtube' | 'tiktok'>, ReplyVolume> = {
   x: {
     typical: '3-4',
     max: 4,

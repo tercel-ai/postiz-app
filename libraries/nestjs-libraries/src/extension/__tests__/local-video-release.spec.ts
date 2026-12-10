@@ -38,6 +38,7 @@ describe('local video release', () => {
     }));
     expect(tx.sendExecution.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ organizationId: auth.org, extensionNodeId: { in: ['node-row', 'same-installation-other-user'] },
+        platform: { in: ['youtube', 'tiktok'] },
         OR: expect.arrayContaining([{ segments: { some: { status: { in: ['AUTHORIZED', 'UNKNOWN'] } } } }]) }),
     }));
     expect(receipt.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({
@@ -96,7 +97,7 @@ describe('local video release', () => {
   });
 });
 
-it('reads exact YouTube Post references for an authenticated browser without releasing the asset', async () => {
+it('reads exact YouTube and TikTok Post references for an authenticated browser without releasing the asset', async () => {
   const post = { id: 'published', title: 'Published demo', state: 'PUBLISHED', publishDate: new Date('2026-12-01T10:00:00Z') };
   const draft = { ...post, id: 'draft', state: 'DRAFT' };
   const findMany = vi.fn().mockResolvedValue([
@@ -114,7 +115,7 @@ it('reads exact YouTube Post references for an authenticated browser without rel
   await expect(service.localVideoPosts(auth, active.toUpperCase())).resolves.toEqual({ released: true, posts: [post, draft] });
   expect(nodes.authenticateIn).toHaveBeenCalledWith(tx, auth.org, auth.user, auth.nodeId, auth.token);
   expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
-    where: expect.objectContaining({ organizationId: auth.org, providerIdentifier: 'youtube', deletedAt: null, parentPostId: null }),
+    where: expect.objectContaining({ organizationId: auth.org, providerIdentifier: { in: ['youtube', 'tiktok'] }, deletedAt: null, parentPostId: null }),
   }));
   expect(release.findFirst).toHaveBeenCalledWith(expect.objectContaining({
     where: { organizationId: auth.org, operation: 'local-video-release:browser', requestId: active },

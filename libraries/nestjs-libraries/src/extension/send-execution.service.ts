@@ -500,7 +500,7 @@ export class SendExecutionService {
           executionId_segmentIndex: { executionId: id, segmentIndex: index },
         },
       });
-      if (youtubeStop && (node.status !== 'ACTIVE' || !isLongLocalVideoExecution(execution) || index !== 0 ||
+      if (youtubeStop && (node.status !== 'ACTIVE' || execution.platform !== 'youtube' || !isLongLocalVideoExecution(execution) || index !== 0 ||
           youtubeStop.fencingVersion !== execution.fencingVersion ||
           (youtubeStop.kind === 'verified_draft' ? !/^[A-Za-z0-9_-]{11}$/.test(youtubeStop.videoId ?? '')
             : youtubeStop.kind !== 'upload_not_dispatched' || youtubeStop.videoId !== undefined) ||

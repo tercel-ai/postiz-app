@@ -147,7 +147,8 @@ export class EngageController {
   async scanTasksIngest(
     @GetOrgFromRequest() org: Organization,
     @Body() body: EngageScanSyncDto,
-    @Query('youtubeSearch') youtubeSearch?: string
+    @Query('youtubeSearch') youtubeSearch?: string,
+    @Query('tiktokSearch') tiktokSearch?: string
   ) {
     console.log(
       '[ingest-ctrl] completed=',
@@ -182,6 +183,7 @@ export class EngageController {
       force: body.force,
       selectedUnits: body.selectedUnits,
       youtubeSearch: youtubeSearch === 'true',
+      tiktokSearch: tiktokSearch === 'true',
     });
   }
 
@@ -984,7 +986,8 @@ export class EngageController {
         body.mentions,
         abortController.signal,
         outputLength,
-        usages
+        usages,
+        body.tiktokContext
       )) {
         if (abortController.signal.aborted) break;
         draft += chunk;

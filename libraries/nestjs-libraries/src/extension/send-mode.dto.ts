@@ -93,6 +93,10 @@ export class BeginBrowserWriteDto extends BrowserWriteOwnerDto {
   @IsBoolean()
   youtubeReply?: boolean;
 
+  @IsOptional()
+  @IsBoolean()
+  tiktokReply?: boolean;
+
   @IsString()
   @Matches(/\S/)
   @MaxLength(128)

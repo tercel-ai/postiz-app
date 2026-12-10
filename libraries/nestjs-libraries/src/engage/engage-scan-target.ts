@@ -104,8 +104,8 @@ export function buildScanTargetKey(
         `Supported: ${[...SCANNABLE_PLATFORMS].join(', ')}.`
     );
   }
-  if (platform === 'toutiao' || platform === 'youtube') {
-    const name = platform === 'youtube' ? 'YouTube' : 'Toutiao';
+  if (platform === 'toutiao' || platform === 'youtube' || platform === 'tiktok') {
+    const name = platform === 'tiktok' ? 'TikTok' : platform === 'youtube' ? 'YouTube' : 'Toutiao';
     throw new BadRequestException(`${name} currently supports keyword search only.`);
   }
   if (scanTypeFor(platform) !== expectedScope) {

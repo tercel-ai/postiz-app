@@ -2016,7 +2016,7 @@ export class PostsService {
       if (!post.value.some(value => value.image?.some(media => media.storageType === 'local_opfs'))) continue;
       if (!controlledMode) throw new BadRequestException('LOCAL_VIDEO_CONTROLLED_REQUIRED');
       if (body.source === 'engage' || post.publishMethod === 'api' ||
-          (post.providerIdentifier || post.settings.__type) !== 'youtube' || post.value.length !== 1)
+          !['youtube', 'tiktok'].includes(post.providerIdentifier || post.settings.__type) || post.value.length !== 1)
         throw new BadRequestException('LOCAL_VIDEO_YOUTUBE_POST_REQUIRED');
       if (!localOpfsVideo(JSON.stringify(post.value[0].image)))
         throw new BadRequestException('INVALID_LOCAL_VIDEO_REFERENCE');
