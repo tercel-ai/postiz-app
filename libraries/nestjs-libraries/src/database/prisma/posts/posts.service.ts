@@ -15,6 +15,7 @@ import {
   BadRequestException,
   Injectable,
   Logger,
+  NotFoundException,
   ServiceUnavailableException,
   ValidationPipe,
 } from '@nestjs/common';
@@ -1639,8 +1640,12 @@ export class PostsService {
       true,
       projectId
     );
+    const [rootPost] = posts;
+    if (!rootPost) {
+      throw new NotFoundException('Post not found');
+    }
     const withMedia = await Promise.all(
-      (posts || []).map(async (post) => ({
+      posts.map(async (post) => ({
         ...post,
         // Same reload-time normalization as getPostsByGroup above.
         image: limitToOnePostableVideo(
@@ -1657,13 +1662,13 @@ export class PostsService {
         ),
       }))
     );
-    const settings = JSON.parse(posts[0].settings || '{}');
+    const settings = JSON.parse(rootPost.settings || '{}');
 
     const list = {
-      group: posts?.[0]?.group,
+      group: rootPost.group,
       posts: withMedia,
-      integrationPicture: posts[0]?.integration?.picture,
-      integration: posts[0].integrationId,
+      integrationPicture: rootPost.integration?.picture,
+      integration: rootPost.integrationId,
       settings,
       editable: this.toEditablePayload(withMedia, settings),
     };

@@ -1042,6 +1042,10 @@ The switch to Autonomous is blocked while a local-video Post is queued or only r
 
 A stopped original browser can submit the [YouTube pre-Save proof](multi-node-sending-api-ownership.md#controlled-youtube-local-video-execution). The backend locks the current sending mode in the same transaction that settles the original attempt. Controlled mode can schedule the original Post after the three-minute delay. During pause or handover, it records the stop and releases the original slot without queuing another attempt.
 
+The same requeue delay applies to a [verified TikTok pre-Post stop](multi-node-sending-api-ownership.md#tiktok-native-local-video-posts-and-replies).
+It uses the original Controlled intent and the existing queue.
+UNKNOWN and Autonomous or OAuth publishing use their existing recovery paths.
+
 An untouched legacy Reddit Plan post may pause at claim for Flair lookup. CONTROLLED keeps its queued intent until resolution and updates its content revision atomically; AUTONOMOUS keeps its original queue and validates the resolved settings revision at browser admission. Known required Flair without a match becomes a draft. A matching autonomous NOT_SUBMITTED claim can be released for lookup while retaining the claim time and receipt; missing or conflicting proof cannot be released. A prior controlled execution is eligible only when existing evidence proves it was not permitted to submit; uncertain or confirmed work continues through existing recovery.
 
 An unbound historical Reddit browser receipt may be reviewed only by its original user after stopping old executors and checking the community for the original post, in AUTONOMOUS or CONTROLLED mode. CONTROLLED recovery removes only that Post from the captured legacy drain and resumes the existing reallocation path. The original NOT_SUBMITTED evidence and audit receipt are retained; UNKNOWN or CONFIRMED never permits this recovery. Switching modes is not a recovery shortcut.

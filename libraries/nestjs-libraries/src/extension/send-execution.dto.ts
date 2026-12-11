@@ -55,9 +55,13 @@ class YouTubeStopDto {
   @IsOptional() @IsString() @Matches(/^[A-Za-z0-9_-]{11}$/) videoId?: string;
 }
 
+class TikTokStopDto {
+  @IsInt() @Min(1) fencingVersion: number;
+}
+
 export class StopSendDto {
-  @IsOptional() @IsIn(['LOCAL_MEDIA_MISSING', 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED', 'YOUTUBE_PRE_SAVE_STOPPED'])
-  failureCode?: 'LOCAL_MEDIA_MISSING' | 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' | 'YOUTUBE_PRE_SAVE_STOPPED';
+  @IsOptional() @IsIn(['LOCAL_MEDIA_MISSING', 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED', 'YOUTUBE_PRE_SAVE_STOPPED', 'TIKTOK_PRE_PUBLISH_STOPPED'])
+  failureCode?: 'LOCAL_MEDIA_MISSING' | 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' | 'YOUTUBE_PRE_SAVE_STOPPED' | 'TIKTOK_PRE_PUBLISH_STOPPED';
   @IsString() @MaxLength(200) eventId: string;
   @IsString() @MaxLength(64) journalDigest: string;
   @IsString() @MaxLength(64) permitHash: string;
@@ -65,6 +69,7 @@ export class StopSendDto {
   @IsIn([true]) noPendingSubmit: true;
   @IsString() @MaxLength(40) executorStoppedAt: string;
   @IsOptional() @ValidateNested() @Type(() => YouTubeStopDto) youtubeStop?: YouTubeStopDto;
+  @IsOptional() @ValidateNested() @Type(() => TikTokStopDto) tiktokStop?: TikTokStopDto;
 }
 
 export class ResumeXThreadDto {

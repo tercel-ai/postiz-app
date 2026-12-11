@@ -3,6 +3,7 @@ import { ACCOUNT_BOUND_PROTOCOL, hashSecret, sessionActorKey } from '../extensio
 import { ExtensionNodeService } from '../extension-node.service';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setupSend, sendNow as now } from './support/send-fixture';
+import { memorySendDatabase } from './support/memory-send-database';
 import { SendExecutionService } from '../send-execution.service';
 import { confirmSendPreflight } from '../send-preflight';
 import { releaseExpiredAccountWriterIn, sendHash } from '../send-coordination.utils';
@@ -791,26 +792,31 @@ describe('local video account occupancy and late receipts', () => {
   const videoUrl = `https://www.youtube.com/watch?v=${videoId}`;
   const native = { action: 'POST' as const, authorizationMode: 'NATIVE_FLOW_V1' as const };
 
-  async function videoAttempt(authorized = true) {
+  async function videoAttempt(authorized = true, platform: 'youtube' | 'tiktok' = 'youtube') {
+    const actor = platform === 'youtube' ? youtubeActor : {
+      platform, id: '1234567890123456789', namespace: 'tiktok.user_id', evidence: 'LIVE_PAGE_ACTOR',
+    };
     const f = fixture();
     await f.create('root', 'EXTENSION');
     const image = JSON.stringify([{
       storageType: 'local_opfs', localAssetId: 'b5e59cb0-2914-4fd0-b091-32e9e49289a3',
       ownerNodeId: 'node', fileSize: 4096, fileName: 'video.mp4', mimeType: 'video/mp4',
     }]);
-    Object.assign(f.db.rows('post')[0], { providerIdentifier: 'youtube', image,
-      settings: JSON.stringify({ title: 'Local video', type: 'unlisted', selfDeclaredMadeForKids: 'no' }) });
-    Object.assign(f.db.rows('sendIntent')[0], { platform: 'youtube', target: { id: youtubeActor.id, idNamespace: youtubeActor.namespace } });
-    Object.assign(f.db.rows('integration')[0], { providerIdentifier: 'youtube', internalId: youtubeActor.id, identityNamespace: youtubeActor.namespace });
-    Object.assign(f.db.rows('extensionNodeSession')[0], { platform: 'youtube',
-      accountIdentity: { id: youtubeActor.id, namespace: youtubeActor.namespace } });
+    Object.assign(f.db.rows('post')[0], { providerIdentifier: platform, image,
+      settings: JSON.stringify(platform === 'youtube'
+        ? { title: 'Local video', type: 'unlisted', selfDeclaredMadeForKids: 'no' }
+        : { privacy_level: 'SELF_ONLY' }) });
+    Object.assign(f.db.rows('sendIntent')[0], { platform, target: { id: actor.id, idNamespace: actor.namespace } });
+    Object.assign(f.db.rows('integration')[0], { providerIdentifier: platform, internalId: actor.id, identityNamespace: actor.namespace });
+    Object.assign(f.db.rows('extensionNodeSession')[0], { platform,
+      accountIdentity: { id: actor.id, namespace: actor.namespace } });
     Object.assign(f.db.rows('extensionNode')[0], { registeredByUserId: 'user', capabilities: {
-      youtube: { post: true, strictAccountVerification: true },
+      [platform]: { post: true, strictAccountVerification: true },
     } });
     const [original] = (await f.executions.claim(auth, { ...native, requestId: 'original' })).items;
     let permit: Awaited<ReturnType<typeof f.executions.start>> | undefined;
     if (authorized) {
-      await f.proof(original, youtubeActor);
+      await f.proof(original, actor);
       permit = await f.executions.start(auth, original.executionId, 0, original.leaseToken, native);
     }
     return { ...f, original, permit, scope: { executionId: original.executionId, videoId } };
@@ -876,6 +882,233 @@ describe('local video account occupancy and late receipts', () => {
         ...native, localVideoDraftResume: true,
       })).resolves.toMatchObject({ granted: true });
     }
+  });
+
+  function prePublishProof(f: Awaited<ReturnType<typeof videoAttempt>>) {
+    const { youtubeStop: _, ...proof } = preSaveProof(f, 'upload_not_dispatched');
+    return { ...proof, failureCode: 'TIKTOK_PRE_PUBLISH_STOPPED' as const,
+      tiktokStop: { fencingVersion: f.original.fencingVersion } };
+  }
+
+  it('requeues a stopped TikTok Post once and rechecks account pacing at the three-minute deadline', async () => {
+    const f = await videoAttempt(true, 'tiktok');
+    const proof = prePublishProof(f);
+    const stop = () => f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, proof);
+    const retryAt = new Date(+now + 180_000);
+    const claim = (requestId: string) => f.executions.claim(auth, { ...native, rootPostId: 'root', requestId });
+    await expect(stop()).resolves.toMatchObject({ retryNotBefore: retryAt.toISOString() });
+    await expect(stop()).resolves.toMatchObject({ retryNotBefore: retryAt.toISOString() });
+    expect(f.db.rows('post')[0]).toMatchObject({ id: 'root', state: 'QUEUE', publishDate: retryAt });
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'QUEUED', activeExecutionId: null, hasConfirmedSegments: false });
+    expect(f.db.rows('accountWriteState')[0].activeExecutionId).toBeNull();
+    expect(f.db.rows('sendQuotaReservation').map(row => row.state)).toEqual(['RELEASED']);
+    expect(f.db.rows('sendOutcomeEvent')).toHaveLength(1);
+    vi.setSystemTime(new Date(+retryAt - 1));
+    await expect(claim('early')).resolves.toMatchObject({ items: [] });
+    await expect(f.service.rescheduleQueuedPost('org', 'root', 'user', now, f.original.routeRevision, f.original.contentRevision, true))
+      .rejects.toThrow('SEND_RESCHEDULE_UNSAFE');
+    const pacedAt = new Date(+retryAt + 60_000);
+    f.db.rows('accountWriteState')[0].nextWriteNotBefore = pacedAt;
+    vi.setSystemTime(retryAt);
+    await expect(claim('paced')).resolves.toMatchObject({ items: [], reason: 'ACCOUNT_COOLDOWN_ACTIVE' });
+    vi.setSystemTime(pacedAt);
+    f.quotas.resolve.mockRestore();
+    const currentMinute = new Date().getUTCHours() * 60 + new Date().getUTCMinutes();
+    const hhmm = (minute: number) => new Date((minute % 1440) * 60_000).toISOString().slice(11, 16);
+    f.db.seed('settings', { key: 'platform_pacing', value: {
+      platforms: { tiktok: { window: { windowStart: hhmm(currentMinute + 60), windowEnd: hhmm(currentMinute + 120), timezone: 'UTC' } } },
+    } });
+    await expect(claim('window-closed')).resolves.toMatchObject({ items: [], reason: 'PLATFORM_WRITE_WINDOW_CLOSED' });
+    f.db.rows('settings').find(row => row.key === 'platform_pacing')!.value = {};
+    const [replacement] = (await claim('ready')).items;
+    expect(replacement.segments).toMatchObject([{ id: 'root' }]);
+    expect(replacement.executionId).not.toBe(f.original.executionId);
+  });
+
+  it.each(['none', 'earlier', 'longer', 'updated', 'same deadline updated', 'historical', 'closed platform window'] as const)(
+    'restores only the cooldown imposed by the expired TikTok execution (%s)', async existing => {
+    const f = await videoAttempt(true, 'tiktok');
+    const proof = prePublishProof(f);
+    const retryAt = new Date(+now + 180_000);
+    const earlyDeadline = new Date(+now + 240_000);
+    const laterDeadline = new Date(+now + 45 * 60_000);
+    const execution = f.db.rows('sendExecution')[0];
+    execution.gapMs = 30 * 60_000;
+    const imposedDeadline = new Date(+execution.leaseExpiresAt + execution.gapMs);
+    const account = () => f.db.rows('accountWriteState')[0];
+    if (existing === 'earlier') account().nextWriteNotBefore = earlyDeadline;
+    if (existing === 'longer') account().nextWriteNotBefore = laterDeadline;
+    vi.setSystemTime(new Date(+now + 125_000));
+    await f.service.recoverExpiredAccountWriters();
+    expect(f.db.rows('sendSegment')[0].status).toBe('UNKNOWN');
+    expect(f.db.rows('sendOutcomeEvent')).toHaveLength(0);
+    expect(account().nextWriteNotBefore).toEqual(existing === 'longer' ? laterDeadline : imposedDeadline);
+    if (existing === 'updated' || existing === 'same deadline updated') {
+      account().revision++;
+      account().nextWriteNotBefore = existing === 'updated' ? laterDeadline : imposedDeadline;
+    }
+    if (existing === 'historical') delete f.db.rows('sendSegment')[0].result.expiryCooldown;
+    const stop = () => f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, proof);
+    await expect(stop()).resolves.toMatchObject({ retryNotBefore: retryAt.toISOString() });
+    await expect(stop()).resolves.toMatchObject({ retryNotBefore: retryAt.toISOString() });
+    const retained = existing === 'earlier' ? earlyDeadline
+      : existing === 'longer' || existing === 'updated' ? laterDeadline
+      : existing === 'same deadline updated' || existing === 'historical' ? imposedDeadline : null;
+    expect(account().nextWriteNotBefore).toEqual(retained);
+
+    f.quotas.resolve.mockRestore();
+    const claim = (requestId: string) => f.executions.claim(auth, { ...native, rootPostId: 'root', requestId });
+    vi.setSystemTime(new Date(+retryAt - 1));
+    await expect(claim('before-retry')).resolves.toMatchObject({ items: [] });
+    vi.setSystemTime(retryAt);
+    if (retained) {
+      await expect(claim('cooldown-remains')).resolves.toMatchObject({ items: [], reason: 'ACCOUNT_COOLDOWN_ACTIVE' });
+      return;
+    }
+    if (existing === 'closed platform window') {
+      f.db.seed('settings', { key: 'platform_pacing', value: {
+        platforms: { tiktok: { window: { windowStart: '22:00', windowEnd: '23:00', timezone: 'UTC' } } },
+      } });
+      await expect(claim('window-closed')).resolves.toMatchObject({ items: [], reason: 'PLATFORM_WRITE_WINDOW_CLOSED' });
+      return;
+    }
+    await expect(claim('retry-due')).resolves.toMatchObject({ items: [{ segments: [{ id: 'root' }] }] });
+  });
+
+  it.each([
+    { code: 'P2034', exact: true },
+    { code: 'P2034', exact: false },
+    { code: 'P2002', exact: true },
+    { code: 'P2002', exact: false },
+  ])('settles overlapping first stops once ($code, exact replay: $exact)', async ({ code, exact }) => {
+    const f = await videoAttempt(true, 'tiktok');
+    const proof = prePublishProof(f);
+    const losingProof = exact ? proof : { ...proof, journalDigest: hashSecret('different concurrent body') };
+    const tables = [
+      'settings', 'userOrganization', 'user', 'integration', 'integrationProject',
+      'extensionNode', 'extensionNodeSession', 'accountWriteState', 'post', 'sendIntent', 'sendExecution',
+      'sendSegment', 'sendOutcomeEvent', 'sendQuotaBucket', 'sendQuotaReservation', 'sendMutationReceipt',
+    ];
+    const accountRevision = f.db.rows('accountWriteState')[0].revision;
+    const intentRevision = f.db.rows('sendIntent')[0].revision;
+    let firstSnapshotTaken!: () => void;
+    let resumeFirst!: () => void;
+    const firstSnapshot = new Promise<void>(resolve => { firstSnapshotTaken = resolve; });
+    const proceed = new Promise<void>(resolve => { resumeFirst = resolve; });
+    let generation = 0;
+    let attempts = 0;
+    let conflicts = 0;
+
+    // Use independent snapshots in place of the memory database's serialized transactions.
+    // The losing snapshot never commits. Simulate either database error the retry wrapper handles.
+    f.db.$transaction = async (work: (tx: ReturnType<typeof memorySendDatabase>) => Promise<unknown>,
+      options: { isolationLevel: string }) => {
+      expect(options.isolationLevel).toBe('Serializable');
+      const snapshotGeneration = generation;
+      const attempt = attempts++;
+      const snapshot = memorySendDatabase();
+      for (const table of tables) {
+        for (const row of f.db.rows(table)) snapshot.seed(table, row);
+      }
+      if (attempt === 0) {
+        firstSnapshotTaken();
+        await proceed;
+      }
+      const result = await work(snapshot);
+      if (generation !== snapshotGeneration) {
+        conflicts++;
+        throw Object.assign(new Error('Concurrent first delivery lost its snapshot'), { code });
+      }
+      for (const table of tables)
+        f.db.rows(table).splice(0, f.db.rows(table).length, ...structuredClone(snapshot.rows(table)));
+      generation++;
+      return result;
+    };
+
+    const stop = (body: typeof proof) => f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, body);
+    const loser = stop(losingProof).then(result => ({ result }), error => ({ error }));
+    await firstSnapshot;
+    const winner = await stop(proof).finally(resumeFirst);
+    const retryAt = new Date(+now + 180_000);
+    expect(winner).toEqual({ status: 'definitely_not_submitted', retryNotBefore: retryAt.toISOString() });
+    if (exact) expect(await loser).toEqual({ result: winner });
+    else expect(await loser).toMatchObject({ error: { message: 'SEND_OUTCOME_EVENT_CONFLICT' } });
+
+    expect(conflicts).toBe(1);
+    expect(attempts).toBe(3);
+    expect(f.db.rows('sendOutcomeEvent')).toHaveLength(1);
+    expect(f.db.rows('sendOutcomeEvent')[0]).toMatchObject({
+      eventId: proof.eventId, evidence: { evidence: JSON.stringify(proof) }, result: winner,
+    });
+    expect(f.db.rows('accountWriteState')[0].revision).toBe(accountRevision + 1);
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ revision: intentRevision + 1, status: 'QUEUED' });
+    expect(f.db.rows('sendQuotaReservation').map(row => row.state)).toEqual(['RELEASED']);
+    expect(f.db.rows('sendQuotaBucket').map(row => [row.heldUnits, row.confirmedUnits])).toEqual([[0, 0]]);
+    expect(f.db.rows('post')[0]).toMatchObject({ state: 'QUEUE', publishDate: retryAt });
+  });
+
+  it('keeps the three-minute retry eligible when an earlier settled stop is replayed', async () => {
+    const f = await videoAttempt(true, 'tiktok');
+    const firstProof = prePublishProof(f);
+    const replay = () => f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, firstProof);
+    const firstResult = await replay();
+    const started = new Date(+now + 180_000);
+    vi.setSystemTime(started);
+    f.db.rows('extensionNodeSession')[0].verificationExpiresAt = new Date(+now + 3_600_000);
+    const claim = (requestId: string) => f.executions.claim(auth, { ...native, rootPostId: 'root', requestId });
+    const [second] = (await claim('second')).items;
+    const actor = { platform: 'tiktok', id: '1234567890123456789', namespace: 'tiktok.user_id', evidence: 'LIVE_PAGE_ACTOR' };
+    await f.proof(second, actor);
+    const permit = await f.executions.start(auth, second.executionId, 0, second.leaseToken, native);
+    f.db.rows('sendExecution').find(e => e.id === second.executionId)!.gapMs = 10 * 60_000;
+    vi.setSystemTime(new Date(+started + 125_000));
+    await f.service.recoverExpiredAccountWriters();
+    const beforeReplay = structuredClone(f.db.rows('accountWriteState')[0]);
+    expect(beforeReplay.nextWriteNotBefore).toBeInstanceOf(Date);
+    await expect(replay()).resolves.toEqual(firstResult);
+    expect(f.db.rows('accountWriteState')[0]).toEqual(beforeReplay);
+    await expect(f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, {
+      ...firstProof, journalDigest: hashSecret('changed proof'),
+    })).rejects.toThrow('SEND_OUTCOME_EVENT_CONFLICT');
+    expect(f.db.rows('accountWriteState')[0]).toEqual(beforeReplay);
+
+    const proof = { ...prePublishProof({ ...f, original: second, permit }), executorStoppedAt: started.toISOString() };
+    const retryAt = new Date(+started + 180_000);
+    await expect(f.executions.stop(auth, second.executionId, 0, second.leaseToken, proof))
+      .resolves.toMatchObject({ retryNotBefore: retryAt.toISOString() });
+    expect(f.db.rows('accountWriteState')[0].nextWriteNotBefore).toBeNull();
+    f.quotas.resolve.mockRestore();
+    vi.setSystemTime(new Date(+retryAt - 1));
+    await expect(claim('early')).resolves.toMatchObject({ items: [] });
+    vi.setSystemTime(retryAt);
+    await expect(claim('third')).resolves.toMatchObject({ items: [{ segments: [{ id: 'root' }] }] });
+  });
+
+  it('holds the TikTok stop delay across a paused-mode settlement followed by Post Now', async () => {
+    const f = await videoAttempt(true, 'tiktok');
+    const mode = () => f.db.rows('settings').find(row => row.key === 'sending.organization_mode:org')!;
+    mode().value = { mode: 'AUTONOMOUS', revision: 2 };
+    await f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, prePublishProof(f));
+    mode().value = { mode: 'CONTROLLED', revision: 3 };
+    await f.service.retry('org', 'root', 'user', new Date(), true);
+    const expected = new Date(+now + 180_000);
+    expect(f.db.rows('post')[0].publishDate).toEqual(expected);
+    await f.service.rescheduleQueuedPost('org', 'root', 'user', new Date(),
+      f.original.routeRevision, f.original.contentRevision, true);
+    expect(f.db.rows('post')[0].publishDate).toEqual(expected);
+  });
+
+  it('rejects early TikTok stops for a foreign fence and after an UNKNOWN receipt', async () => {
+    const f = await videoAttempt(true, 'tiktok');
+    const proof = prePublishProof(f);
+    const stop = (body = proof) => f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, body);
+    await expect(stop({ ...proof, tiktokStop: { fencingVersion: f.original.fencingVersion + 1 } }))
+      .rejects.toThrow('STOP_CONFIRMATION_REQUIRED');
+    await f.executions.outcome(auth, f.original.executionId, 0, f.original.leaseToken, { eventId: 'lost', status: 'unknown' });
+    await expect(stop()).rejects.toThrow('STOP_CONFIRMATION_REQUIRED');
+    expect(f.db.rows('sendSegment')[0].status).toBe('UNKNOWN');
+    expect(f.db.rows('sendIntent')[0].status).toBe('RECONCILING');
+    expect(f.db.rows('sendQuotaReservation').map(row => row.state)).toEqual(['HELD']);
   });
 
   it('makes the original Post immediately due when detached proof arrives after three minutes', async () => {

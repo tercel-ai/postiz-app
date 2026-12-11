@@ -284,6 +284,7 @@ export class SendProtocolController {
       tiktokLocalVideo: controlled,
       localVideoPublishing: controlled,
       youtubePreSaveStop: true,
+      tiktokPrePublishStop: true,
       coordinationRequired: state.mode !== 'AUTONOMOUS', nodesEnabled: controlled,
       userId: user.id, organizationId: org.id, serverNow: new Date().toISOString() };
   }

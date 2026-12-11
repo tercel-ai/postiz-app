@@ -346,6 +346,7 @@ A single post.
 
 - **Path**: `id` — post id.
 - **Query**: `projectId` (optional) — scope to an aisee project.
+- **404** when the post does not exist, was deleted, or is outside the requested organization or project.
 
 ### GET /posts/find-slot
 

@@ -13,9 +13,6 @@ function createMocks() {
       createOrUpdatePost: vi.fn().mockResolvedValue({
         posts: [{ id: 'post-1', state: 'QUEUE' }],
       }),
-      // getPostsRecursively/getPost crash on an empty result (pre-existing,
-      // unrelated behavior — not this test's concern), so resolve a full
-      // post row here to isolate the projectId-forwarding assertion below.
       getPost: vi.fn().mockResolvedValue({
         id: 'post-1',
         group: 'group-1',
@@ -146,6 +143,15 @@ describe('PostsService projectId threading', () => {
       'AUTONOMOUS',
       { userId: 'user-1', existingOnly: false, requestId: undefined }
     );
+  });
+
+  it.each([true, false])('returns 404 for a missing scoped post (persistMedia: %s)', async (persistMedia) => {
+    mocks.postRepository.getPost.mockResolvedValueOnce(null);
+
+    await expect(service.getPost('org-1', 'missing-post', false, 'proj-1', persistMedia))
+      .rejects.toMatchObject({ status: 404, message: 'Post not found' });
+    expect(mocks.postRepository.getPost).toHaveBeenCalledTimes(1);
+    expect(mocks.postRepository.getPost).toHaveBeenCalledWith('missing-post', true, 'org-1', true, 'proj-1');
   });
 
   it('getPost forwards projectId down to PostsRepository.getPost', async () => {

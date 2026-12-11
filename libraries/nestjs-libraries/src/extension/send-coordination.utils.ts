@@ -156,7 +156,7 @@ export const SEND_PREPARATION_LIMIT_MS = 30 * 60_000;
 export const LOCAL_VIDEO_OCCUPANCY_MS = 120_000;
 export const LOCAL_VIDEO_OPERATION_LIMIT_MS = 2 * 60 * 60_000;
 export const LOCAL_VIDEO_DRAFT_RESUME_LIMIT_MS = 3 * 60_000;
-export const YOUTUBE_PRE_SAVE_RETRY_DELAY_MS = 3 * 60_000;
+export const LOCAL_VIDEO_STOP_RETRY_DELAY_MS = 3 * 60_000;
 
 export interface LocalOpfsVideo {
   storageType: 'local_opfs';
@@ -204,6 +204,7 @@ export function isLongLocalVideoExecution(execution: SendExecution): boolean {
 
 export type YouTubeDraftRetry = { executionId: string; videoId: string };
 export type YouTubeStopProof = { kind: 'verified_draft' | 'upload_not_dispatched'; fencingVersion: number; videoId?: string };
+export type LocalVideoStopProof = YouTubeStopProof | { kind: 'publish_not_dispatched'; fencingVersion: number };
 
 export function isYouTubePreSaveStopped(segment: Pick<SendSegment, 'status' | 'result'>) {
   const result = segment.result as { status?: string; failureCode?: string; stopped?: boolean } | null;
@@ -225,6 +226,43 @@ export function recordedYouTubeDraft(execution: SendExecution, segment: Pick<Sen
   const result = segment.result as { status?: string; url?: string } | null;
   const match = (stopped || result?.status === 'unknown') && /^https:\/\/www\.youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})$/.exec(result?.url ?? '');
   if (match) return { executionId: execution.id, videoId: match[1] };
+}
+
+const MISSING_RESULT_AFTER_EXPIRY = 'The browser lease and submit permit expired before a result was reported. Phase: AUTHORIZED; code: SEND_RESULT_MISSING_AFTER_EXPIRY.';
+
+function readMissingResultAfterExpiry(segment: Pick<SendSegment, 'status' | 'result'>) {
+  const result = segment.result as { status?: string; evidence?: string; eventId?: string; expiryCooldown?: {
+    prior: string | null; imposed: string; revision: number;
+  } } | null;
+  // Browser outcomes always carry an event ID. Accept only the expiry worker's placeholder.
+  if (segment.status === 'UNKNOWN' && result?.status === 'unknown' &&
+      result.evidence === MISSING_RESULT_AFTER_EXPIRY && result.eventId === undefined) return result;
+}
+
+export function canSettleTikTokPrePublishStop(segment: Pick<SendSegment, 'permitHash' | 'status' | 'result'>): boolean {
+  return !!segment.permitHash && (segment.status === 'AUTHORIZED' || !!readMissingResultAfterExpiry(segment));
+}
+
+/** Restore the deadline that was replaced by this segment's lease recovery, while it still owns the change. */
+export function cooldownBeforeLocalVideoExpiry(
+  segment: Pick<SendSegment, 'status' | 'result'>, account: AccountWriteState
+): Date | null | undefined {
+  const cooldown = readMissingResultAfterExpiry(segment)?.expiryCooldown;
+  if (!cooldown || account.activeExecutionId || account.revision !== cooldown.revision ||
+      account.nextWriteNotBefore?.getTime() !== Date.parse(cooldown.imposed)) return undefined;
+  if (cooldown.prior === null) return null;
+  const prior = Date.parse(cooldown.prior);
+  return Number.isFinite(prior) ? new Date(prior) : undefined;
+}
+
+export function localVideoRetryFloor(segments: Pick<SendSegment, 'status' | 'result'>[], requested: Date): Date {
+  return segments.reduce((floor, segment) => {
+    const result = segment.result as { status?: string; failureCode?: string; stopped?: boolean; retryNotBefore?: string } | null;
+    if (segment.status !== 'NOT_SUBMITTED' || result?.status !== 'definitely_not_submitted' || result.stopped !== true ||
+        !['TIKTOK_PRE_PUBLISH_STOPPED', 'YOUTUBE_PRE_SAVE_STOPPED'].includes(result.failureCode ?? '')) return floor;
+    const deadline = Date.parse(result.retryNotBefore ?? '');
+    return deadline > floor.getTime() ? new Date(deadline) : floor;
+  }, requested);
 }
 
 function localVideoOccupancySegments(segments: SendSegment[], now: Date, execution: SendExecution): SendSegment[] {
@@ -392,11 +430,17 @@ export async function releaseExpiredAccountWriterIn(
     });
   }
   if (unreportedPermitIds.length) {
+    const expiryCooldown = localVideo && nextWriteNotBefore &&
+        nextWriteNotBefore.getTime() > (account.nextWriteNotBefore?.getTime() ?? -Infinity)
+      ? { prior: account.nextWriteNotBefore?.toISOString() ?? null,
+          imposed: nextWriteNotBefore.toISOString(), revision: account.revision + 1 }
+      : undefined;
     await tx.sendSegment.updateMany({
       where: { id: { in: unreportedPermitIds }, executionId: execution.id, status: 'AUTHORIZED' },
       data: { status: 'UNKNOWN', result: sendJson({
         status: 'unknown',
-        evidence: 'The browser lease and submit permit expired before a result was reported. Phase: AUTHORIZED; code: SEND_RESULT_MISSING_AFTER_EXPIRY.',
+        evidence: MISSING_RESULT_AFTER_EXPIRY,
+        ...(expiryCooldown ? { expiryCooldown } : {}),
       }) },
     });
   }

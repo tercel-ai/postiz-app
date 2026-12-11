@@ -1152,6 +1152,33 @@ requires an OAuth credential on the selected account. A browser-only TikTok
 account is available for Controlled browser sending when its session is
 verified.
 
+TikTok and YouTube share the existing stop-confirmation transaction and
+three-minute requeue delay for Controlled local-video Posts. The protocol
+advertises `tiktokPrePublishStop: true` for clients that can report
+`failureCode: "TIKTOK_PRE_PUBLISH_STOPPED"` with `tiktokStop.fencingVersion`.
+The receipt is accepted only for the original active node, authorized
+segment, matching permit, fence and immutable Post. The client must
+acknowledge cancellation in the original document and close its uploader
+before reporting the stop. A browser-reported UNKNOWN remains in
+reconciliation. If the lease recovery worker first recorded a missing-result
+placeholder, the same valid original stop can still be accepted. When
+lease recovery extends the account cooldown, it records the prior and
+imposed deadlines and the account revision in the placeholder. The stop
+restores the prior deadline only if the imposed deadline and revision still
+match and the account has no active writer. Exact replays of settled
+outcomes return the recorded result before changing the account revision.
+A replay whose content differs from the recorded event is rejected.
+Historical placeholders without this evidence retain their cooldown. The transaction releases the original
+account slot and unused quota, then requeues at the later of acceptance and the
+verified stop time plus three minutes, if Controlled mode, the project and
+the account still allow it. The receipt records the earliest retry time
+even when the mode or project prevents automatic requeue. Manual Retry,
+Post Now and rescheduling honor that recorded floor. Claim and
+authorization recheck
+`platform_pacing`, `extension_publish.min_gap`, account cooldown, write
+window and quota. The three-minute rule adds no configuration key. The
+existing YouTube proof and exact-draft resume contract remain valid.
+
 A confirmed Post requires the canonical video link for the frozen account.
 The new `tiktokLocalVideo` compatibility bit leaves the list understood by
 old extensions unchanged. Unconfirmed uploads retain their asset and audit

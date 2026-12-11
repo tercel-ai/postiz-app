@@ -48,14 +48,17 @@ import {
   LOCAL_VIDEO_OCCUPANCY_MS,
   LOCAL_VIDEO_OPERATION_LIMIT_MS,
   LOCAL_VIDEO_DRAFT_RESUME_LIMIT_MS,
-  YOUTUBE_PRE_SAVE_RETRY_DELAY_MS,
+  LOCAL_VIDEO_STOP_RETRY_DELAY_MS,
+  canSettleTikTokPrePublishStop,
+  cooldownBeforeLocalVideoExpiry,
+  localVideoRetryFloor,
   isLongLocalVideoExecution,
   isYouTubePreSaveStopped,
   localOpfsVideo,
   readYouTubeDraftRetry,
   recordedYouTubeDraft,
   type YouTubeDraftRetry,
-  type YouTubeStopProof,
+  type LocalVideoStopProof,
   X_THREAD_MIN_PERMIT_MS,
   matchesSendActor,
   postSendHash,
@@ -73,7 +76,7 @@ export interface SendActor {
   observedAt?: string;
 }
 export interface SendOutcome {
-  failureCode?: 'LOCAL_MEDIA_MISSING' | 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' | 'YOUTUBE_PRE_SAVE_STOPPED';
+  failureCode?: 'LOCAL_MEDIA_MISSING' | 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' | 'YOUTUBE_PRE_SAVE_STOPPED' | 'TIKTOK_PRE_PUBLISH_STOPPED';
   eventId: string;
   status: 'confirmed' | 'unknown' | 'definitely_not_submitted';
   platformId?: string;
@@ -708,6 +711,12 @@ export class SendCoordinatorService {
         if (root.providerIdentifier === 'linkedin-page' && route.providerIdentifier !== 'linkedin-page') throw new BadRequestException('LINKEDIN_COMPANY_ACCOUNT_REQUIRED');
         await this.enrollAccountIn(tx, org, route.integrationId, route.canonicalAccountKey);
       }
+      const scheduledAt = ['youtube', 'tiktok'].includes(intent.platform)
+        ? localVideoRetryFloor(await tx.sendSegment.findMany({
+          where: { organizationId: org, execution: { sendIntentId: intent.id }, status: 'NOT_SUBMITTED' },
+          select: { status: true, result: true },
+        }), requestedAt ?? publishDate)
+        : requestedAt ?? publishDate;
       const revision = root.routeRevision + (route ? 1 : 0);
       await this.revokePreparationsIn(tx, org, revocable, requestedAt!, selection?.requestId ?? '', revision);
       const saved = await tx.sendIntent.updateMany({ where: { id: intent.id, organizationId: org, revision: intent.revision, activeExecutionId: intent.activeExecutionId, status: intent.status, fencingVersion: intent.fencingVersion },
@@ -717,7 +726,7 @@ export class SendCoordinatorService {
       if (saved.count !== 1) reject('SEND_INTENT_CHANGED');
       for (const post of posts) {
         const updated = await tx.post.updateMany({ where: { organizationId: org, id: post.id, state: post.state, sendIntentId: intent.id, releaseId: null, releaseURL: null, claimedAt: null, routeRevision: post.routeRevision, contentRevision: post.contentRevision },
-          data: { ...(selection ? { state: 'QUEUE', error: null } : {}), publishDate: requestedAt ?? publishDate, sendTarget: withPublishNowRequestedAt(route?.targetAccount ?? post.sendTarget, post.parentPostId ? null : requestedAt),
+          data: { ...(selection ? { state: 'QUEUE', error: null } : {}), publishDate: scheduledAt, sendTarget: withPublishNowRequestedAt(route?.targetAccount ?? post.sendTarget, post.parentPostId ? null : requestedAt),
             ...(route ? { integrationId: route.integrationId, routeRevision: revision, accountSelectionMode: 'EXPLICIT', accountResolution: 'RESOLVED', bindingSource: route.bindingSource, bindingSourceRevision: route.bindingRevision } : {}) } });
         if (updated.count !== 1) reject('SEND_RESCHEDULE_UNSAFE');
       }
@@ -1129,6 +1138,8 @@ export class SendCoordinatorService {
             sendIntentId: intent.id,
             state,
             ...(recovering || retryingUnsent ? { error: null } : {}),
+            ...(state === 'QUEUE' && ['youtube', 'tiktok'].includes(intent.platform)
+              ? { publishDate: localVideoRetryFloor(segments, post.publishDate) } : {}),
             routeRevision,
             contentRevision,
             integrationId: route?.integrationId ?? null,
@@ -2434,8 +2445,10 @@ export class SendCoordinatorService {
     }
   }
 
-  private async assertYouTubePreSaveStopIn(tx: Prisma.TransactionClient, execution: SendExecution,
-    intent: SendIntent, segment: SendSegment, proof: YouTubeStopProof, now: Date): Promise<YouTubeDraftRetry | undefined> {
+  private async assertLocalVideoStopIn(tx: Prisma.TransactionClient, execution: SendExecution,
+    intent: SendIntent, segment: SendSegment,
+    proof: LocalVideoStopProof,
+    now: Date): Promise<YouTubeDraftRetry | undefined> {
     if (!isLongLocalVideoExecution(execution) || execution.id !== intent.activeExecutionId ||
         proof.fencingVersion !== execution.fencingVersion || execution.fencingVersion !== intent.fencingVersion ||
         intent.hasConfirmedSegments || segment.segmentIndex !== 0 || segment.postId !== intent.rootPostId ||
@@ -2453,6 +2466,12 @@ export class SendCoordinatorService {
     if (!post || postSendHash(post) !== segment.contentHash)
       reject('STOP_CONFIRMATION_REQUIRED');
 
+    if (proof.kind === 'publish_not_dispatched') {
+      if (execution.platform !== 'tiktok' || !canSettleTikTokPrePublishStop(segment))
+        reject('STOP_CONFIRMATION_REQUIRED');
+      return;
+    }
+    if (execution.platform !== 'youtube') reject('STOP_CONFIRMATION_REQUIRED');
     const inherited = readYouTubeDraftRetry(execution.context);
     const known = recordedYouTubeDraft(execution, segment);
     if (proof.kind === 'verified_draft') {
@@ -2531,8 +2550,9 @@ export class SendCoordinatorService {
     index: number,
     outcome: SendOutcome,
     now: Date,
-    { verifiedReply = false, verifiedXDraft = false, youtubeStop }:
-      { verifiedReply?: boolean; verifiedXDraft?: boolean; youtubeStop?: YouTubeStopProof & { stoppedAt: Date } } = {}
+    { verifiedReply = false, verifiedXDraft = false, videoStop }:
+      { verifiedReply?: boolean; verifiedXDraft?: boolean;
+        videoStop?: LocalVideoStopProof & { stoppedAt: Date } } = {}
   ) {
     if (
       outcome.url &&
@@ -2547,8 +2567,22 @@ export class SendCoordinatorService {
       )
     )
       throw new BadRequestException('INVALID_SEND_OUTCOME');
+    // A settled event is a read. Only a first delivery advances the account write version.
+    const key = {
+      executionId: execution.id,
+      segmentIndex: index,
+      eventId: outcome.eventId,
+    };
+    const hash = sendHash(outcome);
+    const prior = await tx.sendOutcomeEvent.findUnique({
+      where: { executionId_segmentIndex_eventId: key },
+    });
+    if (prior) {
+      if (prior.requestHash !== hash) reject('SEND_OUTCOME_EVENT_CONFLICT');
+      return prior.result as { status: string; conflict?: boolean; retryNotBefore?: string };
+    }
     const org = execution.organizationId;
-    const youtubeMode = youtubeStop && await this.modes.lockModeIn(tx, org);
+    const videoStopMode = videoStop && await this.modes.lockModeIn(tx, org);
     const account = await tx.accountWriteState.findUniqueOrThrow({
       where: {
         organizationId_canonicalAccountKey: {
@@ -2573,24 +2607,12 @@ export class SendCoordinatorService {
         },
       },
     });
-    const key = {
-      executionId: execution.id,
-      segmentIndex: index,
-      eventId: outcome.eventId,
-    };
-    const hash = sendHash(outcome);
-    const prior = await tx.sendOutcomeEvent.findUnique({
-      where: { executionId_segmentIndex_eventId: key },
-    });
-    if (prior) {
-      if (prior.requestHash !== hash) reject('SEND_OUTCOME_EVENT_CONFLICT');
-      return prior.result as { status: string; conflict?: boolean; retryNotBefore?: string };
-    }
-    const stoppedYouTubeDraft = youtubeStop
-      ? await this.assertYouTubePreSaveStopIn(tx, execution, intent, segment, youtubeStop, now) : undefined;
-    const retryNotBefore = youtubeStop && youtubeMode?.mode === 'CONTROLLED' && account.rolloutReady &&
-      await this.claimProjectActive(org, execution.projectId)
-      ? new Date(Math.max(now.getTime(), youtubeStop.stoppedAt.getTime() + YOUTUBE_PRE_SAVE_RETRY_DELAY_MS)) : undefined;
+    const stoppedYouTubeDraft = videoStop
+      ? await this.assertLocalVideoStopIn(tx, execution, intent, segment, videoStop, now) : undefined;
+    const stopRetryFloor = videoStop
+      ? new Date(Math.max(now.getTime(), videoStop.stoppedAt.getTime() + LOCAL_VIDEO_STOP_RETRY_DELAY_MS)) : undefined;
+    const retryNotBefore = stopRetryFloor && videoStopMode?.mode === 'CONTROLLED' && account.rolloutReady &&
+      await this.claimProjectActive(org, execution.projectId) ? stopRetryFloor : undefined;
     if (execution.platform === 'youtube' && isLongLocalVideoExecution(execution) && outcome.status === 'confirmed' &&
         (!/^[A-Za-z0-9_-]{11}$/.test(outcome.platformId ?? '') || outcome.url !== `https://www.youtube.com/watch?v=${outcome.platformId}`))
       throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
@@ -2787,7 +2809,7 @@ export class SendCoordinatorService {
         if (
           !outcome.stopped ||
           !outcome.evidence?.trim() ||
-          (!youtubeStop && segment.submitBefore && segment.submitBefore > now)
+          (!videoStop && segment.submitBefore && segment.submitBefore > now)
         )
           reject('STOP_CONFIRMATION_REQUIRED');
         const redditFlairStop = outcome.failureCode === 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' &&
@@ -2798,7 +2820,7 @@ export class SendCoordinatorService {
         await tx.sendSegment.update({
           where: { id: segment.id },
           data: { status: 'NOT_SUBMITTED', result: sendJson({ ...outcome,
-            ...(retryNotBefore ? { retryNotBefore: retryNotBefore.toISOString() } : {}),
+            ...(stopRetryFloor ? { retryNotBefore: stopRetryFloor.toISOString() } : {}),
           }) },
         });
         await tx.sendExecution.update({
@@ -2821,10 +2843,19 @@ export class SendCoordinatorService {
             }) } : {}),
           },
         });
-        await tx.accountWriteState.updateMany({
-          where: { id: account.id, activeExecutionId: execution.id },
-          data: { activeExecutionId: null },
-        });
+        const previousCooldown = videoStop ? cooldownBeforeLocalVideoExpiry(segment, account) : undefined;
+        if (previousCooldown !== undefined) {
+          await tx.accountWriteState.updateMany({
+            where: { id: account.id, revision: account.revision + 1, activeExecutionId: null,
+              nextWriteNotBefore: account.nextWriteNotBefore },
+            data: { nextWriteNotBefore: previousCooldown },
+          });
+        } else {
+          await tx.accountWriteState.updateMany({
+            where: { id: account.id, activeExecutionId: execution.id },
+            data: { activeExecutionId: null },
+          });
+        }
         await tx.post.updateMany({
           where: { organizationId: org, id: segment.postId, releaseId: null, releaseURL: null },
           data: retryNotBefore ? { state: 'QUEUE', error: null, publishDate: retryNotBefore }
@@ -3673,9 +3704,10 @@ export class SendCoordinatorService {
         where: { id: intent.id },
         data: { status: 'QUEUED', revision: { increment: 1 }, context: publishNow && intent.action === 'POST' ? sendJson({ ...(intent.context as Record<string, unknown> | null), manualPostNow: true }) : this.manualReplyRetryContext(intent) },
       });
+      const publishDate = localVideoRetryFloor(segments, now);
       for (const item of posts) await tx.post.updateMany({
         where: { organizationId: org, id: item.id, sendIntentId: intent.id },
-        data: { state: 'QUEUE', error: null, publishDate: now, ...(publishNow && intent.action === 'POST'
+        data: { state: 'QUEUE', error: null, publishDate, ...(publishNow && intent.action === 'POST'
           ? { sendTarget: withPublishNowRequestedAt(item.sendTarget, item.parentPostId ? null : now) } : {}) },
       });
       return { sendIntentId: intent.id, status: 'QUEUED' };
