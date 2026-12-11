@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SocialAccountIdentityService } from '../../../../extension/social-account-identity.service';
 import { IntegrationRepository } from '../integration.repository';
 import { memorySendDatabase } from '../../../../extension/__tests__/support/memory-send-database';
 
@@ -168,5 +169,91 @@ describe('active social profile uniqueness', () => {
     expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
     expect(f.db.rows('integration')).toHaveLength(1);
     expect(transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
+  });
+});
+
+describe('TikTok OAuth and browser identity', () => {
+  const actor = '7123456789012345678';
+  const grant = 'tiktok_app_open_id';
+  function tiktokFixture() {
+    const { db, repository, seed } = fixture();
+    const identify = (extensionRecovery?: { integrationId: string; verifiedByUserId: string; probeId: string }) =>
+      new SocialAccountIdentityService(db).resolve('org', 'tiktok', 'tiktok.user_id', actor, {
+        source: 'EXTENSION', maxChannels: null, canCreate: true, handle: 'alice', extensionRecovery,
+      });
+    const connect = (existing?: string, openId = grant) => repository.createOrUpdateIntegration(
+      undefined, false, 'org', 'Alice', undefined, 'social', openId, 'tiktok', 'oauth-token', 'rotated',
+      3600, 'Alice', false, existing ? openId : undefined, undefined, undefined, 'legacy', undefined, existing,
+    );
+    return { db, repository, seed, identify, connect };
+  }
+  const liveSession = (f: ReturnType<typeof tiktokFixture>, integrationId: string, overrides = {}) =>
+    f.db.seed('extensionNodeSession', {
+      organizationId: 'org', integrationId, platform: 'tiktok', verificationStatus: 'VERIFIED',
+      identityObservedAt: new Date(), verificationExpiresAt: new Date(Date.now() + 60_000),
+      evidenceKind: 'LIVE_PAGE_ACTOR', extensionNode: { status: 'ACTIVE' },
+      accountIdentity: { id: actor, namespace: 'tiktok.user_id', handle: 'alice' }, ...overrides,
+    });
+
+  it.each([null, 'id'])('keeps the full OAuth grant on browser recovery from legacy root %s', async rootInternalId => {
+    const f = tiktokFixture();
+    f.seed({ id: 'tiktok', providerIdentifier: 'tiktok', internalId: grant, rootInternalId, token: 'prior-token', inBetweenSteps: false });
+    await expect(f.identify()).resolves.toMatchObject({ recovery: { integrationId: 'tiktok' } });
+    await expect(f.identify({ integrationId: 'tiktok', verifiedByUserId: 'owner', probeId: 'probe' }))
+      .resolves.toMatchObject({ account: { internalId: actor, rootInternalId: grant, token: 'prior-token' } });
+    await expect(f.repository.findOAuthRefreshTarget('org', 'tiktok', grant)).resolves.toMatchObject({ id: 'tiktok' });
+    await expect(f.connect('tiktok')).resolves.toMatchObject({
+      id: 'tiktok', identityNamespace: 'tiktok.user_id', internalId: actor, rootInternalId: grant, token: 'oauth-token',
+    });
+    await expect(f.connect('tiktok', 'different-open-id')).rejects.toThrow('INVALID_REFRESH_TARGET');
+  });
+
+  it('rotates a browser-linked OAuth credential in place using the numeric identity from the refresh job', async () => {
+    const f = tiktokFixture();
+    const { account } = await f.identify();
+    liveSession(f, account!.id);
+    await f.connect();
+    const rotate = () => f.repository.createOrUpdateIntegration(
+      undefined, false, 'org', 'Alice', undefined, 'social', actor, 'tiktok', 'oauth-rotated', 'rotated',
+      3600, 'Alice', false, undefined, undefined, undefined, 'tiktok.user_id',
+    );
+    await expect(rotate()).resolves.toMatchObject({ id: account!.id, rootInternalId: grant, token: 'oauth-rotated' });
+    expect(f.db.rows('integration')).toHaveLength(1);
+    await f.repository.updateIntegration(account!.id, { deletedAt: new Date() });
+    await expect(rotate()).rejects.toThrow('INVALID_REFRESH_TARGET');
+  });
+
+  it('stores the complete grant on a new OAuth-only record', async () => {
+    const f = tiktokFixture();
+    await expect(f.connect()).resolves.toMatchObject({ internalId: grant, rootInternalId: grant, token: 'oauth-token' });
+  });
+
+  it('adds OAuth to a browser-first account with the same verified live actor and retains original sends', async () => {
+    const f = tiktokFixture();
+    const { account } = await f.identify();
+    await expect(f.repository.findOAuthRefreshTarget('org', 'tiktok', account!.id)).resolves.toBeNull();
+    liveSession(f, account!.id);
+    f.db.seed('sendIntent', { organizationId: 'org', integrationId: account!.id });
+    await expect(f.connect()).resolves.toMatchObject({
+      id: account!.id, identityNamespace: 'tiktok.user_id', internalId: actor, rootInternalId: grant, token: 'oauth-token',
+    });
+    expect(f.db.rows('integration')).toHaveLength(1);
+    await expect(f.connect(account!.id)).resolves.toMatchObject({ id: account!.id, token: 'oauth-token' });
+    await expect(f.connect(undefined, 'different-open-id')).rejects.toThrow('ACCOUNT_PROFILE_CONFLICT');
+    expect(f.db.rows('sendIntent')).toMatchObject([{ integrationId: account!.id }]);
+  });
+
+  it.each([
+    { identityObservedAt: new Date(0) },
+    { verificationExpiresAt: new Date(0) },
+    { accountIdentity: { id: '7463456789012345678', namespace: 'tiktok.user_id', handle: 'alice' } },
+    { accountIdentity: { id: actor, namespace: 'tiktok.user_id', handle: 'somebody_else' } },
+    { extensionNode: { status: 'REVOKED' } },
+  ])('rejects a handle match without fresh evidence of the same browser account (%j)', async overrides => {
+    const f = tiktokFixture();
+    const { account } = await f.identify();
+    liveSession(f, account!.id, overrides);
+    await expect(f.connect()).rejects.toThrow('ACCOUNT_PROFILE_CONFLICT');
+    expect(f.db.rows('integration')).toMatchObject([{ id: account!.id, token: '' }]);
   });
 });

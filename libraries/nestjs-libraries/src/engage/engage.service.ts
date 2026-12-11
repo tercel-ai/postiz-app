@@ -1753,10 +1753,11 @@ export class EngageService implements OnApplicationBootstrap {
     const targetPlatform = normalizeEngagePlatform(
       dto.targetPlatform ?? opportunity.platform
     );
-    if (targetPlatform === 'youtube') {
+    if (targetPlatform === 'youtube' || targetPlatform === 'tiktok') {
+      const label = targetPlatform === 'youtube' ? 'YouTube' : 'TikTok';
       throw new BadRequestException({
         code: 'reference_post_target_required',
-        message: 'Choose a text-post platform for this YouTube reference.',
+        message: `Choose a text-post platform for this ${label} reference.`,
       });
     }
 
@@ -2692,8 +2693,11 @@ export class EngageService implements OnApplicationBootstrap {
       await this._validateReplyUrl(ctx.platform, url, ctx.externalPostId);
     }
 
-    const youtubeCommentId = ctx.platform === 'youtube' && url ? new URL(url).searchParams.get('lc') : undefined;
-    if (ctx.platform === 'youtube' && (!youtubeCommentId || !browserWriteId))
+    const requiresCommentReceipt = ctx.platform === 'youtube' || ctx.platform === 'tiktok';
+    const commentId = requiresCommentReceipt && url
+      ? new URL(url).searchParams.get(ctx.platform === 'tiktok' ? 'comment' : 'lc')
+      : undefined;
+    if (requiresCommentReceipt && (!commentId || !browserWriteId))
       throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
 
     let releaseId: string | undefined;
@@ -2701,7 +2705,7 @@ export class EngageService implements OnApplicationBootstrap {
       if (!userId || (browserWriteId !== undefined && (typeof browserWriteId !== 'string' || !/^\S{1,128}$/.test(browserWriteId))))
         throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
       const receipt = await this._sendModes?.getConfirmedBrowserReply(org.id, userId, browserWriteId, ctx.postId, ctx.platform, url);
-      if (!receipt || (youtubeCommentId && receipt.releaseId !== youtubeCommentId))
+      if (!receipt || (commentId && receipt.releaseId !== commentId))
         throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
       releaseId = receipt.releaseId;
     }
@@ -2911,6 +2915,13 @@ export class EngageService implements OnApplicationBootstrap {
     // releaseURL nothing could ever sync — a silent, permanent no-metrics state.
     // Everything else has no releaseURL-dependent id parser, so the host IS the
     // whole check; when one gains a parser, add it here next to these.
+    if (platform === 'tiktok') {
+      const link = new URL(url);
+      const video = /^\/@[a-z\d_.]{1,24}\/video\/(\d{18,20})$/i.exec(link.pathname)?.[1];
+      if (link.origin !== 'https://www.tiktok.com' || link.username || link.password || link.hash ||
+          !video || video !== externalPostId || !/^\?comment=\d{18,20}$/.test(link.search))
+        throw new BadRequestException('Invalid TikTok reply URL — link directly to a comment on the original video.');
+    }
     if (platform === 'youtube') {
       const link = new URL(url);
       const videos = link.searchParams.getAll('v');

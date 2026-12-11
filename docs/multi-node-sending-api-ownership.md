@@ -1139,7 +1139,19 @@ Controlled TikTok video Posts use the existing single-segment Post and
 `local_opfs` media contract. The node that owns the asset must claim the
 execution. TikTok uses the existing long-upload permit, occupancy renewal,
 and authenticated release endpoints. The stable browser actor is
-`tiktok.user_id`; the OAuth provider keeps its own identity and media path.
+`tiktok.user_id`. For an OAuth-linked browser account, `Integration.internalId`
+continues to identify that browser actor while the existing `rootInternalId`
+holds the app's OAuth grant identifier. OAuth reconnect verifies that grant
+against the callback, including previously recovered OAuth accounts whose
+grant root was already saved. An initial OAuth link to a browser-first account
+requires an active verified node with a matching live TikTok actor and
+provider-reported handle observed within the last five minutes. An existing
+grant can only be reconnected with the same OAuth identifier. This keeps the
+original Integration and its sending history. Autonomous API publishing
+requires an OAuth credential on the selected account. A browser-only TikTok
+account is available for Controlled browser sending when its session is
+verified.
+
 A confirmed Post requires the canonical video link for the frozen account.
 The new `tiktokLocalVideo` compatibility bit leaves the list understood by
 old extensions unchanged. Unconfirmed uploads retain their asset and audit
@@ -1147,9 +1159,18 @@ history. This needs no database migration.
 
 Controlled replies require a canonical TikTok video target and a native
 comment receipt on that video. Autonomous browser-write admission requires
-the updated reply client with `tiktokReply: true`. An ambiguous result
-remains in reconciliation. Unattended TikTok replies are disabled until
-the native comment receipt is validated on a live comment-enabled target.
+the updated reply client with `tiktokReply: true`. The existing
+`PATCH /engage/sent/:id/publish-reply` callback additionally requires a
+`browserWriteId` and a direct `?comment=<id>` link to the opportunity's video.
+The confirmed COMMENT outcome must belong to the same organization, user, Post
+and platform, and its saved link and comment ID must match the callback. A
+missing or mismatched outcome leaves the business reply, opportunity and
+billing unchanged. An ambiguous result remains in reconciliation. Unattended
+TikTok replies are disabled until the native comment receipt is validated on
+a live comment-enabled target.
+
+A TikTok video can serve as a source for Turn into Post. The generator requires
+an explicit text-post target before generation, draft persistence or billing.
 
 The optional `tiktokContext` field on the existing draft stream contains
 the original video ID, title, description, and up to five top-level comment

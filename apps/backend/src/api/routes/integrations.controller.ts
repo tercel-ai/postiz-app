@@ -1,6 +1,6 @@
 import { SendModeService } from '@gitroom/nestjs-libraries/extension/send-mode.service';
 import { isAccountBoundSendingEnabled } from '@gitroom/nestjs-libraries/extension/account-bound-sending.config';
-import { oauthSocialIdentity } from '@gitroom/nestjs-libraries/extension/social-account-identity.service';
+import { oauthSocialIdentity, tiktokOAuthGrantId } from '@gitroom/nestjs-libraries/extension/social-account-identity.service';
 import {
   Body,
   Controller,
@@ -913,7 +913,7 @@ export class IntegrationsController {
     }
 
     const refreshState = await ioRedis.get(`refresh:${body.state}`);
-    let refreshTarget: { id: string; internalId: string; identityNamespace: string } | null = null;
+    let refreshTarget: Awaited<ReturnType<IntegrationService['getIntegrationById']>> = null;
     if (refreshState) {
       await ioRedis.del(`refresh:${body.state}`);
       let saved: { org?: string; provider?: string; id?: string; internalId?: string } | null;
@@ -933,7 +933,10 @@ export class IntegrationsController {
     } else {
       await this.assertUserProviderAllowed(integration);
     }
-    const refresh = refreshTarget?.internalId;
+    const refresh = refreshTarget && integration === 'tiktok'
+      ? tiktokOAuthGrantId(refreshTarget) : refreshTarget?.internalId;
+    if (refreshTarget && integration === 'tiktok' && !refresh)
+      throw new HttpException('INVALID_REFRESH_TARGET', 400);
 
     const onboarding = await ioRedis.get(`onboarding:${body.state}`);
     if (onboarding) {
@@ -1028,7 +1031,7 @@ export class IntegrationsController {
         validName.trim(),
         picture,
         'social',
-        refreshTarget?.internalId ?? String(id),
+        integration === 'tiktok' ? String(id) : refreshTarget?.internalId ?? String(id),
         integration,
         accessToken,
         refreshToken,
@@ -1044,7 +1047,7 @@ export class IntegrationsController {
               Buffer.from(body.code, 'base64').toString()
             )
           : undefined,
-        refreshTarget?.identityNamespace ?? 'legacy',
+        integration === 'tiktok' ? 'legacy' : refreshTarget?.identityNamespace ?? 'legacy',
         !refreshTarget && (await this.controlled(org.id)) ? { maxChannels: await this._permissionsService.channelCreationLimit(org.id, user.id) } : undefined,
         refreshTarget?.id
       );

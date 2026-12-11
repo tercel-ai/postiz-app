@@ -98,6 +98,39 @@ describe('publishExtensionReply — commit on confirmed extension success', () =
     expect(updateReplyUrl).toHaveBeenCalledWith('org-1', 'r1', url, undefined, { markPublished: true, releaseId: 'actual123' });
   });
 
+  const tiktokVideoId = '7716527102622846216';
+  const tiktokCommentId = '7716527102622846217';
+  const tiktokVideo = `https://www.tiktok.com/@creator/video/${tiktokVideoId}`;
+  const tiktokReply = `${tiktokVideo}?comment=${tiktokCommentId}`;
+
+  it.each([
+    [tiktokVideo, undefined, undefined],
+    [tiktokReply, undefined, tiktokCommentId],
+    [tiktokReply, 'write', '7716527102622846218'],
+    [tiktokReply, 'write', undefined],
+    [tiktokReply.replace(tiktokVideoId, '7716527102622846219'), 'write', tiktokCommentId],
+    [`${tiktokReply}&comment=${tiktokCommentId}`, 'write', tiktokCommentId],
+  ])('keeps a TikTok reply unconfirmed without an exact original receipt (%s, %s, %s)', async (url, writeId, releaseId) => {
+    const { service, updateReplyUrl, claimOpportunityForReply, postOverage } = build({
+      ...draftCtx, platform: 'tiktok', externalPostId: tiktokVideoId,
+    });
+    Object.assign(service, { _sendModes: { getConfirmedBrowserReply: vi.fn().mockResolvedValue(releaseId ? { releaseId } : null) } });
+    await expect(service.publishExtensionReply(org, 'u1', 'r1', url, undefined, writeId)).rejects.toMatchObject({ status: 400 });
+    expect(updateReplyUrl).not.toHaveBeenCalled();
+    expect(claimOpportunityForReply).not.toHaveBeenCalled();
+    expect(postOverage.deductIfOverage).not.toHaveBeenCalled();
+  });
+
+  it('settles a TikTok reply with the original matching browser receipt', async () => {
+    const { service, updateReplyUrl } = build({ ...draftCtx, platform: 'tiktok', externalPostId: tiktokVideoId });
+    const getConfirmedBrowserReply = vi.fn().mockResolvedValue({ releaseId: tiktokCommentId });
+    Object.assign(service, { _sendModes: { getConfirmedBrowserReply } });
+    await expect(service.publishExtensionReply(org, 'u1', 'r1', tiktokReply, undefined, 'write'))
+      .resolves.toMatchObject({ state: 'PUBLISHED', replyUrl: tiktokReply });
+    expect(getConfirmedBrowserReply).toHaveBeenCalledWith('org-1', 'u1', 'write', 'p1', 'tiktok', tiktokReply);
+    expect(updateReplyUrl).toHaveBeenCalledWith('org-1', 'r1', tiktokReply, undefined, { markPublished: true, releaseId: tiktokCommentId });
+  });
+
   it('rejects a reference to a different browser receipt', async () => {
     const { service, updateReplyUrl, postOverage } = build({ ...draftCtx, platform: 'hackernews' });
     const getConfirmedBrowserReply = vi.fn().mockResolvedValue(null);

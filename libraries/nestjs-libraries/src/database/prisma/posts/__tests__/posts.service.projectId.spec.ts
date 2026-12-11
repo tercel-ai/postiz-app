@@ -85,6 +85,31 @@ describe('PostsService projectId threading', () => {
     service = createService(mocks);
   });
 
+  it.each(['schedule', 'now'])('checks the selected TikTok OAuth credential before %s creates work', async type => {
+    vi.spyOn(service, 'isControlled').mockResolvedValue(false);
+    Object.assign(mocks.integrationService, {
+      getIntegrationById: vi.fn().mockResolvedValue({ providerIdentifier: 'tiktok', token: '' }),
+    });
+    const body = makeBody();
+    body.type = type;
+    body.posts[0].settings.__type = 'tiktok';
+    await expect(service.createPost('org-1', body, 'user-1')).rejects.toMatchObject({ status: 400 });
+    expect(mocks.postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    expect(service.startWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('keeps a Controlled TikTok draft on the browser route without requiring API credentials', async () => {
+    vi.spyOn(service, 'isControlled').mockResolvedValue(true);
+    Object.assign(mocks.postOverageService, { assertDraftQuota: vi.fn() });
+    const body = makeBody();
+    body.type = 'draft';
+    body.posts[0].settings.__type = 'tiktok';
+    body.posts[0].publishMethod = 'extension';
+    await service.createPost('org-1', body, 'user-1');
+    expect(mocks.postRepository.createOrUpdatePost.mock.calls[0][8]).toBe('EXTENSION');
+    expect(service.startWorkflow).not.toHaveBeenCalled();
+  });
+
   it('createPost forwards body.projectId to PostsRepository.createOrUpdatePost', async () => {
     await service.createPost('org-1', makeBody({ projectId: 'proj-1' }), 'user-1');
 

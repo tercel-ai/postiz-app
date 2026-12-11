@@ -95,7 +95,7 @@ function makeService(posts: any[], planRoots?: any[]) {
 // registered platform in one org-scoped read (the client caches it, like
 // GET /engage/config), mirroring exactly what resolvePublishMethod enforces at
 // commit time.
-function makeServiceWithIntegrations(integrations: any[]) {
+function makeServiceWithIntegrations(integrations: any[], platforms: string[] = []) {
   return new PostsService(
     {} as any,
     {
@@ -103,6 +103,7 @@ function makeServiceWithIntegrations(integrations: any[]) {
         { identifier: 'x', name: 'X' },
         { identifier: 'hackernews', name: 'Hacker News' },
         { identifier: 'mastodon', name: 'Mastodon' },
+        ...platforms.map(identifier => ({ identifier, name: identifier })),
       ],
     } as any,
     { getIntegrationsList: vi.fn().mockResolvedValue(integrations) } as any,
@@ -165,6 +166,13 @@ describe('PostsService.getPublishMethods', () => {
     expect(devto.reason).toBe('ACCOUNT_BINDING_REQUIRED');
   });
 
+  it.each([['', false], ['oauth-token', true]])('reports TikTok API capability from OAuth credentials (%s)', async (token, apiCapable) => {
+    const service = makeServiceWithIntegrations([{ providerIdentifier: 'tiktok', token }], ['tiktok']);
+    vi.spyOn(service, 'isControlled').mockResolvedValue(false);
+    expect(byPlatform(await service.getPublishMethods('org-1'), 'tiktok'))
+      .toMatchObject({ apiCapable, hasBoundIntegration: true, defaultMethod: apiCapable ? 'api' : null });
+  });
+
   it('ignores disabled integrations when deciding api capability', async () => {
     const service = makeServiceWithIntegrations([
       { providerIdentifier: 'mastodon', disabled: true, deletedAt: null },
@@ -205,6 +213,44 @@ describe('PostsService.schedulePosts', () => {
     expect(result).toMatchObject({ scheduled: [], failed: [{ id: 'p1', code: 'LOCAL_VIDEO_CONTROLLED_REQUIRED' }] });
     expect(schedulePostGroupToQueue).not.toHaveBeenCalled();
     expect(startWorkflow).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'api'] as const)('rejects API scheduling on a browser-only TikTok account (%s)', async publishMethod => {
+    const integration = { providerIdentifier: 'tiktok', disabled: false, token: '' };
+    const { service, schedulePostGroupToQueue, startWorkflow } = makeService([draft({
+      providerIdentifier: 'tiktok', integrationId: 'browser-only', integration,
+    })]);
+    vi.spyOn(service, 'isControlled').mockResolvedValue(false);
+    await expect(service.schedulePosts('org-1', [{ id: 'p1', publishMethod }]))
+      .resolves.toMatchObject({ scheduled: [], failed: [{ id: 'p1', code: 'ACCOUNT_BINDING_REQUIRED' }] });
+    expect(schedulePostGroupToQueue).not.toHaveBeenCalled();
+    expect(startWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('blocks rescheduling a queued TikTok API post after its OAuth credentials disappear', async () => {
+    const { service, schedulePostGroupToQueue, startWorkflow } = makeService([draft({
+      state: 'QUEUE', providerIdentifier: 'tiktok', publishMethod: 'API', integrationId: 'browser-only',
+      integration: { providerIdentifier: 'tiktok', disabled: false, token: '' },
+    })]);
+    vi.spyOn(service, 'isControlled').mockResolvedValue(false);
+    const reschedule = vi.fn();
+    Object.assign(service['_postRepository'], { rescheduleAutonomousQueuedPost: reschedule });
+    await expect(service.schedulePosts('org-1', [{ id: 'p1', type: 'now' }]))
+      .resolves.toMatchObject({ scheduled: [], failed: [{ id: 'p1', code: 'ACCOUNT_BINDING_REQUIRED' }] });
+    expect(reschedule).not.toHaveBeenCalled();
+    expect(schedulePostGroupToQueue).not.toHaveBeenCalled();
+    expect(startWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('schedules TikTok through the API when the selected account has an OAuth credential', async () => {
+    const integration = { providerIdentifier: 'tiktok', disabled: false, token: 'oauth-token' };
+    const { service, startWorkflow } = makeService([draft({
+      providerIdentifier: 'tiktok', integrationId: 'oauth-grant', integration,
+    })]);
+    vi.spyOn(service, 'isControlled').mockResolvedValue(false);
+    await expect(service.schedulePosts('org-1', [{ id: 'p1' }]))
+      .resolves.toEqual({ scheduled: [{ id: 'p1', publishMethod: 'api' }], failed: [] });
+    expect(startWorkflow).toHaveBeenCalledTimes(1);
   });
 
   it('extension post: flips to QUEUE(EXTENSION) and does NOT start Temporal', async () => {

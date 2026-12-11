@@ -63,7 +63,7 @@ function fixture(controlled = false) {
   const settings = { get: vi.fn(async (): Promise<string[]> => []) };
   const controller = new IntegrationsController(
     {
-      getAllowedSocialsIntegrations: () => ['x', 'mastodon-custom'],
+      getAllowedSocialsIntegrations: () => ['x', 'mastodon-custom', 'tiktok'],
       getSocialIntegration: () => provider,
     } as never,
     integrations as never,
@@ -108,6 +108,52 @@ describe('provider catalog at connection boundaries', () => {
     } finally {
       timer.mockRestore();
     }
+  });
+
+  it.each([['tiktok-app-open-id', true], ['a-different-open-id', false]])(
+    'verifies a reconnected TikTok OAuth grant independently of its numeric browser actor (%s)',
+    async (id, accepted) => {
+      const f = fixture();
+      const tiktok = {
+        ...account, providerIdentifier: 'tiktok', identityNamespace: 'tiktok.user_id',
+        internalId: '7123456789012345678', rootInternalId: 'tiktok-app-open-id', token: 'prior-token',
+      };
+      f.integrations.findOAuthRefreshTarget.mockResolvedValue(tiktok);
+      f.integrations.getIntegrationById.mockResolvedValue(tiktok);
+      f.provider.authenticate.mockResolvedValue({
+        accessToken: 'access', refreshToken: 'refresh', id, name: 'name', username: 'handle', expiresIn: 3600,
+      });
+      await f.controller.getIntegrationUrl(request(), org, 'tiktok', tiktok.id, undefined!, undefined!, user);
+      const timer = vi.spyOn(global, 'setTimeout').mockImplementationOnce(() => undefined as never);
+      try {
+        const connect = f.controller.connectSocialMedia(org, 'tiktok', body, user);
+        if (accepted) {
+          await expect(connect).resolves.toMatchObject({ id: tiktok.id });
+          expect(f.integrations.createOrUpdateIntegration.mock.calls[0][6]).toBe(tiktok.rootInternalId);
+          expect(f.integrations.createOrUpdateIntegration.mock.calls[0].at(-1)).toBe(tiktok.id);
+        } else {
+          await expect(connect).rejects.toThrow('Please refresh the channel that needs to be refreshed');
+          expect(f.integrations.createOrUpdateIntegration).not.toHaveBeenCalled();
+        }
+      } finally {
+        timer.mockRestore();
+      }
+    }
+  );
+
+  it('rejects a pending OAuth refresh targeting a TikTok browser account that has no grant', async () => {
+    const f = fixture();
+    const tiktok = {
+      ...account, providerIdentifier: 'tiktok', identityNamespace: 'tiktok.user_id',
+      internalId: '7123456789012345678', rootInternalId: '7123456789012345678', token: '',
+    };
+    f.integrations.getIntegrationById.mockResolvedValue(tiktok);
+    redis.set(`login:${body.state}`, 'verifier');
+    redis.set(`refresh:${body.state}`, JSON.stringify({
+      org: org.id, provider: 'tiktok', id: tiktok.id, internalId: tiktok.internalId,
+    }));
+    await expect(f.controller.connectSocialMedia(org, 'tiktok', body, user)).rejects.toMatchObject({ status: 400 });
+    expect(f.provider.authenticate).not.toHaveBeenCalled();
   });
 
   it('consumes an OAuth login state only once across simultaneous callbacks', async () => {

@@ -3588,7 +3588,7 @@ export class PostsRepository {
         // auto-resolving, and reports it for an already-scheduled post.
         publishMethod: true,
         integration: {
-          select: { providerIdentifier: true, disabled: true },
+          select: { providerIdentifier: true, disabled: true, token: true },
         },
       },
     });

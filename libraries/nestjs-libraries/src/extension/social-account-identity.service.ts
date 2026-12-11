@@ -79,6 +79,13 @@ export function oauthSocialIdentity(
     id
   );
 }
+/** TikTok's app-scoped OAuth grant and its browser actor have different identifiers. */
+export function tiktokOAuthGrantId(account: Pick<Integration, 'identityNamespace' | 'internalId' | 'rootInternalId' | 'token'>): string | undefined {
+  if (account.identityNamespace !== 'tiktok.user_id') return account.internalId;
+  const grant = account.rootInternalId;
+  return grant && (grant !== account.internalId || account.token) ? grant : undefined;
+}
+
 export interface IdentityOptions {
   source: 'OAUTH' | 'EXTENSION';
   canCreate: boolean;
@@ -272,6 +279,10 @@ export class SocialAccountIdentityService {
         data: {
           identityNamespace: identity.namespace,
           internalId: identity.id,
+          // Legacy TikTok OAuth rows retain their grant identity when the browser
+          // actor becomes the canonical identity for Controlled sending.
+          ...(platform === 'tiktok' && account.identityNamespace === 'legacy' && account.token
+            ? { rootInternalId: account.internalId } : {}),
           ...(canRestore && account.deletedAt ? { deletedAt: null } : {}),
           ...(observedName ? { name: observedName } : {}),
           ...(options.handle?.trim() ? { profile: options.handle.trim() } : {}),

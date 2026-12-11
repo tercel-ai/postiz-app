@@ -147,6 +147,14 @@ function resolveScheduledPostPlatform(post: {
  * settings. Explicit caller values win, including invalid values, so validation
  * still rejects a malformed user request instead of silently changing it.
  */
+function hasApiPublishAccount(
+  platform: string,
+  account: Pick<Integration, 'providerIdentifier' | 'token'> & Partial<Pick<Integration, 'disabled' | 'deletedAt'>> | null | undefined
+) {
+  return !!account && !account.disabled && !account.deletedAt &&
+    (platform !== 'tiktok' || account.providerIdentifier === 'tiktok' && !!account.token);
+}
+
 function withDefaultPostSettings(
   providerIdentifier: string,
   settings: unknown,
@@ -1864,7 +1872,7 @@ export class PostsService {
       // neither. Left in QUEUE it would sit invisible until the 7-day stale
       // sweep flips it to ERROR with a message naming the wrong cause, so fail
       // it now, with the reason.
-      if (post && !post.integrationId && !isExtension) {
+      if (!isExtension && (!post.integrationId || (providerId === 'tiktok' && !hasApiPublishAccount(providerId, post.integration)))) {
         const reason = `No connected account for ${providerId || 'this platform'}, and it cannot be published by the browser extension`;
         this.logger.warn(
           `startWorkflow: postId=${postId} has no bound integration and is not extension-publishable — marking ERROR`
@@ -2095,12 +2103,18 @@ export class PostsService {
       // an extension-only platform, or on a post with no connected account) is
       // rejected up-front rather than stranding the post in QUEUE. Omitted →
       // undefined → routing falls back to the capability check at publish time.
-      let resolvedMethod: PublishMethod | undefined = coordinated ? 'extension' : undefined;
-      if (post.publishMethod && !coordinated) {
+      const platform = post.providerIdentifier || post.settings.__type;
+      const controlledTikTokDraft = controlledMode && platform === 'tiktok' && body.type === 'draft' && post.publishMethod === 'extension';
+      let resolvedMethod: PublishMethod | undefined = coordinated || controlledTikTokDraft ? 'extension' : undefined;
+      const autonomousTikTokPublish = !controlledMode && platform === 'tiktok' && (body.type !== 'draft' || post.publishMethod === 'api');
+      if (autonomousTikTokPublish || (post.publishMethod && !resolvedMethod)) {
+        const integrationId = post.integration?.id ?? editingOriginal?.integrationId;
+        const account = autonomousTikTokPublish && integrationId
+          ? await this._integrationService.getIntegrationById(orgId, integrationId) : null;
         try {
           resolvedMethod = resolvePublishMethod({
-            platform: post.providerIdentifier || post.settings.__type,
-            hasBoundIntegration: !!post.integration?.id,
+            platform,
+            hasBoundIntegration: autonomousTikTokPublish ? hasApiPublishAccount(platform, account) : !!post.integration?.id,
             choice: post.publishMethod,
           });
         } catch (err) {
@@ -2943,11 +2957,11 @@ export class PostsService {
    */
   async getPublishMethods(orgId: string) {
     const integrations = await this._integrationService.getIntegrationsList(orgId);
-    const boundPlatforms = new Set(
-      (integrations || [])
-        .filter((i: any) => !i.disabled && !i.deletedAt)
-        .map((i: any) => (i.providerIdentifier || '').toLowerCase())
-    );
+    const activeIntegrations = (integrations || []).filter(i => !i.disabled && !i.deletedAt);
+    const boundPlatforms = new Set(activeIntegrations.map(i => (i.providerIdentifier || '').toLowerCase()));
+    const apiBoundPlatforms = new Set(activeIntegrations
+      .filter(i => hasApiPublishAccount((i.providerIdentifier || '').toLowerCase(), i))
+      .map(i => (i.providerIdentifier || '').toLowerCase()));
     // Every registered provider — the client fetches this once and caches it, so
     // there is no per-request platform filter to keep in sync.
     const uniquePlatforms = [
@@ -2970,14 +2984,14 @@ export class PostsService {
           ...(!extensionCapable ? { reason: 'CONTROLLED_PLATFORM_UNSUPPORTED' } : {}) };
       }
       const extensionCapable = isExtensionPublishablePlatform(platform);
-      const apiCapable = hasBoundIntegration && !isExtensionOnlyProvider(platform);
+      const apiCapable = apiBoundPlatforms.has(platform) && !isExtensionOnlyProvider(platform);
       const methods: PublishMethod[] = [];
       if (extensionCapable) methods.push('extension');
       if (apiCapable) methods.push('api');
       let defaultMethod: PublishMethod | null = null;
       let reason: string | undefined;
       try {
-        defaultMethod = resolvePublishMethod({ platform, hasBoundIntegration });
+        defaultMethod = resolvePublishMethod({ platform, hasBoundIntegration: apiBoundPlatforms.has(platform) });
       } catch (err) {
         if (err instanceof PublishMethodError) reason = err.code;
       }
@@ -3066,6 +3080,12 @@ export class PostsService {
         continue;
       }
       const requested = itemById.get(id)!;
+      const platform = resolveScheduledPostPlatform(post);
+      if (platform === 'tiktok' && post.state === 'QUEUE' && post.publishMethod !== 'EXTENSION' &&
+          !hasApiPublishAccount(platform, post.integration)) {
+        failed.push({ id, code: 'ACCOUNT_BINDING_REQUIRED', message: 'Connect a TikTok OAuth account before publishing.' });
+        continue;
+      }
       if (requested.integrationId !== undefined) {
         failed.push({ id, code: 'ACCOUNT_CHANGE_REQUIRES_CONTROLLED', message: 'Refresh the original post before changing its sending account.' });
         continue;
@@ -3111,9 +3131,8 @@ export class PostsService {
         continue;
       }
 
-      const platform = resolveScheduledPostPlatform(post);
-      const hasBoundIntegration =
-        !!post.integrationId && post.integration?.disabled !== true;
+      const hasBoundIntegration = !!post.integrationId && (platform === 'tiktok'
+        ? hasApiPublishAccount(platform, post.integration) : post.integration?.disabled !== true);
 
       // A send path already stamped on the post is an explicit choice the user
       // made in the editor (POST /posts persists it). Without this fallback a

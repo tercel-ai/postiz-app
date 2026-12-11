@@ -1072,3 +1072,15 @@ A controlled Reddit Post stopped before authorization because a required Flair i
 ## YouTube Reply
 
 YouTube supports top-level video comments. Multi requires the existing verified project Reply channel and browser capability. Auto uses the browser's current channel and requires a YouTube Reply-capable extension before authorizing a write. Channel bindings, pacing, permits and recovery follow the applicable mode, and the existing Reply history shows the verified comment permalink. The Studio video-upload path is separate.
+
+
+## TikTok browser and OAuth routes
+
+CONTROLLED TikTok video Posts require OPFS media and a verified browser actor.
+An existing OAuth credential on the same integration retains its app-scoped ID
+and is available through the OAuth path in AUTONOMOUS. A TikTok channel
+registered by the extension alone has no OAuth credential, so an AUTONOMOUS
+Post is not admitted to the API queue on that account. This does not change
+the handling of in-flight executions or their recorded outcomes during handover.
+AUTONOMOUS browser comments continue to use the current session and settle
+through their original confirmed browser-write receipt.

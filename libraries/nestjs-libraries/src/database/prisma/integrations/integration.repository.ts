@@ -1,4 +1,4 @@
-import { SocialAccountIdentityService, oauthSocialIdentity } from '../../../extension/social-account-identity.service';
+import { SocialAccountIdentityService, oauthSocialIdentity, tiktokOAuthGrantId } from '../../../extension/social-account-identity.service';
 import { clearAccountSendBindings, sendHash, sendTransaction } from '../../../extension/send-coordination.utils';
 import { PrismaService } from '../prisma.service';
 import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
@@ -9,7 +9,7 @@ import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
 import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
 import { PlugDto } from '@gitroom/nestjs-libraries/dtos/plugs/plug.dto';
 import { mergeAdditionalSettings, parseAdditionalSettings } from './additional-settings.utils';
-import { mergeSessionHandleIntoMetadata } from './extension-session.utils';
+import { mergeSessionHandleIntoMetadata, normalizeHandle } from './extension-session.utils';
 import { hasIntegrationProfileConflict, isNewIntegrationProfileClaim } from './integration-profile.utils';
 
 @Injectable()
@@ -262,6 +262,46 @@ export class IntegrationRepository {
     });
   }
 
+  private async findTikTokBrowserAccountForOAuth(
+    tx: Prisma.TransactionClient,
+    org: string,
+    openId: string,
+    username: string | undefined,
+    existingIntegrationId: string | undefined
+  ): Promise<Integration | null> {
+    const scope = { organizationId: org, providerIdentifier: 'tiktok', identityNamespace: 'tiktok.user_id',
+      type: 'social', deletedAt: null, ...(existingIntegrationId ? { id: existingIntegrationId } : {}) };
+    const linked = (await tx.integration.findMany({ where: { ...scope, rootInternalId: openId }, take: 2 }))
+      .filter(account => tiktokOAuthGrantId(account) === openId);
+    if (linked.length > 1) throw new ConflictException('ACCOUNT_IDENTITY_CONFLICT');
+    if (linked.length === 1) return linked[0];
+
+    const handle = normalizeHandle(username ?? '');
+    if (!handle) return null;
+    const matching = (await tx.integration.findMany({ where: { ...scope, disabled: false, token: '' } }))
+      .filter(account => !tiktokOAuthGrantId(account) && normalizeHandle(account.profile ?? '') === handle);
+    if (matching.length !== 1) return null;
+    const [account] = matching;
+    // The OAuth provider supplies the username. Match it to a current, live
+    // page observation for this exact registered numeric actor.
+    const now = new Date();
+    const sessions = await tx.extensionNodeSession.findMany({
+      where: {
+        organizationId: org, platform: 'tiktok', integrationId: account.id,
+        verificationStatus: 'VERIFIED', verificationExpiresAt: { gt: now },
+        evidenceKind: 'LIVE_PAGE_ACTOR',
+        identityObservedAt: { gte: new Date(now.getTime() - 5 * 60_000), lte: now },
+        extensionNode: { status: 'ACTIVE' },
+      },
+      select: { accountIdentity: true },
+    });
+    return sessions.some(session => {
+      const observed = session.accountIdentity as { id?: string; namespace?: string; handle?: string } | null;
+      return observed?.id === account.internalId && observed.namespace === account.identityNamespace &&
+        normalizeHandle(observed.handle ?? '') === handle;
+    }) ? account : null;
+  }
+
   async createOrUpdateIntegration(
     additionalSettings:
       | {
@@ -291,7 +331,7 @@ export class IntegrationRepository {
     creation?: { maxChannels: number | null },
     existingIntegrationId?: string
   ) {
-    const stable = provider === 'linkedin-page' && isBetweenSteps
+    const stable = provider === 'tiktok' || (provider === 'linkedin-page' && isBetweenSteps)
       ? null : oauthSocialIdentity(provider, identityNamespace, internalId);
     // Default-off deployments keep the legacy upsert. Previously normalized
     // identities still use the shared resolver so disabling cannot create aliases.
@@ -335,20 +375,28 @@ export class IntegrationRepository {
           },
         })
         : null;
-      if (existingIntegrationId && !existing) throw new BadRequestException('INVALID_REFRESH_TARGET');
-      const effectiveProfile = username === undefined ? existing?.profile : username;
-      if (isNewIntegrationProfileClaim(existing, {
+      const refreshingTikTokBrowser = provider === 'tiktok' && identityNamespace === 'tiktok.user_id';
+      if (refreshingTikTokBrowser && (!existing || existing.deletedAt || !tiktokOAuthGrantId(existing)))
+        throw new BadRequestException('INVALID_REFRESH_TARGET');
+      const tiktokBrowser = provider === 'tiktok' && type === 'social' && !refreshingTikTokBrowser
+        ? await this.findTikTokBrowserAccountForOAuth(tx, org, internalId, username, existingIntegrationId) : null;
+      if (tiktokBrowser && existing && tiktokBrowser.id !== existing.id)
+        throw new ConflictException('ACCOUNT_IDENTITY_CONFLICT');
+      const current = tiktokBrowser ?? existing;
+      if (existingIntegrationId && !current) throw new BadRequestException('INVALID_REFRESH_TARGET');
+      const effectiveProfile = username === undefined ? current?.profile : username;
+      if (isNewIntegrationProfileClaim(current, {
         organizationId: org, providerIdentifier: provider, type,
         profile: effectiveProfile, deletedAt: null,
       }) && await hasIntegrationProfileConflict(
-        tx, org, provider, effectiveProfile, existing?.id
+        tx, org, provider, effectiveProfile, current?.id
       )) {
         throw new ConflictException('ACCOUNT_PROFILE_CONFLICT');
       }
       let mergedAdditionalSettings: string | undefined;
       if (additionalSettings) {
         mergedAdditionalSettings = mergeAdditionalSettings(
-          existing?.additionalSettings,
+          current?.additionalSettings,
           additionalSettings
         );
       }
@@ -372,7 +420,7 @@ export class IntegrationRepository {
           internalId,
           organizationId: org,
           refreshNeeded: false,
-          rootInternalId: internalId.split('_').pop(),
+          rootInternalId: provider === 'tiktok' ? internalId : internalId.split('_').pop(),
           ...(customInstanceDetails ? { customInstanceDetails } : {}),
           additionalSettings: additionalSettings
             ? JSON.stringify(additionalSettings)
@@ -401,9 +449,20 @@ export class IntegrationRepository {
           refreshNeeded: false,
         },
       };
-      const upsert = existingIntegrationId
+      const currentMetadata = tiktokBrowser?.metadata;
+      const upsert = tiktokBrowser
         ? await tx.integration.update({
-            where: { id: existingIntegrationId, deletedAt: null, ...identity },
+            where: { id: tiktokBrowser.id, organizationId: org, deletedAt: null },
+            data: {
+              ...upsertArgs.update,
+              internalId: tiktokBrowser.internalId,
+              rootInternalId: internalId,
+              metadata: { ...(currentMetadata && typeof currentMetadata === 'object' && !Array.isArray(currentMetadata)
+                ? currentMetadata : {}), credentialSource: 'OAUTH' },
+            },
+          })
+        : existingIntegrationId || refreshingTikTokBrowser ? await tx.integration.update({
+            where: { id: existingIntegrationId ?? existing!.id, deletedAt: null, ...identity },
             data: upsertArgs.update,
           })
         : await tx.integration.upsert(upsertArgs);
@@ -524,9 +583,15 @@ export class IntegrationRepository {
     const integration = this._integration.model.integration;
     const scope: Prisma.IntegrationWhereInput = { organizationId: org, providerIdentifier: provider, deletedAt: null, inBetweenSteps: false };
     const byId = await integration.findFirst({ where: { ...scope, id } });
-    if (byId) return byId;
-    const matches = await integration.findMany({ where: { ...scope, internalId: id }, take: 2 });
-    return matches.length === 1 ? matches[0] : null;
+    if (byId) return provider !== 'tiktok' || tiktokOAuthGrantId(byId) ? byId : null;
+    const matches = await integration.findMany({ where: {
+      ...scope,
+      ...(provider === 'tiktok' ? { OR: [
+        { identityNamespace: 'legacy', internalId: id },
+        { identityNamespace: 'tiktok.user_id', rootInternalId: id },
+      ] } : { internalId: id }),
+    }, take: 2 });
+    return matches.length === 1 && (provider !== 'tiktok' || tiktokOAuthGrantId(matches[0]) === id) ? matches[0] : null;
   }
 
   getIntegrationById(org: string, id: string) {

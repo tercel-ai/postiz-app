@@ -135,11 +135,11 @@ beforeEach(() => {
 });
 
 describe('EngageService.generateReferencePost', () => {
-  it('requires a text target for a YouTube reference before generating, saving or billing', async () => {
+  it.each(['youtube', 'tiktok'])('requires a text target for a %s reference before generating, saving or billing', async platform => {
     const getOpportunityById = vi.fn(async () => ({
       id: 'opp1',
-      platform: 'youtube',
-      externalPostUrl: 'https://www.youtube.com/watch?v=example',
+      platform,
+      externalPostUrl: platform === 'tiktok' ? 'https://www.tiktok.com/@creator/video/7716527102622846216' : 'https://www.youtube.com/watch?v=example',
       authorUsername: 'creator',
       postContent: 'Video transcript',
     }));
@@ -150,6 +150,8 @@ describe('EngageService.generateReferencePost', () => {
     await expect(
       service.generateReferencePost(ORG, 'user1', 'opp1', GEN_DTO)
     ).rejects.toMatchObject({ status: 400 });
+    await expect(service.generateReferencePost(ORG, 'user1', 'opp1', { ...GEN_DTO, targetPlatform: platform as 'youtube' | 'tiktok' }))
+      .rejects.toMatchObject({ response: { code: 'reference_post_target_required' } });
     expect(referencePost.generate).not.toHaveBeenCalled();
     expect(posts.createPost).not.toHaveBeenCalled();
     expect(aisee.billCollectedUsages).not.toHaveBeenCalled();
