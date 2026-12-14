@@ -1966,19 +1966,22 @@ describe('OperationPlanService.create', () => {
 
     await service.create('org-1', 'proj-1', {
       taskId: 'task-1',
-      startAt: '2030-01-01T00:00:00.000Z',
-      endAt: '2030-01-02T00:00:00.000Z',
-      platforms: ['x'],
+      startAt: '2030-01-04T00:00:00.000Z',
+      endAt: '2030-01-07T00:00:00.000Z',
+      platforms: ['x', 'toutiao'],
     });
 
     const [systemPrompt, userPrompt] = openaiService.generateStructuredText.mock.calls[0];
-    const playbook = JSON.parse(userPrompt).platformPlaybook;
-    // The playbook must cover every requested platform — an absent entry reads
-    // as "no volume" and used to yield zero content for that platform. With
-    // nothing configured, x falls back to its built-in default cadence.
-    expect(Object.keys(playbook)).toEqual(['x']);
+    const { platformPlaybook: playbook, range } = JSON.parse(userPrompt);
+    expect(Object.keys(playbook)).toEqual(['x', 'toutiao']);
     expect(playbook.x.cadence).toContain('1 post per weekday');
-    expect(systemPrompt).toContain('platformPlaybook');
+    expect(playbook.x.cadence).toContain('make 1 of those weekday posts per ISO week a thread, counting it as that day’s post');
+    expect(playbook.x.cadence).toContain('Post on weekends only when there is worthwhile material');
+    expect(playbook.toutiao).toEqual({
+      cadence: '1 micro-post per calendar day, including Saturdays and Sundays',
+    });
+    expect(range.dates).toEqual(expect.arrayContaining(['2030-01-05', '2030-01-06']));
+    expect(systemPrompt).toContain('Apply the weekday preference only if the platform playbook does not specify a weekday or weekend rhythm');
   });
 
   it('feeds a generic fallback cadence for a requested platform with neither configured nor built-in cadence', async () => {
@@ -2436,6 +2439,7 @@ describe('OperationPlanService.create', () => {
     expect(mainPrompt).not.toContain('Simplified Chinese');
     expect(backfillPrompt).not.toContain('Simplified Chinese');
     expect(backfillPrompt).not.toContain(X_PARAGRAPH_GUIDANCE);
+    expect(backfillPrompt).toContain('Generate EXACTLY ONE contentItem per listed missing platform');
     expect(JSON.parse(backfillUserPrompt).platforms).toEqual(['reddit']);
 
     // Coverage completed — the plan bills and materializes normally, with
@@ -2573,6 +2577,81 @@ describe('OperationPlanService.create', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it.each([
+    {
+      scenario: 'the built-in daily cadence',
+      configured: {},
+      cadence: '1 micro-post per calendar day, including Saturdays and Sundays',
+      expectedDates: ['2030-01-04', '2030-01-05', '2030-01-06', '2030-01-07'],
+    },
+    {
+      scenario: 'an admin weekday-only cadence',
+      configured: { toutiao: { cadence: '1 micro-post per weekday, skip weekends' } },
+      cadence: '1 micro-post per weekday, skip weekends',
+      expectedDates: ['2030-01-04', '2030-01-07'],
+    },
+  ])('backfills Toutiao across a weekend using $scenario', async ({ configured, cadence, expectedDates }) => {
+    const xItem = {
+      contentId: 'x-item',
+      utcDate: '2030-01-04T12:00:00.000Z',
+      themeKey: 'w1:foundations',
+      themeTitle: 'Introducing the project',
+      platforms: [{
+        id: '11111111-1111-4111-8111-111111111111',
+        platform: 'x',
+        content: 'An English post about the project.',
+      }],
+    };
+    const { service, openaiService, settingsService } = createGenerationDependencies({
+      contentItems: [xItem],
+      engagePolicies: [],
+      warnings: [],
+    });
+    settingsService.get.mockImplementation(async (key: string) =>
+      key === 'operation_plan.platform_cadence' ? configured : undefined
+    );
+    openaiService.generateStructuredText
+      .mockImplementationOnce(openaiService.generateStructuredText.getMockImplementation()!)
+      .mockResolvedValueOnce({
+        data: {
+          contentItems: expectedDates.map((date, index) => ({
+            ...xItem,
+            contentId: `toutiao-${date}`,
+            utcDate: `${date}T12:00:00.000Z`,
+            platforms: [{
+              id: `22222222-2222-4222-8222-${String(index).padStart(12, '0')}`,
+              platform: 'toutiao',
+              content: `项目进展第 ${index + 1} 条。`,
+            }],
+          })),
+        },
+        usage: { usage: { total_tokens: 40 } },
+      });
+
+    const result = await service.create('org-1', 'proj-1', {
+      taskId: 'task-1',
+      startAt: '2030-01-04T00:00:00.000Z',
+      endAt: '2030-01-07T23:59:59.000Z',
+      platforms: ['x', 'toutiao'],
+    }, { dryRun: true });
+
+    expect(openaiService.generateStructuredText).toHaveBeenCalledTimes(2);
+    const [, mainInput] = openaiService.generateStructuredText.mock.calls[0];
+    const [backfillPrompt, backfillInput] = openaiService.generateStructuredText.mock.calls[1];
+    const primaryPayload = JSON.parse(mainInput);
+    const backfillPayload = JSON.parse(backfillInput);
+    expect(backfillPayload.platforms).toEqual(['toutiao']);
+    expect(backfillPayload.platformPlaybook).toEqual({ toutiao: { cadence } });
+    expect(backfillPayload.platformPlaybook.toutiao).toEqual(primaryPayload.platformPlaybook.toutiao);
+    expect(backfillPayload.range.dates).toEqual(['2030-01-04', '2030-01-05', '2030-01-06', '2030-01-07']);
+    expect(backfillPayload.range.dates).toEqual(primaryPayload.range.dates);
+    expect(backfillPrompt).toContain('let the effective guidance determine whether to include weekends');
+    expect(backfillPrompt).not.toContain('EXACTLY ONE contentItem per listed missing platform');
+    expect(result.contentItems
+      .filter((item) => item.platforms.some(({ platform }) => platform === 'toutiao'))
+      .map(({ utcDate }) => utcDate.slice(0, 10))).toEqual(expectedDates);
   });
 
   it('still fails the plan when the coverage backfill call itself errors', async () => {

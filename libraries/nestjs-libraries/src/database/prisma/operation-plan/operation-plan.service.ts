@@ -124,9 +124,8 @@ export interface CreateOperationPlanInput {
 // default cap truncates it into invalid JSON.
 const OPERATION_PLAN_MAX_TOKENS = 32000;
 
-// Budget for the coverage-backfill call (_backfillMissingPlatformCoverage) —
-// at most one contentItem per requested platform, so this stays far below the
-// main generation's budget.
+// The single-item-per-platform coverage fallback needs less output than plan
+// generation. Toutiao cadence backfill uses the main budget for multi-day output.
 const OPERATION_PLAN_BACKFILL_MAX_TOKENS = 4000;
 
 // Bound the background generation call. The SDK default (600s timeout, 2 retries,
@@ -888,7 +887,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
         '- Encode the week+phase ONLY in themeKey as a stable token (e.g. "w1:foundations") — do NOT invent new fields. themeTitle MUST stay a clean, publish-ready title with NO week or phase prefix (never "W1 - ", "Week 1:", "Foundations: " and the like): it is submitted VERBATIM as the post title on platforms like Reddit, and the week is already carried by themeKey and the post date.',
         '',
         'CADENCE',
-        '- Derive content counts from the actual dates, never a fixed template. Weight activity toward workdays (Mon-Fri) over weekends (Sat-Sun): more/heavier items on weekdays, lighter on weekends.',
+        '- Derive content counts from the actual dates, never a fixed template. Apply the weekday preference only if the platform playbook does not specify a weekday or weekend rhythm: favor weekdays (Mon-Fri) and keep weekends (Sat-Sun) lighter by default.',
         // The playbook covers EVERY requested platform (_buildPlatformPlaybook
         // falls back to built-in/generic entries), so this instruction is
         // unconditional — and "lean into higher-citation channels" is volume
@@ -991,6 +990,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
       const backfill = await this._backfillMissingPlatformCoverage(
         projectId,
         ctx,
+        rangeDates,
         missingPlatforms,
         generation.data.contentItems
       );
@@ -1670,6 +1670,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
   private async _backfillMissingPlatformCoverage(
     projectId: string,
     ctx: PlanGenerationContext,
+    rangeDates: string[],
     missingPlatforms: string[],
     existingContent: z.infer<typeof GeneratedPlanSchema>['contentItems']
   ): Promise<{
@@ -1677,6 +1678,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
     usage: AiUsageInfo;
   } | null> {
     const { start, end, task, baselineScore, platformPlaybook } = ctx;
+    const backfillsToutiao = missingPlatforms.includes('toutiao');
     const limitLines = buildCharacterLimitLines(missingPlatforms);
     const backfillPlaybook = Object.fromEntries(
       missingPlatforms.map((p) => [p, platformPlaybook[p]]).filter(([, v]) => v)
@@ -1716,9 +1718,15 @@ export class OperationPlanService implements OnApplicationBootstrap {
           'Every `contentItems[].platforms[].content` MUST fit its platform budget. Count BEFORE you write.',
           ...limitLines,
           '',
-          '- Generate EXACTLY ONE contentItem per listed missing platform (distinct themeKey/themeTitle per item, dated anywhere inside the given range).',
+          ...(backfillsToutiao
+            ? [
+                '- For Toutiao, follow the effective `platformPlaybook.toutiao` guidance to decide how many micro-posts to write and on which dates. Generate one item if the guidance leaves volume unspecified.',
+                '- For Toutiao, take each UTC date from `range.dates` and let the effective guidance determine whether to include weekends. For a cadence of one micro-post per calendar day including weekends, produce one distinct micro-post for every listed date. You may adapt distinct angles from the same reference theme for different dates.',
+                '- Generate EXACTLY ONE contentItem for each other listed missing platform (distinct themeKey/themeTitle per item, dated anywhere inside the given range).',
+              ]
+            : ['- Generate EXACTLY ONE contentItem per listed missing platform (distinct themeKey/themeTitle per item, dated anywhere inside the given range).']),
           '- Each contentItem carries exactly ONE `platforms` entry, for the missing platform it corresponds to. Set `thread` to null on every entry — no multi-part threads here.',
-          ...(missingPlatforms.includes('toutiao') ? [TOUTIAO_CONTENT_LANGUAGE_RULE] : []),
+          ...(backfillsToutiao ? [TOUTIAO_CONTENT_LANGUAGE_RULE] : []),
           `- ${CROSS_PLATFORM_ADAPT_INSTRUCTION}`,
           `- ${buildPlatformNativeFormatLine()}`,
           '- TITLE vs BODY: on reddit, hackernews, medium and devto the themeTitle is submitted SEPARATELY as the post/story title, so `content` is the BODY ONLY — never open it with the title.',
@@ -1727,11 +1735,15 @@ export class OperationPlanService implements OnApplicationBootstrap {
           '- DEV.TO TAGGING: if `devto` is in the missing list, set `tags` to 1-4 single-word lowercase topic tags. For every non-devto entry set `tags` to null.',
           ...buildMarkupGuidanceLines(missingPlatforms).map((l) => `- ${l}`),
           ...(missingPlatforms.includes('x') ? [`- ${X_POST_PARAGRAPH_RULE}`] : []),
-          '- Follow the per-platform rhythm in `platformPlaybook` for tone/substance.',
+          '- Use `platformPlaybook` for platform-specific editorial guidance.',
         ].join('\n'),
         JSON.stringify({
           projectId,
-          range: { startAt: start.toISOString(), endAt: end.toISOString() },
+          range: {
+            startAt: start.toISOString(),
+            endAt: end.toISOString(),
+            ...(backfillsToutiao ? { dates: rangeDates } : {}),
+          },
           platforms: missingPlatforms,
           platformPlaybook: backfillPlaybook,
           baselineScore,
@@ -1741,7 +1753,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
         }),
         BackfillSchema,
         'operation_plan_backfill',
-        OPERATION_PLAN_BACKFILL_MAX_TOKENS,
+        backfillsToutiao ? OPERATION_PLAN_MAX_TOKENS : OPERATION_PLAN_BACKFILL_MAX_TOKENS,
         { timeoutMs: OPERATION_PLAN_GEN_TIMEOUT_MS, maxRetries: OPERATION_PLAN_GEN_MAX_RETRIES }
       );
       return { contentItems: generation.data.contentItems, usage: generation.usage };

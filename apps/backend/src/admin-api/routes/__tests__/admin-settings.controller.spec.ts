@@ -184,10 +184,11 @@ describe('AdminSettingsController platform cadence', () => {
         .map((provider) => canonicalOperationPlanPlatform(provider.identifier)))]
     );
     expect(result.value).toMatchObject({
-      x: { cadence: '1 post per weekday, lighter on weekends; 1-2 threads per week' },
+      x: { cadence: '1 post per weekday. When threads are enabled, make 1 of those weekday posts per ISO week a thread, counting it as that day’s post. Post on weekends only when there is worthwhile material.' },
       linkedin: { cadence: '3-4 posts per week' },
       instagram: { cadence: '3-5 posts per week' },
       medium: { cadence: '1-2 articles per week' },
+      toutiao: { cadence: '1 micro-post per calendar day, including Saturdays and Sundays' },
       mastodon: { cadence: '2-3 posts per week' },
     });
     expect(settingsService.get).toHaveBeenCalledExactlyOnceWith(CADENCE_KEY);

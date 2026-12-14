@@ -9,7 +9,7 @@ export type PlatformCadence = {
 // Editorial guidance shared by generation and the admin settings response.
 export const DEFAULT_PLATFORM_CADENCE: Record<string, PlatformCadence> = {
   x: {
-    cadence: '1 post per weekday, lighter on weekends; 1-2 threads per week',
+    cadence: '1 post per weekday. When threads are enabled, make 1 of those weekday posts per ISO week a thread, counting it as that day’s post. Post on weekends only when there is worthwhile material.',
     citationWeight: 'medium — Grok reads X directly; threads split into data points are more quotable',
   },
   linkedin: {
@@ -39,6 +39,9 @@ export const DEFAULT_PLATFORM_CADENCE: Record<string, PlatformCadence> = {
   quora: {
     cadence: '2-3 answers per week',
     citationWeight: 'medium — Q&A format maps directly onto AI answer retrieval',
+  },
+  toutiao: {
+    cadence: '1 micro-post per calendar day, including Saturdays and Sundays',
   },
 };
 

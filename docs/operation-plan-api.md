@@ -491,13 +491,15 @@ Seeded on backend boot (`OperationPlanService.onApplicationBootstrap`, insert-if
 
 For `toutiao`, the generator is instructed to write the micro-post body (`contentItems[].platforms[].content`) in Simplified Chinese, including during platform backfill and model-based shortening. Brand names and technical terms can keep their conventional spelling. The instruction applies only to Toutiao bodies in newly generated plans.
 
-`operation_plan.platform_cadence` controls the publishing guidance supplied to the LLM as `platformPlaybook`. It is **editorial guidance, not a fixed weekly quota**. The generator is instructed to derive counts from the actual UTC dates, treat weeks as ISO calendar weeks (Monday–Sunday, including partial first/last weeks), and favor weekdays over weekends. The backend does **not** calculate a deterministic weekly count, prorate partial weeks with a fixed formula, or reject an otherwise valid plan for missing the suggested frequency.
+`operation_plan.platform_cadence` controls the editorial publishing guidance supplied to the LLM as `platformPlaybook`. The generator derives counts from the actual UTC dates and treats weeks as ISO calendar weeks (Monday–Sunday, including partial first/last weeks). The weekday preference applies when a platform playbook leaves the weekday and weekend rhythm unspecified. The default for `toutiao` targets one micro-post on every date in the plan range, including weekends. The model determines weekly counts and partial-week volume, and plan validation accepts otherwise valid plans that vary from the guidance. Send-time pacing continues to use its existing rules.
+
+If the primary generation leaves `toutiao` without posts, backfill uses the same UTC date list and effective `platformPlaybook.toutiao` guidance, including any admin override. Backfill supplies one item for each other platform that the primary generation omitted.
 
 The built-in defaults in `OperationPlanService` are:
 
 | Platform identifier | Publishing cadence | Citation weight |
 |---|---|---|
-| `x` | 1 post per weekday, lighter on weekends; 1–2 threads per week | medium |
+| `x` | 1 post per weekday. When threads are enabled, 1 weekday post per ISO week is a thread and counts as that day's post. Post on weekends only when there is worthwhile material. | medium |
 | `linkedin` | 3–4 posts per week | medium |
 | `instagram` | 3–5 posts per week | low |
 | `reddit` | 2–3 self-posts per week across relevant subreddits | high |
@@ -505,11 +507,12 @@ The built-in defaults in `OperationPlanService` are:
 | `devto` | 1–2 articles per week | medium |
 | `hackernews` | 1–2 submissions per week | medium |
 | `quora` | 2–3 answers per week | medium |
+| `toutiao` | 1 micro-post per calendar day, including Saturdays and Sundays | unspecified |
 | Any other requested identifier without configured guidance | 2–3 posts per week | unspecified |
 
 These are application defaults, not platform-mandated limits. `citationWeight` is the team's qualitative priority supplied to the model; it is not a numeric multiplier, measured citation probability, or guaranteed score improvement. The prompt allows extra volume to favor higher-citation channels and weaknesses in the analysis, while requiring coverage of every requested platform.
 
-**Counting generated content.** Count the entries in `contentItems[].platforms[]` matching each platform, grouped by the item's UTC date/week. Do not use `contentItems.length` as a per-platform count: one item can contain X, LinkedIn, and Medium variants and counts once for each. Each platform entry is one publishing item, even when it has a thread; materialization creates a separate `Post` row for the anchor and each follow-up. For example, four full weeks of the default LinkedIn rhythm suggest 12–16 publishing items, and Instagram suggests 12–20; these are planning expectations, not acceptance criteria. The X default suggests five weekday items in a full week, but leaves the weekend quantity and whether threads replace or supplement those items unspecified, so it does not define an exact weekly total. Use explicit prose in `cadence` or `notes` to clarify that intent for the model.
+**Counting generated content.** Count the entries in `contentItems[].platforms[]` matching each platform, grouped by the item's UTC date/week. Do not use `contentItems.length` as a per-platform count: one item can contain X, LinkedIn, and Medium variants and counts once for each. Each platform entry is one publishing item, even when it has a thread; materialization creates a separate `Post` row for the anchor and each follow-up. For example, four full weeks of the default LinkedIn rhythm suggest 12–16 publishing items, and Instagram suggests 12–20; these are planning expectations, not acceptance criteria. A full week under the X default has a target of five weekday publishing items, one of them a thread when threads are enabled. Weekend items depend on the available material.
 
 **Configuration fields and fallback.** The setting value is an object keyed by platform identifier. Each entry may contain optional string fields `cadence` (publishing frequency), `citationWeight` (citation priority/rationale), and `notes` (additional editorial instructions). Only requested platforms are forwarded to the generator. Every requested platform gets an entry: its configured entry when at least one field contains non-blank string guidance, otherwise its built-in default, otherwise the generic `2-3 posts per week` rhythm. Malformed maps/entries and invalid or blank fields are ignored. The configured entry **replaces the whole platform entry**; fields are not individually merged with defaults. For example, `{ "linkedin": { "citationWeight": "high" } }` forwards only that weight and does not retain the built-in `3-4 posts per week` cadence. Include `cadence` when frequency matters. LinkedIn profiles and pages share the canonical `linkedin` generation slot: edit `linkedin` for both. A legacy `linkedin-page` setting is used only when no usable `linkedin` entry exists.
 
@@ -522,7 +525,7 @@ Existing settings are preserved on backend boot. For example, if the database co
   "key": "operation_plan.platform_cadence",
   "value": {
     "x": {
-      "cadence": "1 post per weekday, lighter on weekends; 1-2 threads per week",
+      "cadence": "1 post per weekday. When threads are enabled, make 1 of those weekday posts per ISO week a thread, counting it as that day’s post. Post on weekends only when there is worthwhile material.",
       "citationWeight": "medium — Grok reads X directly; threads split into data points are more quotable"
     },
     "linkedin": {
@@ -540,6 +543,9 @@ Existing settings are preserved on backend boot. For example, if the database co
     "medium": {
       "cadence": "1-2 articles per week",
       "citationWeight": "medium — long-form articles get indexed and quoted"
+    },
+    "toutiao": {
+      "cadence": "1 micro-post per calendar day, including Saturdays and Sundays"
     },
     "mastodon": {
       "cadence": "2-3 posts per week"
