@@ -188,6 +188,12 @@ export class AutomationService {
       // — the client should render the two feature panels as inert, not as off,
       // when it is not.
       enabled: publishing.automationEnabled,
+      planRenewal: {
+        enabled: settings.planRenewalEnabled,
+        ...(settings.planRenewalEnabled
+          ? await this._operationPlanService.getPlanRenewalStatus(org.id, projectId, settings.planRenewalCheck)
+          : {}),
+      },
       // When this project last actually published something (ISO), or null if it
       // never has. A real timestamp rather than a "checked N minutes ago" —
       // there is no polling clock to report, and the page previously showed a
@@ -685,6 +691,15 @@ export class AutomationService {
 
     await this.captureOwner(org.id, projectId, 'REPLY', userId);
     return { saved: true as const };
+  }
+
+  async savePlanRenewal(org: Organization, projectId: string, enabled: boolean) {
+    await this._engageRepository.saveConfig(
+      org.id,
+      { metadata: { planRenewalEnabled: enabled } },
+      projectId
+    );
+    return { saved: true, enabled };
   }
 
   private async captureOwner(org: string, project: string, action: 'POST' | 'REPLY', user?: string) {

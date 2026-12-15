@@ -46,9 +46,19 @@ export class AutomationController {
     return this._automationService.getOverview(org, projectId);
   }
 
+  @ApiOperation({ summary: 'Toggle Brand Influence Plan auto-renewal' })
+  @Post('/plan-renewal')
+  savePlanRenewal(
+    @GetOrgFromRequest() org: Organization,
+    @Param('projectId') projectId: string,
+    @Body() body: SaveAutomationEnabledDto
+  ) {
+    return this._automationService.savePlanRenewal(org, projectId, body.enabled);
+  }
+
   @ApiOperation({
     summary:
-      "The project's Automation master switch. Suspends both features without touching their configuration.",
+      "The project's Automation master switch. Suspends all features without touching their configuration.",
   })
   @Post('/enabled')
   saveEnabled(

@@ -42,7 +42,8 @@ describe('AutomationController — every route is project-scoped', () => {
 
     expect(routes).toEqual([
       { name: 'getOverview', path: '/', method: RequestMethod.GET },
-      // The master switch gets its own route rather than a field on the two
+      { name: 'savePlanRenewal', path: '/plan-renewal', method: RequestMethod.POST },
+      // The master switch gets its own route rather than a field on the
       // feature endpoints: it governs both, and folding it into either would
       // make "suspend everything" a write that also has to carry that feature's
       // whole configuration.
@@ -61,6 +62,7 @@ describe('AutomationController — every route is project-scoped', () => {
     ).toBe(RequestMethod.GET);
     for (const handler of [
       AutomationController.prototype.saveEnabled,
+      AutomationController.prototype.savePlanRenewal,
       AutomationController.prototype.savePublishing,
       AutomationController.prototype.saveReplies,
     ]) {

@@ -49,9 +49,28 @@ export interface EngagePlatformPolicy {
   publishingTimezone?: string;
 }
 
+export type PlanRenewalCheck = {
+  planId: string;
+  checkedAt: number;
+  nextCheckAt: number;
+  failures: number;
+  failureCode: string | null;
+};
+
+function readPlanRenewalCheck(value: unknown): PlanRenewalCheck | undefined {
+  if (!isPlainObject(value)) return;
+  const { planId, checkedAt, nextCheckAt, failures, failureCode } = value;
+  if (typeof planId !== 'string' || typeof checkedAt !== 'number' || typeof nextCheckAt !== 'number' ||
+      typeof failures !== 'number' || (failureCode !== null && typeof failureCode !== 'string')) return;
+  if (![checkedAt, nextCheckAt, failures].every(Number.isFinite) || failures < 0) return;
+  return { planId, checkedAt, nextCheckAt, failures, failureCode: typeof failureCode === 'string' ? failureCode : null };
+}
+
 export interface EngageConfigMetadata {
   /** Automation master switch. */
   automationEnabled: boolean;
+  planRenewalEnabled: boolean;
+  planRenewalCheck?: PlanRenewalCheck;
   /**
    * Scheduled-publishing feature switch, or `null` for "never set explicitly" —
    * which callers resolve from the platform selection instead. Three states, not
@@ -76,6 +95,8 @@ export interface EngageConfigMetadata {
 /** What a caller may change. Absent keys are left as they are. */
 export type EngageConfigMetadataPatch = Partial<{
   automationEnabled: boolean;
+  planRenewalEnabled: boolean;
+  planRenewalCheck: PlanRenewalCheck;
   publishingEnabled: boolean;
   autoReplyEnabled: boolean;
   replyPolicies: Record<string, EngagePlatformPolicy>;
@@ -126,12 +147,15 @@ export function readEngageConfigMetadata(
   const meta = isPlainObject(row?.metadata) ? row!.metadata : {};
 
   const policies = asPolicies(meta.replyPolicies) ?? {};
+  const planRenewalCheck = readPlanRenewalCheck(meta.planRenewalCheck);
 
   return {
     // Absent = FALSE. Automation publishes and replies with the user's real
     // accounts, so the absence of a setting must never grant that permission —
     // same reason `enabled` defaults to off. A malformed value lands here too,
     // which is the safe side for exactly the same reason.
+    planRenewalEnabled: meta.planRenewalEnabled === true,
+    ...(planRenewalCheck && { planRenewalCheck }),
     automationEnabled:
       typeof meta.automationEnabled === 'boolean' ? meta.automationEnabled : false,
     // Absent = null, NOT false — the caller derives it from the platform
@@ -165,6 +189,10 @@ export function mergeEngageConfigMetadata(
 ): EngageConfigMetadata {
   const current = readEngageConfigMetadata(row);
   return {
+    planRenewalEnabled: patch.planRenewalEnabled ?? current.planRenewalEnabled,
+    ...((patch.planRenewalCheck ?? current.planRenewalCheck) && {
+      planRenewalCheck: patch.planRenewalCheck ?? current.planRenewalCheck,
+    }),
     automationEnabled: patch.automationEnabled ?? current.automationEnabled,
     publishingEnabled:
       patch.publishingEnabled !== undefined

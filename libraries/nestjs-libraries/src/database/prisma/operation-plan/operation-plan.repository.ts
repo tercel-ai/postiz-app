@@ -1,7 +1,10 @@
+import { sendTransaction } from '../../../extension/send-coordination.utils';
+import { matchesPlanWindow } from './operation-plan-window';
 import { PlanExecutionService } from '../../../extension/plan-execution.service';
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { v5 as uuidv5 } from 'uuid';
-import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
+import { readEngageConfigMetadata } from '../../../engage/engage-config-metadata';
+import { PrismaRepository, PrismaTransaction } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
 import { OperationPlan, Prisma } from '@prisma/client';
 import { postTitleFromTheme } from './theme-title';
 import { persistPlanDrafts } from './operation-plan-supersession';
@@ -156,8 +159,102 @@ export class OperationPlanRepository {
     private _sentReply: PrismaRepository<'engageSentReply'>,
     private _keyword: PrismaRepository<'engageKeyword'>,
     private _integration?: PrismaRepository<'integration'>,
-    private _planExecution?: PlanExecutionService
+    private _planExecution?: PlanExecutionService,
+    private _transaction?: PrismaTransaction
   ) {}
+
+  latestPlanWindow(organizationId: string, projectId: string) {
+    return this._operationPlan.model.operationPlan.findFirst({
+      where: { organizationId, projectId },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, status: true, taskId: true, platforms: true, startsAt: true, endsAt: true, updatedAt: true, errorCode: true, planPayload: true },
+    });
+  }
+
+  // Both entry points read the same project/window inside SERIALIZABLE.
+  // A concurrent insert forces a retry, which returns the winning row.
+  create(data: Prisma.OperationPlanUncheckedCreateInput & {
+    startsAt: Date; endsAt: Date; platforms: string[];
+  }, sourceId?: string, retryVersion?: Date) {
+    const { organizationId, projectId, startsAt, endsAt, platforms } = data;
+    return sendTransaction(this._transaction!.model, async (tx) => {
+      const candidates = await tx.operationPlan.findMany({
+        where: { organizationId, projectId, taskId: data.taskId, startsAt },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      });
+      const matching = candidates.filter(row => matchesPlanWindow(row, startsAt, endsAt, platforms));
+      const existing = matching.find(row => row.status !== 'FAILED');
+      if (existing) return { plan: existing, created: false };
+      let retry = sourceId ? undefined : matching[0];
+      if (sourceId) {
+        const config = await tx.engageConfig.findUnique({
+          where: { organizationId_projectId: { organizationId, projectId } },
+          select: { metadata: true },
+        });
+        const settings = readEngageConfigMetadata(config);
+        if (!settings.automationEnabled || !settings.planRenewalEnabled) return null;
+        const latest = await tx.operationPlan.findFirst({
+          where: { organizationId, projectId },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        });
+        if (retryVersion) {
+          const payload = latest?.planPayload as { renewedFrom?: string } | null;
+          if (!latest || latest.status !== 'FAILED' || payload?.renewedFrom !== sourceId ||
+              latest.updatedAt.getTime() !== retryVersion.getTime()) return null;
+          retry = latest;
+        } else if (latest?.id !== sourceId || latest.status !== 'READY') {
+          return null;
+        }
+      }
+      if (retry) {
+        const retryPayload = retry.planPayload as { renewedFrom?: string; renewalAttempts?: number };
+        const plan = await tx.operationPlan.update({
+          where: { id: retry.id, status: 'FAILED', updatedAt: retry.updatedAt },
+          data: {
+            taskId: data.taskId,
+            sourceTaskVersion: data.sourceTaskVersion,
+            sourceResultHash: data.sourceResultHash,
+            startsAt,
+            endsAt,
+            platforms,
+            status: 'GENERATING',
+            errorCode: null,
+            errorMessage: null,
+            planPayload: {
+              ...(data.planPayload as Prisma.InputJsonObject),
+              ...(retryPayload?.renewedFrom && {
+                renewedFrom: retryPayload.renewedFrom,
+                renewalAttempts: (retryPayload.renewalAttempts ?? 1) + 1,
+              }),
+            },
+          },
+        });
+        return { plan, created: true };
+      }
+      const plan = await tx.operationPlan.create({
+        data: sourceId
+          ? { ...data, id: uuidv5('brand-plan-renewal:' + sourceId, uuidv5.URL) }
+          : data,
+      });
+      return { plan, created: true };
+    }, { backoffOnConflict: true });
+  }
+
+  async retryFailedBilling(plan: OperationPlan) {
+    await this._operationPlan.model.operationPlan.updateMany({
+      where: { id: plan.id, status: 'BILLING_FAILED', updatedAt: plan.updatedAt },
+      data: {
+        status: 'BILLING_PENDING',
+        errorCode: null,
+        errorMessage: null,
+        planPayload: {
+          ...(plan.planPayload as Prisma.InputJsonObject),
+          billingStartedAt: new Date().toISOString(),
+        },
+      },
+    });
+    return this.getById(plan.id, plan.organizationId);
+  }
 
   async getById(id: string, organizationId: string) {
     const plan = await this._operationPlan.model.operationPlan.findFirst({
@@ -190,7 +287,7 @@ export class OperationPlanRepository {
   // longer than `olderThanMs` (a crashed/interrupted worker never advanced them
   // past the stub). Mirrors findBillingPending so the generation sweeper can
   // re-drive them idempotently. `updatedAt` is the freshness signal: it is set
-  // on the initial persist and bumped again when generation completes.
+  // on creation, refreshed by heartbeats and fenced on completion.
   findStuckGenerating(olderThanMs: number, limit = 20) {
     const threshold = new Date(Date.now() - olderThanMs);
     return this._operationPlan.model.operationPlan.findMany({
@@ -272,8 +369,14 @@ export class OperationPlanRepository {
     });
   }
 
-  create(data: Prisma.OperationPlanUncheckedCreateInput) {
-    return this._operationPlan.model.operationPlan.create({ data });
+  // The timestamp fences both worker recovery and long-running model calls.
+  async claimStage(id: string, status: 'GENERATING' | 'BILLING_PENDING', version: Date) {
+    const updatedAt = new Date(Math.max(Date.now(), version.getTime() + 1));
+    const result = await this._operationPlan.model.operationPlan.updateMany({
+      where: { id, status, updatedAt: version },
+      data: { updatedAt },
+    });
+    return result.count === 1 ? updatedAt : null;
   }
 
   updateStatus(
@@ -284,14 +387,22 @@ export class OperationPlanRepository {
       creditAmount?: string | null;
       errorCode?: string | null;
       errorMessage?: string | null;
-    }
+    },
+    version: Date
   ) {
-    return this._operationPlan.model.operationPlan.update({ where: { id }, data });
+    return this._operationPlan.model.operationPlan.update({
+      where: {
+        id,
+        status: data.status === 'FAILED' ? 'GENERATING' : 'BILLING_PENDING',
+        updatedAt: version,
+      },
+      data,
+    });
   }
 
   // Write the generated artifacts onto the existing GENERATING stub row and
   // advance it to BILLING_PENDING in one update — the background job persisted a
-  // placeholder ({} planPayload/data) up front to return an id immediately, and
+  // placeholder with the selected inputs to return an id immediately, and
   // this fills it in once generation finishes. Distinct from updateStatus, which
   // only touches billing/status columns and never the (large) JSON payloads.
   completeGeneration(
@@ -300,10 +411,11 @@ export class OperationPlanRepository {
       planPayload: Prisma.InputJsonValue;
       data: Prisma.InputJsonValue;
       status: 'BILLING_PENDING';
-    }
+    },
+    generationVersion: Date
   ) {
     return this._operationPlan.model.operationPlan.update({
-      where: { id },
+      where: { id, status: 'GENERATING', updatedAt: generationVersion },
       data: {
         planPayload: fields.planPayload,
         data: fields.data,

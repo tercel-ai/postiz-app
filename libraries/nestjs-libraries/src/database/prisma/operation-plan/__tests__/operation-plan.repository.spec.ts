@@ -144,6 +144,21 @@ describe('OperationPlanRepository', () => {
     });
   });
 
+  it('claims stale work once with an atomic timestamp and status comparison', async () => {
+    const repo = createRepo({});
+    const updateMany = vi.fn().mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    Object.assign((repo as any)._operationPlan.model.operationPlan, { updateMany });
+    const version = new Date(100);
+    const [winner, loser] = await Promise.all([repo.claimStage('plan', 'GENERATING', version),
+      repo.claimStage('plan', 'GENERATING', version)]);
+    expect(winner!.getTime()).toBeGreaterThan(+version);
+    expect(loser).toBeNull();
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'plan', status: 'GENERATING', updatedAt: version },
+      data: { updatedAt: winner },
+    });
+  });
+
   it('completeGeneration writes planPayload + data + status onto the row by id', async () => {
     const planUpdate = vi.fn().mockResolvedValue({ id: 'plan-1', status: 'BILLING_PENDING' });
     const repo = createRepo({ planUpdate });
@@ -152,10 +167,10 @@ describe('OperationPlanRepository', () => {
       planPayload: { contentItems: [], engagePolicies: [] },
       data: { title: 'T', targetScore: 70 },
       status: 'BILLING_PENDING',
-    });
+    }, new Date(123));
 
     expect(planUpdate).toHaveBeenCalledWith({
-      where: { id: 'plan-1' },
+      where: { id: 'plan-1', status: 'GENERATING', updatedAt: new Date(123) },
       data: {
         planPayload: { contentItems: [], engagePolicies: [] },
         data: { title: 'T', targetScore: 70 },
@@ -979,6 +994,91 @@ describe('OperationPlanRepository', () => {
     expect(newDraft.deletedAt).toBeNull();
   });
 
+  it('rechecks both switches and latest source and reuses a manual winner after serialization retry', async () => {
+    const create = vi.fn().mockResolvedValue({ id: 'claimed' });
+    const config = vi.fn();
+    const latest = vi.fn().mockResolvedValue({ id: 'previous', status: 'READY' });
+    const tx = { engageConfig: { findUnique: config }, operationPlan: { findMany: vi.fn().mockResolvedValue([]), findFirst: latest, create } };
+    const repo = createRepo({});
+    Object.assign(repo, { _transaction: { model: { $transaction: (fn: (client: typeof tx) => unknown) => fn(tx) } } });
+    const data = { organizationId: 'org', projectId: 'proj', taskId: 'task', platforms: ['x'],
+      startsAt: new Date('2030-01-01'), endsAt: new Date('2030-01-07T23:59:59.999Z') } as any;
+    const claim = () => repo.create(data, 'previous');
+    for (const [automationEnabled, planRenewalEnabled] of [[false, true], [true, false], [false, false]]) {
+      config.mockResolvedValue({ metadata: { automationEnabled, planRenewalEnabled } });
+      expect(await claim()).toBeNull();
+    }
+    config.mockResolvedValue({ metadata: { automationEnabled: true, planRenewalEnabled: true } });
+    latest.mockResolvedValueOnce({ id: 'manual', status: 'READY' });
+    expect(await claim()).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    create.mockRejectedValueOnce({ code: 'P2034' });
+    const manual = { ...data, id: 'manual', endsAt: new Date('2030-01-08') };
+    tx.operationPlan.findMany.mockResolvedValueOnce([]).mockResolvedValue([manual]);
+    expect(await claim()).toEqual({ plan: manual, created: false });
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0][0].data.id).toBeTruthy();
+    const renewal = { ...data, planPayload: { renewedFrom: 'previous' } };
+    tx.operationPlan.findMany.mockResolvedValue([renewal]);
+    expect(await repo.create(data)).toEqual({ plan: renewal, created: false });
+    expect(create).toHaveBeenCalledOnce();
+    tx.operationPlan.findMany.mockResolvedValueOnce([]);
+    expect(await repo.create({ ...data, taskId: 'new-task' })).toMatchObject({ created: true });
+    expect(tx.operationPlan.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { organizationId: 'org', projectId: 'proj', taskId: 'new-task', startsAt: data.startsAt },
+    }));
+  });
+
+  it('serializes a failed renewal retry on the original id and observed version', async () => {
+    const create = vi.fn();
+    const updatedAt = new Date('2030-01-07T12:00:00Z');
+    const data = { organizationId: 'org', projectId: 'proj', taskId: 'task', platforms: ['x'],
+      startsAt: new Date('2030-01-08'), endsAt: new Date('2030-01-14T23:59:59.999Z') } as any;
+    const failed = { ...data, id: 'renewal', status: 'FAILED', updatedAt,
+      planPayload: { renewedFrom: 'previous', renewalAttempts: 1 } };
+    let row = failed;
+    const update = vi.fn().mockImplementation(async ({ data: patch }) => (row = { ...row, ...patch }));
+    const tx = {
+      engageConfig: { findUnique: vi.fn().mockResolvedValue({
+        metadata: { automationEnabled: true, planRenewalEnabled: true },
+      }) },
+      operationPlan: {
+        findMany: vi.fn().mockImplementation(async () => [row]),
+        findFirst: vi.fn().mockImplementation(async () => row),
+        update, create,
+      },
+    };
+    const repo = createRepo({});
+    Object.assign(repo, { _transaction: { model: { $transaction: (fn: (client: typeof tx) => unknown) => fn(tx) } } });
+    expect(await repo.create(data, 'previous', new Date(+updatedAt - 1))).toBeNull();
+    expect(await repo.create(data, 'previous', updatedAt)).toMatchObject({ plan: { id: 'renewal' }, created: true });
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'renewal', status: 'FAILED', updatedAt },
+      data: expect.objectContaining({
+        status: 'GENERATING',
+        planPayload: { renewedFrom: 'previous', renewalAttempts: 2 },
+      }),
+    }));
+    expect(await repo.create(data, 'previous', updatedAt)).toMatchObject({ plan: { id: 'renewal' }, created: false });
+    expect(update).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('preserves earlier drafts when a renewal materializes', async () => {
+    const postUpdateMany = vi.fn();
+    const postCreateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const repo = createRepo({ postUpdateMany, postCreateMany });
+    await repo.materializePlanPosts(
+      { id: 'next', organizationId: 'org', projectId: 'proj', planPayload: { renewedFrom: 'previous' } } as any,
+      { contentItems: [{
+        contentId: 'D01', utcDate: '2030-06-02T00:00:00.000Z', themeKey: 'topic', themeTitle: 'Draft title',
+        platforms: [{ id: '11111111-1111-4111-8111-111111111111', platform: 'x', content: 'A new draft' }],
+      }] }
+    );
+    expect(postCreateMany).toHaveBeenCalledOnce();
+    expect(postUpdateMany).not.toHaveBeenCalled();
+  });
+
   it('does not create rows when an older plan finishes after a materialized successor', async () => {
     const newer = { id: 'newer' };
     const planFindFirst = vi.fn().mockResolvedValue(newer);
@@ -996,7 +1096,8 @@ describe('OperationPlanRepository', () => {
 
     expect(result).toEqual({ count: 0, superseded: true });
     expect(planFindFirst).toHaveBeenCalledWith({
-      where: { id: { not: 'older' }, organizationId: 'org-1', projectId: 'proj-1', createdAt: { gt: createdAt }, posts: { some: {} } },
+      where: { id: { not: 'older' }, organizationId: 'org-1', projectId: 'proj-1', createdAt: { gt: createdAt },
+        planPayload: { path: ['renewedFrom'], equals: expect.anything() }, posts: { some: {} } },
       select: { id: true },
     });
     expect(postCreateMany).not.toHaveBeenCalled();

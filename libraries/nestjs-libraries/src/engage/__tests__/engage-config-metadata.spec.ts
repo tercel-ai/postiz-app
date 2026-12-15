@@ -19,12 +19,22 @@ describe('readEngageConfigMetadata — defaults', () => {
   it('treats a row with nothing set as fully off', () => {
     const off = {
       automationEnabled: false,
+      planRenewalEnabled: false,
       publishingEnabled: null,
       autoReplyEnabled: false,
       replyPolicies: {},
     };
     expect(readEngageConfigMetadata(null)).toEqual(off);
     expect(readEngageConfigMetadata({})).toEqual(off);
+  });
+
+  it('retains an explicit renewal switch across suspension and rejects malformed values', () => {
+    const metadata = { automationEnabled: true, planRenewalEnabled: true };
+    expect(mergeEngageConfigMetadata({ metadata }, { automationEnabled: false }).planRenewalEnabled).toBe(true);
+    expect(readEngageConfigMetadata({ metadata: { planRenewalEnabled: 'true' } }).planRenewalEnabled).toBe(false);
+    const check = { planId: 'plan', checkedAt: 1000, nextCheckAt: 2000, failures: 1, failureCode: 'INSUFFICIENT_CREDIT' };
+    const withCheck = mergeEngageConfigMetadata({ metadata }, { planRenewalCheck: check });
+    expect(mergeEngageConfigMetadata({ metadata: withCheck }, { automationEnabled: false }).planRenewalCheck).toEqual(check);
   });
 
   it('never reads an absent master switch as ON', () => {
@@ -122,6 +132,7 @@ describe('mergeEngageConfigMetadata', () => {
     );
     expect(merged).toEqual({
       automationEnabled: true,
+      planRenewalEnabled: false,
       publishingEnabled: null,
       autoReplyEnabled: true,
       replyPolicies: { x: { length: 'short' } },
@@ -139,6 +150,7 @@ describe('mergeEngageConfigMetadata', () => {
     };
     expect(mergeEngageConfigMetadata(current, {})).toEqual({
       automationEnabled: false,
+      planRenewalEnabled: false,
       publishingEnabled: true,
       autoReplyEnabled: true,
       replyPolicies: { x: { length: 'long' } },

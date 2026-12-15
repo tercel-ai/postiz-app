@@ -73,6 +73,7 @@ import {
   isRepliesActive,
   mergeEngageConfigMetadata,
   readEngageConfigMetadata,
+  type PlanRenewalCheck,
 } from '@gitroom/nestjs-libraries/engage/engage-config-metadata';
 import {
   isEmptyRedditCapability,
@@ -983,6 +984,69 @@ export class EngageRepository {
     });
   }
 
+  async listEnabledPlanKeywords(organizationId: string, projectId: string) {
+    const config = await this.getConfigCore(organizationId, projectId);
+    if (!config) return [];
+    return this._keyword.model.engageKeyword.findMany({
+      where: { configId: config.id, organizationId, enabled: true },
+      select: { id: true, keyword: true },
+      orderBy: { keyword: 'asc' },
+    });
+  }
+
+  async claimPlanRenewalCheck(organizationId: string, projectId: string, planId: string, now: Date) {
+    return this.updatePlanRenewalCheck(organizationId, projectId, current => {
+      const previous = current?.planId === planId ? current : undefined;
+      if (previous && previous.nextCheckAt > now.getTime()) return;
+      return {
+        planId, checkedAt: now.getTime(), nextCheckAt: now.getTime() + 15 * 60_000,
+        failures: previous?.failures ?? 0, failureCode: previous?.failureCode ?? null,
+      };
+    });
+  }
+
+  async finishPlanRenewalCheck(
+    organizationId: string, projectId: string, claim: PlanRenewalCheck, failureCode: string | null
+  ) {
+    await this.updatePlanRenewalCheck(organizationId, projectId, current => {
+      if (current?.planId !== claim.planId || current.checkedAt !== claim.checkedAt) return;
+      const failures = failureCode ? current.failures + 1 : 0;
+      const delay = 15 * 60_000 * 2 ** Math.min(2, Math.max(0, failures - 1));
+      return { ...current, failures, failureCode, nextCheckAt: current.checkedAt + delay };
+    });
+  }
+
+  private async updatePlanRenewalCheck(
+    organizationId: string, projectId: string,
+    update: (state?: PlanRenewalCheck) => PlanRenewalCheck | undefined
+  ) {
+    const where = { organizationId_projectId: { organizationId, projectId } };
+    return sendTransaction(this._tx.model, async tx => {
+      const config = await tx.engageConfig.findUnique({ where, select: { metadata: true } });
+      const settings = readEngageConfigMetadata(config);
+      if (!settings.automationEnabled || !settings.planRenewalEnabled) return;
+      const planRenewalCheck = update(settings.planRenewalCheck);
+      if (!planRenewalCheck) return;
+      await tx.engageConfig.update({
+        where, data: { metadata: mergeEngageConfigMetadata(config, { planRenewalCheck }) as unknown as Prisma.InputJsonValue },
+      });
+      return planRenewalCheck;
+    }, { backoffOnConflict: true });
+  }
+
+  listPlanRenewalProjects() {
+    return this._config.model.engageConfig.findMany({
+      where: {
+        projectId: { not: null },
+        AND: [
+          { metadata: { path: ['automationEnabled'], equals: true } },
+          { metadata: { path: ['planRenewalEnabled'], equals: true } },
+        ],
+      },
+      select: { organizationId: true, projectId: true },
+    });
+  }
+
   /**
    * Write the config row.
    *
@@ -990,10 +1054,7 @@ export class EngageRepository {
    * currently resolves to and stored whole, so the blob is always self-describing
    * rather than a sparse diff readers would have to reassemble.
    *
-   * Read-then-write rather than a JSON merge in SQL, because the merge has to
-   * apply the same defaults and validation as every read — two concurrent saves
-   * to the SAME project are a UI impossibility (one page, one form), while two
-   * different settings ending up in disagreeing shapes would not be.
+   * Retry the entire metadata merge when concurrent project settings change.
    */
   async saveConfig(
     organizationId: string,
@@ -1005,30 +1066,31 @@ export class EngageRepository {
     projectId: string | null = null
   ) {
     const { metadata: patch, ...columns } = data;
-    const resolveMetadata = async () => {
-      if (!patch) return undefined;
-      const current = await this._config.model.engageConfig.findFirst({
-        where:
-          projectId != null
-            ? { organizationId, projectId }
-            : { organizationId, projectId: null },
-        select: { metadata: true },
-      });
-      return mergeEngageConfigMetadata(current, patch) as unknown as Prisma.InputJsonValue;
-    };
-    const metadata = await resolveMetadata();
+    if (projectId != null) {
+      const key = { organizationId, projectId };
+      return sendTransaction(this._tx.model, async tx => {
+        const current = patch && await tx.engageConfig.findUnique({
+          where: { organizationId_projectId: key },
+          select: { metadata: true },
+        });
+        const payload = {
+          ...columns,
+          ...(patch && { metadata: mergeEngageConfigMetadata(current, patch) as unknown as Prisma.InputJsonValue }),
+        };
+        return tx.engageConfig.upsert({
+          where: { organizationId_projectId: key },
+          create: { ...key, ...payload },
+          update: payload,
+        });
+      }, { backoffOnConflict: true });
+    }
+    const current = patch && await this._config.model.engageConfig.findFirst({
+      where: { organizationId, projectId: null }, select: { metadata: true },
+    });
     const payload = {
       ...columns,
-      ...(metadata !== undefined ? { metadata } : {}),
+      ...(patch && { metadata: mergeEngageConfigMetadata(current, patch) as unknown as Prisma.InputJsonValue }),
     };
-
-    if (projectId != null) {
-      return this._config.model.engageConfig.upsert({
-        where: { organizationId_projectId: { organizationId, projectId } },
-        create: { organizationId, projectId, ...payload },
-        update: payload,
-      });
-    }
     // Legacy null-project row — see getOrCreateConfig's note (nullable column
     // can't back a compound-unique upsert).
     const existing = await this._config.model.engageConfig.findFirst({

@@ -64,9 +64,9 @@ Creates an operation plan for a completed Aisee task. Within the organization, a
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `taskId` | string | Yes | Aisee analysis task id. The task must belong to the organization owner's mapped Aisee user and be completed with a usable result. |
+| `taskId` | string | Yes | Client analysis id retained for request compatibility. The server resolves the latest project analysis tree and verifies its project, owner, completion and usable result. The returned task id can differ from a cached client id. |
 | `startAt` | string | Yes | UTC ISO 8601 instant. Must be in the future. |
-| `endAt` | string | Yes | UTC ISO 8601 instant. Must be after `startAt`. |
+| `endAt` | string | Yes | UTC ISO 8601 instant after `startAt`. For a 1–4 week picker window the following midnight is exclusive. See [automatic renewal](#automatic-renewal). |
 | `platforms` | string[] | Yes | Non-empty list of requested platforms. Each must pass the `operation_plan.allowed_platforms` admin allowlist (empty allowlist = no restriction). A connected OAuth integration is **not** required — publishing is by-platform via the plugin, so a platform without an integration still yields DRAFT posts with a null `integrationId`. |
 | `keywords` | string[] | No | Curated Engage keyword set for the plan's reply policies. When non-empty, these are used verbatim as the candidate keywords. When omitted or empty, the generator falls back — in priority order — to the AI-analyzed `result.code_web_analyzer.keywords` (semantic, analysis-derived), then to `product_snapshot.keywords` (short SEO/brand tags). Each keyword the generator actually targets is created as an `EngageKeyword` on the persist path (see the `keywordTargets` note below). |
 | `executionRoutes` | object | No | Initial mapping of supported platform and `POST`/`REPLY` action to `{ integrationId: string | null }`. See [Update Operation Plan Execution Routes](#update-operation-plan-execution-routes). |
@@ -269,7 +269,7 @@ GENERATING ──▶ BILLING_PENDING ──▶ READY        (happy path)
 > - `errorCode` — stable machine value to branch on: `GENERATION_FAILED` or `CREDIT_DEDUCTION_FAILED`.
 > - `errorMessage` — the specific, human-readable reason to show the user, e.g. `"Generated plan produced no content for requested platform(s): reddit — every requested platform must receive at least one post"` or an insufficient-credit message. It is the validation/provider message only (never a stack trace) and is truncated at 500 characters.
 >
-> Both are `null` on every non-failed status, and are **cleared** when a row later reaches `READY` — which in practice means a `BILLING_PENDING` row that reconciliation later confirms. `FAILED` and `BILLING_FAILED` are **terminal**: the sweepers only re-select `GENERATING` and `BILLING_PENDING` rows, so neither state recovers on its own and a new POST is the only way forward. Render `errorMessage` when present and fall back to a generic message keyed off `errorCode` when it is `null` (rows that failed before this field existed).
+> Both are `null` on every non-failed status, and are **cleared** when a row later reaches `READY` — which in practice means a `BILLING_PENDING` row that reconciliation later confirms. `FAILED` and `BILLING_FAILED` end normal progress polling. See [Automatic renewal](#automatic-renewal) for bounded generation retries and explicit billing recovery. Render `errorMessage` when present and fall back to a generic message keyed off `errorCode` when it is `null` (rows that failed before this field existed).
 
 > **Durability.** A `GENERATING` row whose worker crashed mid-run is re-driven by the generation sweeper (`resumeStuckGenerations`, every ~interval, rows untouched > `OPERATION_PLAN_GENERATION_STALE_MS`); a `BILLING_PENDING` row whose confirmation was lost is retried by `reconcileBillingPending`. A third crash window sits between them and `READY`: the status write and materialization (create → align → auto-commit) are separate awaits with no transaction spanning them, so a crash anywhere in that sequence can leave a row `READY` with zero `Post`s, or with `Post`s that never got past `DRAFT`. `resumeIncompleteMaterializations` re-drives both cases (rows untouched between `OPERATION_PLAN_MATERIALIZATION_STALE_MS` and `OPERATION_PLAN_MATERIALIZATION_MAX_AGE_MS`, skipping any plan whose `contentItems` were legitimately pruned to empty). The upper bound matters here in a way it does not for the other two sweepers: a plan that fully committed never touches `updatedAt` again, and a project with Automation off is *expected* to hold `DRAFT` posts indefinitely — without a ceiling those would eventually crowd out the oldest-first, limited-take query and starve a genuinely-recent stuck plan. Past the ceiling, recovery falls back to the existing manual paths (toggling Automation, an explicit `commit`, or a same-params `create()` retry) rather than being polled forever. All three sweepers are idempotent on the plan id, so a slow row is never double-billed or double-materialized. In practice a stuck row still converges to a terminal state without a new POST.
 
@@ -574,7 +574,7 @@ End-to-end recipe for exercising generation against a real Aisee task. The order
 | **Temporal on `:7233`** | The backend **refuses to boot** without it: `TemporalRegister.onModuleInit` connects at startup, and the failure surfaces as `Backend failed to start on port 3000` with a raw `14 UNAVAILABLE ... ECONNREFUSED ::1:7233`. operation-plan itself never uses Temporal — it's just a boot dependency. |
 | Elasticsearch | **Not required.** `docker-compose.dev.yaml` sets `ENABLE_ES=true`, but ES 7.17 **crashes on Apple Silicon** (`Exited 134`), leaving Temporal stuck on `Waiting for Elasticsearch`. Postgres visibility supports everything this app needs (custom search attributes + `workflow.list` queries). Start Temporal with `ENABLE_ES=false`. |
 | LLM provider | Generation calls `OpenaiService.generateStructuredText`. With `IMAGE_PROVIDER=openrouter` (and no `OPENAI_API_KEY`) it routes to OpenRouter using `OPENROUTER_TEXT_MODEL`. |
-| Aisee orchestrator | `AISEE_ORCHESTRATOR_URL` must be reachable — the task lookup (`GET /task/detail/{taskId}`) and credit deduction both go through it. |
+| Aisee orchestrator | `AISEE_ORCHESTRATOR_URL` must be reachable — latest analysis lookup (`GET /task/product-latest-tasks/{projectId}`), recovery lookup (`GET /task/detail/{taskId}`) and credit deduction both go through it. |
 
 > **Search attributes are per-namespace.** The app registers `organizationId`/`postId` on `TEMPORAL_NAMESPACE` (e.g. `dev`). Inspecting the wrong namespace makes them look unregistered:
 > ```bash
@@ -645,3 +645,76 @@ Check `plan.data` (goal), `posts` (DRAFT, each carrying `projectId` + `settings.
 | `errorMessage` says `... outside the requested range` / `... over the N limit` / `... not requested` | The generator broke a contract; the message names the offending item. Historically a synchronous `400`; now these validation failures fail the background row as `FAILED` and the sentence lands in `errorMessage`. Re-run — or tighten the prompt if it repeats. (Over-budget content is auto-shrunk, an uncovered platform is auto-backfilled, and out-of-range `dailyTargets` are dropped, so reaching here means the repair also came up short.) |
 | `500` + `Unterminated string in JSON` | The completion was truncated. `OPERATION_PLAN_MAX_TOKENS` is the budget; a very long range needs more. |
 | `500` + `Provider returned error` / `invalid_json_schema` | The generation schema violated OpenAI Structured Outputs (every field must be required — use `.nullable()`, never bare `.optional()`; no dynamic-key `z.record()`; only date-time/time/date/duration/email/hostname/ipv4/ipv6/uuid string formats — `.url()` emits the rejected `uri`). The unit test *"generation schema is OpenAI structured-outputs compatible"* guards all three. |
+
+## Automatic renewal
+
+The generation sweeper checks projects with both
+[Automation switches](./automation-api.md#post-projectsprojectidautomationplan-renewal)
+enabled, every 15 minutes per instance. A project without a qualifying READY
+plan keeps its switch setting and incurs no renewal charge. Project activity
+and a current subscription with a positive balance are checked before loading
+the analysis. The funded renewal billing route revalidates the subscription
+and checks the exact metered cost in the credit deduction transaction. An
+unfunded renewal stays unpublished, retains its plan for billing recovery
+and never creates debt. Manual plan billing continues on the original route.
+Deploy aisee-core's funded route before Postiz. The existing
+Automation metadata records the last check and coordinates the check across
+instances. Preflight failures back off from 15 minutes to at most one hour;
+the next check and last reason are visible on Automation. The setup picker sends UTC midnight plus 1, 2, 3 or 4 weeks.
+The analysis bootstrap starts at a buffered time of day and does not qualify.
+Historical data has no source field, so the exact UTC weekly shape is the
+compatibility criterion.
+
+The picker sends an exclusive end. The inclusive date generator and database
+store the preceding millisecond for these windows. Existing midnight ends and
+inclusive ends match the same logical period without rewriting historical
+posts. For example, a week starting January 7 covers January 7–13. The scan
+can prepare the next period from January 13 00:00 UTC for a January 14 00:00
+start. After the deadline the generator still needs a future date, so resuming
+late starts one period tomorrow without backfilling missed periods.
+
+Manual creation, preview and renewal resolve the latest analysis root and
+its children from the project at admission. They never fall back to an older
+completed report when the newest tree is unavailable, failed or incomplete.
+Existing generation recovery and billing retain their admitted task id.
+Renewal keeps the source platforms and uses the project's currently enabled
+Engage keywords. It does not turn scanning on or create keywords. Manual
+creation and renewal use the same serializable
+admission transaction. The transaction rechecks the project, window and
+platform set within the resolved analysis root. Different roots have separate plans and charges.
+Only the creator runs generation. Renewals additionally recheck both switches
+and the latest plan, and derive their primary key from the predecessor.
+
+A renewal with a model failure retries the same record up to twice, after
+at least 15 and 30 minutes respectively. An explicit matching manual request
+can restart a generation failure. Automatic generation failures do not replace
+the current project's plan reference. Overview and Growth resolve the active
+READY plan first, using the project's UTC window.
+
+Billing retries retain the generated payload and the idempotent billing
+task id. Transient errors including the orchestrator's retry response are
+reconciled for up to 24 hours. Automation exposes a retry action for a
+renewal in BILLING_FAILED. The action calls the existing create endpoint
+with `?retryBillingForPlanId=<id>` and the standard request body. The server
+checks the original plan's project and only requeues billing on that plan.
+The action works after the plan starts. A repeated action returns the current
+status and does not create another bill.
+
+Generation heartbeats refresh `updatedAt`. Recovery claims a stale version
+atomically. Only a matching stage and version may finish the work. A worker
+crash before output is stored can require another provider request.
+`planPayload.billingUsages` is persisted with the generated output in
+`BILLING_PENDING`. After one reconciliation interval the winner of a billing
+claim confirms the existing transaction or retries the same billing task.
+If the local bill was never opened, it can be created from the saved usage
+without regenerating. A lost response, HTTP 408, 429 or 5xx leaves a plan
+charge recoverable. The core ledger deduplicates `operation_plan:{id}`.
+Legacy rows lacking both usage and a valid billing record require manual
+reconciliation. Roll out all backend instances before enabling renewal.
+There is no migration or automatic replay of historical work.
+
+A renewal carries `planPayload.renewedFrom` from stub through completion.
+It preserves earlier drafts and does not supersede their scheduling rights.
+Manual replacements retain the existing supersession rules. New drafts follow
+the normal publishing gates, platform windows, mode and account checks. No
+reply, execution, permit, retry or history transitions change.

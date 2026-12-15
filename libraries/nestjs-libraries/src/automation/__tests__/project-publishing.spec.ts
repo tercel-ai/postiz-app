@@ -196,7 +196,8 @@ describe('ProjectPublishingService.assertPlanBelongsToProject', () => {
       .resolves.toEqual({ superseded: true });
     expect(findFirst).toHaveBeenNthCalledWith(2, {
       where: { id: { not: 'plan-1' }, organizationId: 'org-1', projectId: 'proj-1',
-        createdAt: { gt: createdAt }, posts: { some: {} } },
+        createdAt: { gt: createdAt },
+        planPayload: { path: ['renewedFrom'], equals: expect.anything() }, posts: { some: {} } },
       select: { id: true },
     });
   });

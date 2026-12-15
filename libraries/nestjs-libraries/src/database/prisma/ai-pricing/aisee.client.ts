@@ -172,6 +172,7 @@ export interface AiseeDeductRequest {
 }
 
 export interface AiseeDeductResponse {
+  code?: string;
   success: boolean;
   skipped?: boolean;
   transactionId?: string;
@@ -180,11 +181,8 @@ export interface AiseeDeductResponse {
   debtAmount?: string;
   error?: string;
   /**
-   * True when the refusal is a condition an operator fixes, not one the user can
-   * act on — today only a schema mismatch (a build deployed ahead of
-   * `prisma db push`). Callers that record a terminal failure must keep the work
-   * retryable instead: an "insufficient credits" rejection is final, a missing
-   * column stops being true the moment the migration runs.
+   * A temporary storage problem or an uncertain plan deduction can be
+   * reconciled using the same task id. A final business rejection cannot.
    */
   retryable?: boolean;
 }
@@ -454,13 +452,17 @@ export class AiseeClient {
   // -------------------------------------------------------------------------
 
   async deductCredits(req: AiseeDeductRequest): Promise<AiseeDeductResponse> {
+    const planCharge = req.data?.business_type === AiseeBusinessType.OPERATION_PLAN;
+    const fundedRenewal = planCharge && req.data?.fundedRenewal === true;
     if (!this.enabled) {
+      if (fundedRenewal) return { success: false, code: 'RENEWAL_BILLING_UNAVAILABLE', error: 'Funded renewal billing is unavailable.' };
       this.logger.warn('Not configured, skipping credit deduction');
       return { success: true, skipped: true };
     }
 
     try {
-      const url = `${this.baseUrl}/credit/deduct`;
+      const path = fundedRenewal ? '/credit/deduct/funded-plan-renewal' : '/credit/deduct';
+      const url = this.baseUrl + path;
       const authHeaders = this.authHeaders;
       const payload: Record<string, unknown> = {
         user_id: req.userId,
@@ -490,6 +492,8 @@ export class AiseeClient {
         );
         return {
           success: false,
+          ...(planCharge && (response.status >= 500 || [408, 429].includes(response.status) || (fundedRenewal && response.status === 404))
+            ? { retryable: true } : {}),
           error: `HTTP ${response.status}: ${errorText}`,
         };
       }
@@ -498,6 +502,9 @@ export class AiseeClient {
       if (!data.success) {
         return {
           success: false,
+          ...(planCharge && typeof data.error === 'string' && /Please retry\.\s*$/i.test(data.error)
+            ? { retryable: true } : {}),
+          ...(typeof data.code === 'string' && { code: data.code }),
           error: data.error || 'Unknown error from orchestrator',
         };
       }
@@ -512,6 +519,7 @@ export class AiseeClient {
       this.logger.error('Credit deduction error:', error);
       return {
         success: false,
+        ...(planCharge && { retryable: true }),
         error: error instanceof Error ? error.message : String(error),
       };
     }
@@ -622,19 +630,43 @@ export class AiseeClient {
     }
   }
 
-  async getTaskDetail(taskId: string): Promise<AiseeTaskLookup> {
+  getTaskDetail(taskId: string): Promise<AiseeTaskLookup> {
+    return this.fetchAnalysisTree('detail', taskId);
+  }
+
+  getLatestAnalysisTree(projectId: string): Promise<AiseeTaskLookup> {
+    return this.fetchAnalysisTree('product-latest-tasks', projectId);
+  }
+
+  private async fetchAnalysisTree(
+    route: 'detail' | 'product-latest-tasks', id: string
+  ): Promise<AiseeTaskLookup> {
     if (!this.enabled) return { ok: false, reason: 'unavailable' };
+    const path = `/task/${route}/${encodeURIComponent(id)}`;
+    const requestId = randomBytes(8).toString('hex');
     try {
-      const response = await fetch(
-        `${this.baseUrl}/task/detail/${encodeURIComponent(taskId)}`,
-        { headers: this.authHeaders }
-      );
+      this.logger.debug({ requestId, path }, 'Analysis tree request');
+      const response = await fetch(this.baseUrl + path, { headers: this.authHeaders });
+      this.logger.debug({ requestId, status: response.status }, 'Analysis tree response');
       if (response.status === 404) return { ok: false, reason: 'not_found' };
       if (!response.ok) {
-        this.logger.error(`getTaskDetail failed: ${response.status} for task=${taskId}`);
+        this.logger.warn({ requestId, path, status: response.status }, 'Analysis tree request failed');
         return { ok: false, reason: 'unavailable' };
       }
       const data = await response.json();
+      // Only log report metadata. Snapshots and result bodies contain private data.
+      this.logger.debug({
+        requestId, id: data?.id, product_id: data?.product_id, status: data?.status,
+        version_name: data?.version_name, success: data?.success,
+      }, 'Analysis tree response metadata');
+      if (data?.success === false) return { ok: false, reason: 'not_found' };
+      if (typeof data?.id !== 'string' || !data.id.trim() || typeof data.status !== 'string') {
+        this.logger.warn({ requestId, path }, 'Invalid analysis tree response');
+        return { ok: false, reason: 'unavailable' };
+      }
+      this.logger.debug({
+        requestId, taskId: data.id, version: data.version ?? data.task_version ?? data.version_name,
+      }, 'Analysis tree resolved');
       return {
         ok: true,
         task: {
@@ -654,7 +686,7 @@ export class AiseeClient {
         },
       };
     } catch (error) {
-      this.logger.error(`getTaskDetail error for task=${taskId}:`, error);
+      this.logger.warn({ requestId, path, error: error instanceof Error ? error.name : 'unknown' }, 'Analysis tree lookup failed');
       return { ok: false, reason: 'unavailable' };
     }
   }

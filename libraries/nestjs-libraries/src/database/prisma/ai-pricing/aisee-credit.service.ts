@@ -959,6 +959,9 @@ export class AiseeCreditService {
     );
 
     const internal = isInternalBilling();
+    if (internal && opts.data?.fundedRenewal === true) {
+      return { success: false, code: 'RENEWAL_BILLING_UNAVAILABLE', error: 'Funded renewal billing is unavailable.' };
+    }
 
     // Infer default subType if missing
     const subType = AiseeCreditService.inferSubType(
@@ -997,6 +1000,13 @@ export class AiseeCreditService {
         dbErr instanceof Prisma.PrismaClientKnownRequestError &&
         dbErr.code === 'P2002'
       ) {
+        // A competing operation-plan worker may still be awaiting confirmation.
+        // A duplicate pending row is not proof of payment. Leave reconciliation
+        // to the existing record instead of reporting a skipped success.
+        if (awaitConfirmation && !retryUnbilledTask &&
+            opts.businessType === AiseeBusinessType.OPERATION_PLAN) {
+          throw new Error('Operation plan billing already started. Reconcile the existing record.');
+        }
         const replay = await this.resolveDuplicateTask(
           opts.taskId,
           totalAmount,

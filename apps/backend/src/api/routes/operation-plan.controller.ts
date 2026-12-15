@@ -1,5 +1,5 @@
 import { SendModeService } from '@gitroom/nestjs-libraries/extension/send-mode.service';
-import { Body, Controller, Get, Param, Post, Query, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Param, Post, Query, ServiceUnavailableException } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Organization, User } from '@prisma/client';
 import { OperationPlanService } from '@gitroom/nestjs-libraries/database/prisma/operation-plan/operation-plan.service';
@@ -87,10 +87,14 @@ export class OperationPlanController {
     @GetOrgFromRequest() org: Organization,
     @Param('projectId') projectId: string,
     @Body() body: CreateOperationPlanDto,
-    @Query('dryRun') dryRun?: string
+    @Query('dryRun') dryRun?: string,
+    @Query('retryBillingForPlanId') retryBillingForPlanId?: string
   ) {
-    return this._operationPlanService.create(org.id, projectId, body, {
-      dryRun: dryRun === 'true' || dryRun === '1',
-    });
+    const preview = dryRun === 'true' || dryRun === '1';
+    if (retryBillingForPlanId) {
+      if (preview) throw new BadRequestException('Billing recovery cannot run in preview');
+      return this._operationPlanService.retryPlanBilling(org.id, projectId, retryBillingForPlanId);
+    }
+    return this._operationPlanService.create(org.id, projectId, body, { dryRun: preview });
   }
 }

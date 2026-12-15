@@ -104,7 +104,7 @@ function makeService(over: {
       rescheduleQueuedPlanPosts,
       uncommitPlanPosts,
     } as any,
-    { getActivePlanId } as any,
+    { getActivePlanId, getPlanRenewalStatus: vi.fn().mockResolvedValue({ canRenew: false, nextCheckAt: null, lastFailureCode: null }) } as any,
     { countOpportunities, saveConfig, upsertReplyAccountSettings } as any,
     {
       getConfigCore,
@@ -263,6 +263,14 @@ describe('AutomationService.getOverview', () => {
     expect(res.replies).toMatchObject({ scanEnabled: true, autoReplyEnabled: true });
   });
 
+  it('saves renewal independently of publishing, replies and the master', async () => {
+    const { service, saveConfigRaw } = makeService();
+    await service.savePlanRenewal(org, 'proj-1', true);
+    expect(saveConfigRaw).toHaveBeenCalledWith('org-1', {
+      metadata: { planRenewalEnabled: true },
+    }, 'proj-1');
+  });
+
   it('defaults replies to off for a project with no engage config row', async () => {
     const { service, getConfigCore } = makeService({ config: null });
 
@@ -273,6 +281,7 @@ describe('AutomationService.getOverview', () => {
       autoReplyEnabled: false,
       platforms: {},
     });
+    expect(res.planRenewal.enabled).toBe(false);
     // The retired tri-state is gone from the payload entirely.
     expect(res.replies).not.toHaveProperty('autoReplyMode');
     // Read-only: loading the page must not create an EngageConfig row.

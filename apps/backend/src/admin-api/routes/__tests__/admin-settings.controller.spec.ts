@@ -337,10 +337,10 @@ function makeSaveAndGenerate(initial: Record<string, PlatformCadence> = {}) {
     getConnectedPlatforms: vi.fn().mockResolvedValue(['linkedin-page']),
   };
   const aiseeClient = {
-    getTaskDetail: vi.fn(async (id: string) => ({
+    getLatestAnalysisTree: vi.fn(async () => ({
       ok: true,
       task: {
-        id,
+        id: 'latest-task',
         userId: 'owner-1',
         productId: 'proj-1',
         status: 'completed',
