@@ -653,11 +653,18 @@ The generation sweeper checks projects with both
 enabled, every 15 minutes per instance. A project without a qualifying READY
 plan keeps its switch setting and incurs no renewal charge. Project activity
 and a current subscription with a positive balance are checked before loading
-the analysis. The funded renewal billing route revalidates the subscription
-and checks the exact metered cost in the credit deduction transaction. An
-unfunded renewal stays unpublished, retains its plan for billing recovery
-and never creates debt. Manual plan billing continues on the original route.
-Deploy aisee-core's funded route before Postiz. The existing
+the analysis. Automatic renewal uses `POST /credit/deduct` with
+`billing_policy: "funded_subscription"` and `funded_amount`. This mode
+revalidates the subscription and checks the exact metered cost in the
+deduction transaction. An unfunded renewal stays unpublished and retains its
+plan for billing recovery. Standard requests, including manual plan billing,
+continue to send `amount` on the same path.
+
+The strict request omits the legacy required `amount` field, so older Core
+instances return 422 before charging. Older Postiz instances targeting the
+removed dedicated route receive 404 instead. Both versions keep renewal
+billing pending for retry during rollout. For the shortest pause, deploy the
+updated Core and Postiz together. The existing
 Automation metadata records the last check and coordinates the check across
 instances. Preflight failures back off from 15 minutes to at most one hour;
 the next check and last reason are visible on Automation. The setup picker sends UTC midnight plus 1, 2, 3 or 4 weeks.
