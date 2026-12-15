@@ -64,9 +64,9 @@ Creates an operation plan for a completed Aisee task. Within the organization, a
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `taskId` | string | Yes | Aisee analysis task id. The task must belong to the organization owner's mapped Aisee user and be completed with a usable result. |
+| `taskId` | string | Yes | Client analysis id retained for request compatibility. The server resolves the latest project analysis tree and verifies its project, owner, completion and usable result. The returned task id can differ from a cached client id. |
 | `startAt` | string | Yes | UTC ISO 8601 instant. Must be in the future. |
-| `endAt` | string | Yes | UTC ISO 8601 instant. Must be after `startAt`. |
+| `endAt` | string | Yes | UTC ISO 8601 instant after `startAt`. For a 1–4 week picker window the following midnight is exclusive. See [automatic renewal](#automatic-renewal). |
 | `platforms` | string[] | Yes | Non-empty list of requested platforms. Each must pass the `operation_plan.allowed_platforms` admin allowlist (empty allowlist = no restriction). A connected OAuth integration is **not** required — publishing is by-platform via the plugin, so a platform without an integration still yields DRAFT posts with a null `integrationId`. |
 | `keywords` | string[] | No | Curated Engage keyword set for the plan's reply policies. When non-empty, these are used verbatim as the candidate keywords. When omitted or empty, the generator falls back — in priority order — to the AI-analyzed `result.code_web_analyzer.keywords` (semantic, analysis-derived), then to `product_snapshot.keywords` (short SEO/brand tags). Each keyword the generator actually targets is created as an `EngageKeyword` on the persist path (see the `keywordTargets` note below). |
 | `executionRoutes` | object | No | Initial mapping of supported platform and `POST`/`REPLY` action to `{ integrationId: string | null }`. See [Update Operation Plan Execution Routes](#update-operation-plan-execution-routes). |
@@ -574,7 +574,7 @@ End-to-end recipe for exercising generation against a real Aisee task. The order
 | **Temporal on `:7233`** | The backend **refuses to boot** without it: `TemporalRegister.onModuleInit` connects at startup, and the failure surfaces as `Backend failed to start on port 3000` with a raw `14 UNAVAILABLE ... ECONNREFUSED ::1:7233`. operation-plan itself never uses Temporal — it's just a boot dependency. |
 | Elasticsearch | **Not required.** `docker-compose.dev.yaml` sets `ENABLE_ES=true`, but ES 7.17 **crashes on Apple Silicon** (`Exited 134`), leaving Temporal stuck on `Waiting for Elasticsearch`. Postgres visibility supports everything this app needs (custom search attributes + `workflow.list` queries). Start Temporal with `ENABLE_ES=false`. |
 | LLM provider | Generation calls `OpenaiService.generateStructuredText`. With `IMAGE_PROVIDER=openrouter` (and no `OPENAI_API_KEY`) it routes to OpenRouter using `OPENROUTER_TEXT_MODEL`. |
-| Aisee orchestrator | `AISEE_ORCHESTRATOR_URL` must be reachable — the task lookup (`GET /task/detail/{taskId}`) and credit deduction both go through it. |
+| Aisee orchestrator | `AISEE_ORCHESTRATOR_URL` must be reachable — latest analysis lookup (`GET /task/product-latest-tasks/{projectId}`), recovery lookup (`GET /task/detail/{taskId}`) and credit deduction both go through it. |
 
 > **Search attributes are per-namespace.** The app registers `organizationId`/`postId` on `TEMPORAL_NAMESPACE` (e.g. `dev`). Inspecting the wrong namespace makes them look unregistered:
 > ```bash
@@ -645,3 +645,54 @@ Check `plan.data` (goal), `posts` (DRAFT, each carrying `projectId` + `settings.
 | `errorMessage` says `... outside the requested range` / `... over the N limit` / `... not requested` | The generator broke a contract; the message names the offending item. Historically a synchronous `400`; now these validation failures fail the background row as `FAILED` and the sentence lands in `errorMessage`. Re-run — or tighten the prompt if it repeats. (Over-budget content is auto-shrunk, an uncovered platform is auto-backfilled, and out-of-range `dailyTargets` are dropped, so reaching here means the repair also came up short.) |
 | `500` + `Unterminated string in JSON` | The completion was truncated. `OPERATION_PLAN_MAX_TOKENS` is the budget; a very long range needs more. |
 | `500` + `Provider returned error` / `invalid_json_schema` | The generation schema violated OpenAI Structured Outputs (every field must be required — use `.nullable()`, never bare `.optional()`; no dynamic-key `z.record()`; only date-time/time/date/duration/email/hostname/ipv4/ipv6/uuid string formats — `.url()` emits the rejected `uri`). The unit test *"generation schema is OpenAI structured-outputs compatible"* guards all three. |
+
+## Automatic renewal
+
+The generation sweeper checks projects with both
+[Automation switches](./automation-api.md#post-projectsprojectidautomationplan-renewal)
+enabled, normally once a minute. A project without a qualifying READY plan
+keeps its switch setting and incurs no renewal charge. A failed latest plan
+requires a new manual plan. No default period, platforms or keywords are
+invented. The setup picker sends UTC midnight plus 1, 2, 3 or 4 weeks.
+The analysis bootstrap starts at a buffered time of day and does not qualify.
+Historical data has no source field, so the exact UTC weekly shape is the
+compatibility criterion.
+
+The picker sends an exclusive end. The inclusive date generator and database
+store the preceding millisecond for these windows. Existing midnight ends and
+inclusive ends match the same logical period without rewriting historical
+posts. For example, a week starting January 7 covers January 7–13. The scan
+can prepare the next period from January 13 00:00 UTC for a January 14 00:00
+start. After the deadline the generator still needs a future date, so resuming
+late starts one period tomorrow without backfilling missed periods.
+
+Manual creation, preview and renewal resolve the latest analysis root and
+its children from the project at admission. They never fall back to an older
+completed report when the newest tree is unavailable, failed or incomplete.
+Existing generation recovery and billing retain their admitted task id.
+The source platforms and saved `planPayload.inputKeywords` are reused. Legacy
+plans use the keyword texts resolved from Engage policies, then the usual
+analysis fallback. Manual creation and renewal use the same serializable
+admission transaction. The transaction rechecks the project, window and
+platform set within the resolved analysis root. Different roots have separate plans and charges.
+Only the creator runs generation. Renewals additionally recheck both switches
+and the latest plan, and derive their primary key from the predecessor.
+
+Generation heartbeats refresh `updatedAt`. Recovery claims a stale version
+atomically. Only a matching stage and version may finish the work. A worker
+crash before output is stored can require another provider request.
+`planPayload.billingUsages` is persisted with the generated output in
+`BILLING_PENDING`. After one reconciliation interval the winner of a billing
+claim confirms the existing transaction or retries the same billing task.
+If the local bill was never opened, it can be created from the saved usage
+without regenerating. A lost response, HTTP 408, 429 or 5xx leaves a plan
+charge recoverable. The core ledger deduplicates `operation_plan:{id}`.
+Legacy rows lacking both usage and a valid billing record require manual
+reconciliation. Roll out all backend instances before enabling renewal.
+There is no migration or automatic replay of historical work.
+
+A renewal carries `planPayload.renewedFrom` from stub through completion.
+It preserves earlier drafts and does not supersede their scheduling rights.
+Manual replacements retain the existing supersession rules. New drafts follow
+the normal publishing gates, platform windows, mode and account checks. No
+reply, execution, permit, retry or history transitions change.

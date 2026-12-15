@@ -26,6 +26,19 @@ describe('AiseeClient.getTaskDetail field mapping', () => {
     );
   }
 
+  it('resolves the latest tree without filtering away a newer unfinished analysis', async () => {
+    const result = { code_web_analyzer: { keywords: ['latest'] } };
+    stubFetch({ id: 'latest', user_id: 'user', product_id: 'proj', status: 'pending', version_name: '3.0', result });
+    const response = await new AiseeClient().getLatestAnalysisTree('proj');
+    expect(fetch).toHaveBeenCalledWith('http://aisee.test/task/product-latest-tasks/proj', expect.anything());
+    expect(response).toMatchObject({ ok: true, task: { id: 'latest', status: 'pending', version: '3.0', result } });
+  });
+
+  it('recognizes the empty project response without treating it as an analysis', async () => {
+    stubFetch({ success: false, message: 'No task found for this product' });
+    expect(await new AiseeClient().getLatestAnalysisTree('proj')).toEqual({ ok: false, reason: 'not_found' });
+  });
+
   it('maps version_name -> version when version/task_version are absent', async () => {
     stubFetch({
       id: 't1',

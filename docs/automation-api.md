@@ -249,7 +249,7 @@ Automation on, saving platforms, or committing a plan can never move a manual
 draft. This is structural, not a filter applied afterwards, and is pinned by
 `posts.repository.plan-scope.spec.ts`.
 
-**Superseded plans.** Re-running a project's plan soft-deletes the prior plan's
+**Superseded plans.** Automatic renewal preserves prior drafts. Manually replacing a project's plan soft-deletes the prior plan's
 drafts, and `deletedAt: null` is part of both queries — so an old plan's posts
 never resurface, on either scope.
 
@@ -691,6 +691,25 @@ controls off the derived value makes both snap to off the moment the master goes
 off, which reads as "your settings were cleared" rather than "suspended".
 
 ---
+
+## POST /projects/:projectId/automation/plan-renewal
+
+Brand plan auto-renewal is a project switch with no platform or detail settings.
+POST `{ "enabled": true }` or `{ "enabled": false }` returns
+`{ "saved": true, "enabled": <boolean> }`. The overview exposes
+`planRenewal.enabled` from `EngageConfig.metadata.planRenewalEnabled`.
+Missing or invalid values mean off. The feature runs only when both
+`enabled` and `planRenewal.enabled` are true. Pausing the master retains the
+selection. Disabling either switch stops future admissions. An admitted
+generation can finish and incur the usual credit charge.
+Without a qualifying plan, the saved switch waits for the existing Brand
+Influence setup flow. It cannot create the first plan. Concurrent project
+metadata changes are merged again on transaction retry, preserving opt-outs.
+
+See [operation plan renewal](./operation-plan-api.md#automatic-renewal) for timing,
+recovery and the interaction with scheduled publishing. Upgrade all backends
+before enabling the UI. Older metadata writers may discard the new key.
+No schema change or backfill is required.
 
 ## POST /projects/:projectId/automation/enabled
 

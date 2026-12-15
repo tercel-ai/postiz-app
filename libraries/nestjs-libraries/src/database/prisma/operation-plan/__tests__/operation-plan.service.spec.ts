@@ -469,6 +469,7 @@ describe('OperationPlanService.create', () => {
     };
     const basePlan = {
       ...makePlan(),
+      updatedAt: new Date(),
       startsAt: new Date('2030-01-01T00:00:00.000Z'),
       endsAt: new Date('2030-01-02T00:00:00.000Z'),
       generatorVersion: 'operation-plan-v1',
@@ -483,11 +484,11 @@ describe('OperationPlanService.create', () => {
         durationDays: 2,
       },
     };
-    // The GENERATING stub create() persists synchronously up front. The
-    // background job reads it back (getById) for its campaignId/generatorVersion,
-    // so the stub carries both.
+    // Simulate the row returned by the transactional admission.
+    let persistedPayload = basePlan.planPayload;
     const generatingStub = {
       ...basePlan,
+      updatedAt: new Date(),
       status: 'GENERATING',
       planPayload: {},
       data: {},
@@ -501,32 +502,33 @@ describe('OperationPlanService.create', () => {
       settleRedditPlanSchedule: vi.fn(),
       countPostsForPlan: vi.fn().mockResolvedValue(0),
       countDraftPostsForPlan: vi.fn().mockResolvedValue(0),
-      create: vi.fn().mockResolvedValue(generatingStub),
+      create: vi.fn().mockResolvedValue({ plan: generatingStub, created: true }),
+      claimStage: vi.fn().mockResolvedValue(new Date()),
       getById: vi.fn().mockResolvedValue(generatingStub),
-      completeGeneration: vi
-        .fn()
-        .mockResolvedValue({ ...basePlan, status: 'BILLING_PENDING' }),
-      updateStatus: vi.fn().mockResolvedValue({
-        ...basePlan,
-        status: 'READY',
-        billingTransactionId: 'txn-1',
-        creditAmount: '1.250000',
+      completeGeneration: vi.fn(async (_id: string, fields: any, _version: Date) => {
+        persistedPayload = fields.planPayload;
+        return { ...basePlan, ...fields };
       }),
+      updateStatus: vi.fn(async (_id: string, fields: any, _version?: Date) => ({
+        ...basePlan, ...fields, planPayload: persistedPayload,
+      })),
       materializePlanPosts: vi.fn().mockResolvedValue(undefined),
     };
+    const analysis = {
+      ok: true,
+      task: {
+        id: 'task-1',
+        userId: 'owner-1',
+        productId: 'proj-1',
+        status: 'completed',
+        result: { summary: 'usable' },
+        productSnapshot: { name: 'Product', keywords: ['snapshot-kw-1', 'snapshot-kw-2'] },
+        version: 'v1',
+      },
+    };
     const aiseeClient = {
-      getTaskDetail: vi.fn().mockResolvedValue({
-        ok: true,
-        task: {
-          id: 'task-1',
-          userId: 'owner-1',
-          productId: 'proj-1',
-          status: 'completed',
-          result: { summary: 'usable' },
-          productSnapshot: { name: 'Product', keywords: ['snapshot-kw-1', 'snapshot-kw-2'] },
-          version: 'v1',
-        },
-      }),
+      getTaskDetail: vi.fn().mockResolvedValue(analysis),
+      getLatestAnalysisTree: vi.fn().mockResolvedValue(analysis),
       notifyOperationPlanStatus: vi.fn(),
     };
     const creditService = {
@@ -650,7 +652,7 @@ describe('OperationPlanService.create', () => {
   async function createAndSettle(
     service: OperationPlanService,
     input: any,
-    options?: { dryRun?: boolean }
+    options?: { dryRun?: boolean; renewedFrom?: string }
   ) {
     const spy = vi.spyOn(service as any, '_generateAndBill');
     const result = await service.create('org-1', 'proj-1', input, options);
@@ -666,6 +668,7 @@ describe('OperationPlanService.create', () => {
         status: 400, response: { code: 'PLAN_ACCOUNT_SELECTION_MOVED' },
       });
     }
+    expect(aiseeClient.getLatestAnalysisTree).not.toHaveBeenCalled();
     expect(aiseeClient.getTaskDetail).not.toHaveBeenCalled();
     expect(repo.create).not.toHaveBeenCalled();
     expect(creditService.hasCredits).not.toHaveBeenCalled();
@@ -701,9 +704,9 @@ describe('OperationPlanService.create', () => {
       organizationId: 'org-1',
       projectId: 'proj-1',
       status: 'GENERATING',
-      planPayload: {},
+      planPayload: { inputKeywords: expect.any(Array) },
       data: {},
-    }));
+    }), undefined);
     expect(result.status).toBe('GENERATING');
     expect(result.id).toBe('plan-1');
     expect(creditService.deductUsageAndConfirm).not.toHaveBeenCalled();
@@ -716,14 +719,14 @@ describe('OperationPlanService.create', () => {
     expect(repo.create).toHaveBeenCalledTimes(1);
     expect(repo.completeGeneration).toHaveBeenCalledWith(
       'plan-1',
-      expect.objectContaining({ status: 'BILLING_PENDING' })
+      expect.objectContaining({ status: 'BILLING_PENDING' }), expect.any(Date)
     );
     expect(repo.completeGeneration.mock.invocationCallOrder[0]).toBeLessThan(
       creditService.deductUsageAndConfirm.mock.invocationCallOrder[0]
     );
     expect(repo.updateStatus).toHaveBeenCalledWith(
       'plan-1',
-      expect.objectContaining({ status: 'READY', billingTransactionId: 'txn-1' })
+      expect.objectContaining({ status: 'READY', billingTransactionId: 'txn-1' }), expect.any(Date)
     );
     expect(repo.materializePlanPosts).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'plan-1', status: 'READY' }),
@@ -830,7 +833,7 @@ describe('OperationPlanService.create', () => {
       // The reason is persisted, not just the status — the plan page polls
       // getOverview and would otherwise only be able to say "failed".
       errorMessage: 'provider 500',
-    });
+    }, expect.any(Date));
     expect(repo.completeGeneration).not.toHaveBeenCalled();
     expect(creditService.deductUsageAndConfirm).not.toHaveBeenCalled();
     expect(repo.materializePlanPosts).not.toHaveBeenCalled();
@@ -2348,7 +2351,7 @@ describe('OperationPlanService.create', () => {
       status: 'FAILED',
       errorCode: 'GENERATION_FAILED',
       errorMessage: expect.stringContaining('no content for requested platform(s): reddit'),
-    });
+    }, expect.any(Date));
     expect(creditService.deductUsageAndConfirm).not.toHaveBeenCalled();
     expect(repo.materializePlanPosts).not.toHaveBeenCalled();
     expect(aiseeClient.notifyOperationPlanStatus).toHaveBeenCalledWith(
@@ -2447,7 +2450,7 @@ describe('OperationPlanService.create', () => {
     expect(creditService.deductUsageAndConfirm).toHaveBeenCalled();
     expect(repo.updateStatus).toHaveBeenCalledWith(
       'plan-1',
-      expect.objectContaining({ status: 'READY' })
+      expect.objectContaining({ status: 'READY' }), expect.any(Date)
     );
     expect(repo.materializePlanPosts).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'plan-1' }),
@@ -2709,7 +2712,7 @@ describe('OperationPlanService.create', () => {
       status: 'FAILED',
       errorCode: 'GENERATION_FAILED',
       errorMessage: expect.stringContaining('no content for requested platform(s): reddit'),
-    });
+    }, expect.any(Date));
     expect(creditService.deductUsageAndConfirm).not.toHaveBeenCalled();
     expect(repo.materializePlanPosts).not.toHaveBeenCalled();
     expect(aiseeClient.notifyOperationPlanStatus).toHaveBeenCalledWith(
@@ -2762,7 +2765,7 @@ describe('OperationPlanService.create', () => {
       engagePolicies: [],
       warnings: [],
     });
-    aiseeClient.getTaskDetail.mockResolvedValue({
+    aiseeClient.getLatestAnalysisTree.mockResolvedValue({
       ok: true,
       task: {
         id: 'task-1',
@@ -2878,7 +2881,7 @@ describe('OperationPlanService.create', () => {
       engagePolicies: [],
       warnings: [],
     });
-    aiseeClient.getTaskDetail.mockResolvedValue({
+    aiseeClient.getLatestAnalysisTree.mockResolvedValue({
       ok: true,
       task: {
         id: 'task-1',
@@ -2913,7 +2916,7 @@ describe('OperationPlanService.create', () => {
       engagePolicies: [],
       warnings: [],
     });
-    aiseeClient.getTaskDetail.mockResolvedValue({
+    aiseeClient.getLatestAnalysisTree.mockResolvedValue({
       ok: true,
       task: {
         id: 'task-1',
@@ -3176,13 +3179,128 @@ describe('OperationPlanService.create', () => {
     expect(result.id).not.toBe('plan-old');
   });
 
+  it.each(['manual', 'renewal', 'preview'])('uses the latest project tree for %s despite a stale task id', async mode => {
+    const { service, repo, aiseeClient, openaiService, creditService } = createGenerationDependencies({
+      engagePolicies: [], warnings: [],
+    });
+    const latest = {
+      id: 'analysis-2', version: '2.0', userId: 'owner-1', productId: 'proj-1', status: 'completed',
+      result: { code_web_analyzer: { keywords: ['current'] }, nested: { score: 88 } },
+      productSnapshot: { name: 'Current product' },
+    };
+    aiseeClient.getLatestAnalysisTree.mockResolvedValue({ ok: true, task: latest });
+    // Preserve the task returned by admission through the simulated billing transition.
+    let persisted: Record<string, unknown>;
+    repo.create.mockImplementation(async data => {
+      persisted = { ...data, id: 'new-plan', createdAt: new Date(), updatedAt: new Date() };
+      return { plan: persisted, created: true };
+    });
+    repo.completeGeneration.mockImplementation(async (_id, fields) => ({ ...persisted, ...fields }));
+    const options: { renewedFrom?: string; dryRun?: boolean } = mode === 'renewal' ? { renewedFrom: 'old-plan' } : { dryRun: mode === 'preview' };
+    const { result, background } = await createAndSettle(service, {
+      taskId: 'analysis-1', startAt: '2030-01-01T00:00:00Z', endAt: '2030-01-08T00:00:00Z', platforms: ['x'],
+    }, options);
+    await background;
+    expect(aiseeClient.getLatestAnalysisTree).toHaveBeenCalledWith('proj-1');
+    expect(aiseeClient.getTaskDetail).not.toHaveBeenCalled();
+    expect(repo.findManyByTaskId).toHaveBeenCalledWith('org-1', latest.id);
+    expect(JSON.parse(openaiService.generateStructuredText.mock.calls[0][1])).toMatchObject({
+      analysisResult: latest.result, productSnapshot: latest.productSnapshot, keywords: ['current'],
+    });
+    if (mode === 'preview') {
+      expect(result).toMatchObject({ taskId: latest.id, sourceTaskVersion: latest.version });
+      expect(creditService.deductUsageAndConfirm).not.toHaveBeenCalled();
+    } else {
+      expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({
+        taskId: latest.id, sourceTaskVersion: latest.version,
+      }), options.renewedFrom);
+      expect(creditService.deductUsageAndConfirm).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ taskId: 'operation_plan:new-plan', data: expect.objectContaining({
+          sourceTaskId: latest.id,
+        }) }), expect.any(Array)
+      );
+    }
+  });
+
+  it.each(['pending', 'failed', 'missing', 'unavailable', 'foreign', 'empty'])(
+    'does not fall back to an old report if the latest analysis is %s', async state => {
+      const { service, repo, aiseeClient, openaiService, creditService } = createGenerationDependencies({});
+      aiseeClient.getLatestAnalysisTree.mockResolvedValue(
+        state === 'missing' || state === 'unavailable'
+          ? { ok: false, reason: state === 'missing' ? 'not_found' : state }
+          : { ok: true, task: {
+              id: 'current', productId: 'proj-1', userId: state === 'foreign' ? 'other' : 'owner-1',
+              status: ['pending', 'failed'].includes(state) ? state : 'completed',
+              result: state === 'empty' ? {} : { summary: 'current' },
+            } }
+      );
+      await expect(service.create('org-1', 'proj-1', {
+        taskId: 'old', startAt: '2030-01-01T00:00:00Z', endAt: '2030-01-08T00:00:00Z', platforms: ['x'],
+      })).rejects.toMatchObject({ status: state === 'unavailable' ? 503 : ['missing', 'foreign'].includes(state) ? 404 : 409 });
+      expect(aiseeClient.getTaskDetail).not.toHaveBeenCalled();
+      expect(repo.create).not.toHaveBeenCalled();
+      expect(openaiService.generateStructuredText).not.toHaveBeenCalled();
+      expect(creditService.deductUsageAndConfirm).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps the seven-day picker range and returns a concurrent winner without generating or charging', async () => {
+    const { service, repo, creditService, openaiService } = createGenerationDependencies({});
+    repo.create.mockResolvedValue({ plan: makePlan(), created: false });
+    await service.create('org-1', 'proj-1', {
+      taskId: 'task-1', startAt: '2030-01-01T00:00:00Z', endAt: '2030-01-08T00:00:00Z', platforms: ['x'],
+    });
+    expect(repo.create.mock.calls[0][0].endsAt.toISOString()).toBe('2030-01-07T23:59:59.999Z');
+    expect(openaiService.generateStructuredText).not.toHaveBeenCalled();
+    expect(creditService.deductUsageAndConfirm).not.toHaveBeenCalled();
+  });
+
+  it('only the billing claimant can reconcile a lost response and no second initial charge runs', async () => {
+    const { service, repo, creditService } = createGenerationDependencies({});
+    const reconcile = vi.fn().mockResolvedValue({
+      deduction: { success: true, transactionId: 'confirmed' }, costItems: [{ amount: '1' }],
+    });
+    Object.assign(creditService, { reconcileAwaitedDeduction: reconcile });
+    const plan = makePlan({ status: 'BILLING_PENDING', updatedAt: new Date(0), planPayload: { billingUsages: [{}] } });
+    Object.assign(repo, { findBillingPending: vi.fn().mockResolvedValue([plan]) });
+    repo.claimStage.mockResolvedValueOnce(new Date()).mockResolvedValueOnce(null);
+    await Promise.all([service.reconcileBillingPending(), service.reconcileBillingPending()]);
+    expect(reconcile).toHaveBeenCalledOnce();
+    expect(creditService.deductUsageAndConfirm).not.toHaveBeenCalled();
+    expect(repo.materializePlanPosts).toHaveBeenCalledOnce();
+  });
+
+  it('recovers saved model usage if the process crashed before opening a bill', async () => {
+    const { service, repo, creditService, openaiService } = createGenerationDependencies({});
+    const billingUsages = [{ model: 'model', usage: { total_tokens: 100 } }];
+    Object.assign(creditService, { reconcileAwaitedDeduction: vi.fn().mockResolvedValue(null) });
+    await (service as any)._reconcilePending(makePlan({ status: 'BILLING_PENDING', updatedAt: new Date(0), planPayload: { billingUsages } }));
+    expect(creditService.deductUsageAndConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: 'operation_plan:plan-1' }), billingUsages
+    );
+    expect(openaiService.generateStructuredText).not.toHaveBeenCalled();
+    expect(repo.materializePlanPosts).toHaveBeenCalledOnce();
+  });
+
+  it('never bills or publishes stale output when another worker has reclaimed generation', async () => {
+    const { service, repo, creditService } = createGenerationDependencies({ engagePolicies: [], warnings: [] });
+    repo.completeGeneration.mockRejectedValue({ code: 'P2025' });
+    const { background } = await createAndSettle(service, {
+      taskId: 'task-1', startAt: '2030-01-01T00:00:00Z', endAt: '2030-01-08T00:00:00Z', platforms: ['x'],
+    });
+    await expect(background).rejects.toMatchObject({ code: 'P2025' });
+    expect(creditService.deductUsageAndConfirm).not.toHaveBeenCalled();
+    expect(repo.materializePlanPosts).not.toHaveBeenCalled();
+  });
+
   it('resumeStuckGenerations re-drives a stuck GENERATING row through generation + billing in place (no second create, same billing key)', async () => {
-    const { repo, creditService, service } = createGenerationDependencies({
+    const { repo, creditService, service, aiseeClient } = createGenerationDependencies({
       contentItems: [],
       engagePolicies: [],
       warnings: [],
     });
     const stuck = {
+      createdAt: new Date(), updatedAt: new Date(),
       id: 'plan-1',
       organizationId: 'org-1',
       projectId: 'proj-1',
@@ -3199,14 +3317,19 @@ describe('OperationPlanService.create', () => {
     repo.findStuckGenerating.mockResolvedValue([stuck]);
 
     // resumeStuckGenerations awaits every row's generation+billing internally.
-    await service.resumeStuckGenerations();
+    repo.claimStage.mockResolvedValueOnce(new Date()).mockResolvedValueOnce(null);
+    await Promise.all([service.resumeStuckGenerations(), service.resumeStuckGenerations()]);
+    expect(repo.completeGeneration).toHaveBeenCalledOnce();
+    expect(creditService.deductUsageAndConfirm).toHaveBeenCalledOnce();
 
     expect(repo.findStuckGenerating).toHaveBeenCalled();
+    expect(aiseeClient.getTaskDetail).toHaveBeenCalledWith('task-1');
+    expect(aiseeClient.getLatestAnalysisTree).not.toHaveBeenCalled();
     // The stuck row is advanced in place — never a second create().
     expect(repo.create).not.toHaveBeenCalled();
     expect(repo.completeGeneration).toHaveBeenCalledWith(
       'plan-1',
-      expect.objectContaining({ status: 'BILLING_PENDING' })
+      expect.objectContaining({ status: 'BILLING_PENDING' }), expect.any(Date)
     );
     // Same billing key (the plan id) as the original attempt, so remote billing
     // dedupes rather than double-charging.
@@ -3226,7 +3349,7 @@ describe('OperationPlanService.create', () => {
     );
     expect(repo.updateStatus).toHaveBeenCalledWith(
       'plan-1',
-      expect.objectContaining({ status: 'READY' })
+      expect.objectContaining({ status: 'READY' }), expect.any(Date)
     );
     expect(repo.materializePlanPosts).toHaveBeenCalled();
   });
@@ -3658,5 +3781,66 @@ describe('OperationPlanService — cross-platform content sharing in create', ()
 
     const missing = (svc as any)._missingPlatformCoverage(plan, ['x', 'reddit', 'linkedin', 'medium']);
     expect(missing).toEqual(['linkedin', 'medium']);
+  });
+});
+
+describe('Brand plan renewal', () => {
+  function setup(plan: ReturnType<typeof makePlan> | null) {
+    const repo = { latestPlanWindow: vi.fn().mockResolvedValue(plan), getById: vi.fn().mockResolvedValue(plan) };
+    const projects = { assertProjectActive: vi.fn().mockResolvedValue(undefined) };
+    const engage = { listPlanRenewalProjects: vi.fn().mockResolvedValue([{ organizationId: 'org-1', projectId: 'proj-1' }]) };
+    const service = new OperationPlanService(repo as any, undefined, undefined, undefined, undefined,
+      engage as any, undefined, undefined, undefined, projects as any);
+    const create = vi.spyOn(service, 'create').mockResolvedValue({} as any);
+    return { service, create, projects };
+  }
+
+  it.each([1, 2, 3, 4])('continues a %i-week selection without overlapping UTC dates', async (weeks) => {
+    const endsAt = new Date('2030-02-01T00:00:00Z');
+    const { service, create } = setup(makePlan({
+      startsAt: new Date(+endsAt - weeks * 7 * 86400000), endsAt,
+      planPayload: { inputKeywords: ['brand'] },
+    }));
+    await service.renewDuePlans(new Date(+endsAt - 86400001));
+    expect(create).not.toHaveBeenCalled();
+    await service.renewDuePlans(new Date(+endsAt - 86400000));
+    expect(create).toHaveBeenCalledWith('org-1', 'proj-1', {
+      taskId: 'task-1', platforms: ['x'], keywords: ['brand'],
+      startAt: '2030-02-01T00:00:00.000Z',
+      endAt: new Date(+endsAt + weeks * 7 * 86400000).toISOString(),
+    }, { renewedFrom: 'plan-1' });
+  });
+
+  it('does not renew the seven-day analysis bootstrap without a picker schedule', async () => {
+    const { service, create, projects } = setup(makePlan({
+      startsAt: new Date('2030-01-01T07:02:03Z'), endsAt: new Date('2030-01-08T07:02:03Z'),
+    }));
+    await service.renewDuePlans(new Date('2030-01-09'));
+    expect(projects.assertProjectActive).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('starts exactly one millisecond after a stored inclusive end', async () => {
+    const { service, create } = setup(makePlan({ endsAt: new Date('2026-07-26T23:59:59.999Z') }));
+    await service.renewDuePlans(new Date('2026-07-26'));
+    expect(create.mock.calls[0][2].startAt).toBe('2026-07-27T00:00:00.000Z');
+  });
+
+  it('skips missed periods and keeps the inclusive renewal period on resume', async () => {
+    const { service, create } = setup(makePlan({ endsAt: new Date('2026-07-26T23:59:59.999Z') }));
+    await service.renewDuePlans(new Date('2030-04-01T12:00:00Z'));
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][2]).toMatchObject({
+      startAt: '2030-04-02T00:00:00.000Z', endAt: '2030-04-09T00:00:00.000Z',
+    });
+  });
+
+  it('ignores absent, in-flight, failed and not yet due plans', async () => {
+    for (const plan of [null, ...['GENERATING', 'BILLING_PENDING', 'FAILED', 'READY'].map(status =>
+      makePlan({ status, endsAt: new Date('2026-07-27T00:00:00Z') }))]) {
+      const { service, create } = setup(plan);
+      await service.renewDuePlans(new Date(plan?.status === 'READY' ? '2026-07-25' : '2026-07-28'));
+      expect(create).not.toHaveBeenCalled();
+    }
   });
 });

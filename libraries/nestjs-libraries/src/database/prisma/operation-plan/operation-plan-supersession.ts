@@ -1,6 +1,6 @@
-import type { OperationPlan, Prisma } from '@prisma/client';
+import { type OperationPlan, Prisma } from '@prisma/client';
 
-type PlanOrder = Pick<OperationPlan, 'id' | 'organizationId' | 'projectId' | 'createdAt'>;
+type PlanOrder = Pick<OperationPlan, 'id' | 'organizationId' | 'projectId' | 'createdAt'> & Partial<Pick<OperationPlan, 'planPayload'>>;
 type PlanStore = Pick<Prisma.TransactionClient, 'operationPlan' | 'post'>;
 
 /** A newer plan wins once it has materialized content, including later-deleted posts. */
@@ -14,6 +14,8 @@ export async function hasMaterializedSuccessor(
       organizationId: plan.organizationId,
       projectId: plan.projectId,
       createdAt: { gt: plan.createdAt },
+      // A renewal continues the previous plan without replacing its drafts.
+      planPayload: { path: ['renewedFrom'], equals: Prisma.AnyNull },
       posts: { some: {} },
     },
     select: { id: true },
@@ -31,6 +33,7 @@ export async function persistPlanDrafts(
     ? await model.post.createMany({ data: posts, skipDuplicates: true })
     : { count: 0 };
 
+  if ((plan.planPayload as { renewedFrom?: string })?.renewedFrom) return result;
   if (result.count || await model.post.count({
     where: { organizationId: plan.organizationId, operationPlanId: plan.id, deletedAt: null },
   })) {

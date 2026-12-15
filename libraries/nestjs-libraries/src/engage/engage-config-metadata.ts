@@ -52,6 +52,7 @@ export interface EngagePlatformPolicy {
 export interface EngageConfigMetadata {
   /** Automation master switch. */
   automationEnabled: boolean;
+  planRenewalEnabled: boolean;
   /**
    * Scheduled-publishing feature switch, or `null` for "never set explicitly" —
    * which callers resolve from the platform selection instead. Three states, not
@@ -76,6 +77,7 @@ export interface EngageConfigMetadata {
 /** What a caller may change. Absent keys are left as they are. */
 export type EngageConfigMetadataPatch = Partial<{
   automationEnabled: boolean;
+  planRenewalEnabled: boolean;
   publishingEnabled: boolean;
   autoReplyEnabled: boolean;
   replyPolicies: Record<string, EngagePlatformPolicy>;
@@ -132,6 +134,7 @@ export function readEngageConfigMetadata(
     // accounts, so the absence of a setting must never grant that permission —
     // same reason `enabled` defaults to off. A malformed value lands here too,
     // which is the safe side for exactly the same reason.
+    planRenewalEnabled: meta.planRenewalEnabled === true,
     automationEnabled:
       typeof meta.automationEnabled === 'boolean' ? meta.automationEnabled : false,
     // Absent = null, NOT false — the caller derives it from the platform
@@ -165,6 +168,7 @@ export function mergeEngageConfigMetadata(
 ): EngageConfigMetadata {
   const current = readEngageConfigMetadata(row);
   return {
+    planRenewalEnabled: patch.planRenewalEnabled ?? current.planRenewalEnabled,
     automationEnabled: patch.automationEnabled ?? current.automationEnabled,
     publishingEnabled:
       patch.publishingEnabled !== undefined

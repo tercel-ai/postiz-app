@@ -24,16 +24,19 @@ export class OperationPlanGenerationSweeperService
       process.env.OPERATION_PLAN_GENERATION_SWEEP_INTERVAL_MS ?? 60_000
     );
     if (!Number.isFinite(intervalMs) || intervalMs <= 0) return;
-    // A row must sit untouched this long before it is considered stuck. This MUST
-    // exceed the worst-case generation time, or the sweep would re-drive a plan
-    // that is merely slow (double LLM cost; billing stays deduped by the
-    // operation_plan:{id} key). Generation is bounded to (maxRetries + 1) × timeout
-    // = 2 × 8min = 16min (see OPERATION_PLAN_GEN_TIMEOUT_MS / _MAX_RETRIES), so
-    // 20min stays safely above it. If you loosen that bound, raise this too.
+    // Active generation renews its timestamp. Only a worker that claims
+    // the observed stale version may drive recovery.
     const staleMs = Number(
       process.env.OPERATION_PLAN_GENERATION_STALE_MS ?? 1_200_000
     );
+    let renewing = false;
     const run = () => {
+      if (!renewing) {
+        renewing = true;
+        this.operationPlanService.renewDuePlans()
+          .catch((error) => this.logger.warn('Plan renewal sweep failed', error))
+          .finally(() => { renewing = false; });
+      }
       this.operationPlanService.resumeStuckGenerations(staleMs).catch((error) => {
         this.logger.error(
           'Operation plan generation sweep failed',

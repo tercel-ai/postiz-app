@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { Prisma } from '@prisma/client';
 import { AiseeCreditService } from './aisee-credit.service';
-import { AiseeBusinessType, AiseeCostItem } from './aisee.client';
+import { AiseeBusinessType, AiseeClient, AiseeCostItem } from './aisee.client';
 
 /**
  * `taskId` is unique on BillingRecord and, for callers that derive it from the
@@ -176,6 +176,15 @@ describe('AiseeCreditService.reconcileAwaitedDeduction — retrying an unbilled 
     businessType: AiseeBusinessType.OPERATION_PLAN,
     description: 'Generate operation plan',
   };
+
+  it('does not count a concurrent initial deduction as a confirmed charge', async () => {
+    const { service, aiseeClient } = createService({
+      id: 'rec-1', status: 'pending', transactionId: null, costItems: JSON.stringify(COST_ITEMS),
+    });
+    await expect((service as any).deductWithItems(RECONCILE_OPTS, COST_ITEMS, true))
+      .rejects.toThrow('Reconcile the existing record');
+    expect(aiseeClient.deductCredits).not.toHaveBeenCalled();
+  });
 
   it('charges a pending row instead of reporting it as already billed', async () => {
     const { service, billingRecordModel, aiseeClient } = createService({
@@ -368,4 +377,22 @@ describe('AiseeCreditService — schema error on the billing record', () => {
     expect(aiseeClient.deductCredits).toHaveBeenCalledTimes(1);
     expect(result.success).toBe(true);
   });
+});
+
+it('treats a lost plan deduction response as uncertain and keeps the same task id', async () => {
+  vi.stubEnv('AISEE_ORCHESTRATOR_URL', 'http://aisee.test');
+  vi.stubEnv('JWT_SECRET', 'test-secret');
+  const fetcher = vi.fn().mockRejectedValue(new Error('response lost'));
+  vi.stubGlobal('fetch', fetcher);
+  try {
+    const result = await new AiseeClient().deductCredits({
+      taskId: 'operation_plan:p', userId: 'u', amount: '1', description: 'plan',
+      data: { business_type: AiseeBusinessType.OPERATION_PLAN },
+    });
+    expect(result).toMatchObject({ success: false, retryable: true });
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).task_id).toBe('operation_plan:p');
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
 });

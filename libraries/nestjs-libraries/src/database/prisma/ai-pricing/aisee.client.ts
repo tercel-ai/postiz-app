@@ -180,11 +180,8 @@ export interface AiseeDeductResponse {
   debtAmount?: string;
   error?: string;
   /**
-   * True when the refusal is a condition an operator fixes, not one the user can
-   * act on — today only a schema mismatch (a build deployed ahead of
-   * `prisma db push`). Callers that record a terminal failure must keep the work
-   * retryable instead: an "insufficient credits" rejection is final, a missing
-   * column stops being true the moment the migration runs.
+   * A temporary storage problem or an uncertain plan deduction can be
+   * reconciled using the same task id. A final business rejection cannot.
    */
   retryable?: boolean;
 }
@@ -454,6 +451,7 @@ export class AiseeClient {
   // -------------------------------------------------------------------------
 
   async deductCredits(req: AiseeDeductRequest): Promise<AiseeDeductResponse> {
+    const planCharge = req.data?.business_type === AiseeBusinessType.OPERATION_PLAN;
     if (!this.enabled) {
       this.logger.warn('Not configured, skipping credit deduction');
       return { success: true, skipped: true };
@@ -490,6 +488,8 @@ export class AiseeClient {
         );
         return {
           success: false,
+          ...(planCharge && (response.status >= 500 || [408, 429].includes(response.status))
+            ? { retryable: true } : {}),
           error: `HTTP ${response.status}: ${errorText}`,
         };
       }
@@ -512,6 +512,7 @@ export class AiseeClient {
       this.logger.error('Credit deduction error:', error);
       return {
         success: false,
+        ...(planCharge && { retryable: true }),
         error: error instanceof Error ? error.message : String(error),
       };
     }
@@ -622,19 +623,40 @@ export class AiseeClient {
     }
   }
 
-  async getTaskDetail(taskId: string): Promise<AiseeTaskLookup> {
+  getTaskDetail(taskId: string): Promise<AiseeTaskLookup> {
+    return this.fetchAnalysisTree('detail', taskId);
+  }
+
+  getLatestAnalysisTree(projectId: string): Promise<AiseeTaskLookup> {
+    return this.fetchAnalysisTree('product-latest-tasks', projectId);
+  }
+
+  private async fetchAnalysisTree(
+    route: 'detail' | 'product-latest-tasks', id: string
+  ): Promise<AiseeTaskLookup> {
     if (!this.enabled) return { ok: false, reason: 'unavailable' };
+    const path = `/task/${route}/${encodeURIComponent(id)}`;
+    const requestId = randomBytes(8).toString('hex');
     try {
-      const response = await fetch(
-        `${this.baseUrl}/task/detail/${encodeURIComponent(taskId)}`,
-        { headers: this.authHeaders }
-      );
+      console.log('[analysis-tree] request', { requestId, path });
+      const response = await fetch(this.baseUrl + path, { headers: this.authHeaders });
+      console.log('[analysis-tree] response', { requestId, status: response.status });
       if (response.status === 404) return { ok: false, reason: 'not_found' };
-      if (!response.ok) {
-        this.logger.error(`getTaskDetail failed: ${response.status} for task=${taskId}`);
+      if (!response.ok) return { ok: false, reason: 'unavailable' };
+      const data = await response.json();
+      // Only log report metadata. Snapshots and result bodies contain private data.
+      console.log('[analysis-tree] raw metadata', {
+        requestId, id: data?.id, product_id: data?.product_id, status: data?.status,
+        version_name: data?.version_name, success: data?.success,
+      });
+      if (data?.success === false) return { ok: false, reason: 'not_found' };
+      if (typeof data?.id !== 'string' || !data.id.trim() || typeof data.status !== 'string') {
+        console.log('[analysis-tree] invalid response', { requestId });
         return { ok: false, reason: 'unavailable' };
       }
-      const data = await response.json();
+      console.log('[analysis-tree] resolved', {
+        requestId, taskId: data.id, version: data.version ?? data.task_version ?? data.version_name,
+      });
       return {
         ok: true,
         task: {
@@ -654,7 +676,7 @@ export class AiseeClient {
         },
       };
     } catch (error) {
-      this.logger.error(`getTaskDetail error for task=${taskId}:`, error);
+      console.log('[analysis-tree] lookup failed', { requestId, error: error instanceof Error ? error.name : 'unknown' });
       return { ok: false, reason: 'unavailable' };
     }
   }

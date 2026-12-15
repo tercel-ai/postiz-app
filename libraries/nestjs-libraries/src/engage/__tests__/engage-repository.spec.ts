@@ -5927,3 +5927,17 @@ describe('review context regression', () => {
     expect(sentUpdate.mock.calls[0][0].data.inputData).not.toHaveProperty('_draftSavedAt');
   });
 });
+
+it('re-reads the renewal switch when a publishing save conflicts with a concurrent opt-out', async () => {
+  const { repo, txTransaction } = buildRepo();
+  const findUnique = vi.fn()
+    .mockResolvedValueOnce({ metadata: { automationEnabled: true, planRenewalEnabled: true } })
+    .mockResolvedValueOnce({ metadata: { automationEnabled: true, planRenewalEnabled: false } });
+  const upsert = vi.fn().mockRejectedValueOnce({ code: 'P2034' }).mockResolvedValueOnce({});
+  txTransaction.mockImplementation(async callback => callback({ engageConfig: { findUnique, upsert } }));
+  await repo.saveConfig('org', { metadata: { publishingEnabled: true } }, 'project');
+  expect(findUnique).toHaveBeenCalledTimes(2);
+  expect(upsert.mock.calls[1][0].update.metadata).toMatchObject({
+    automationEnabled: true, publishingEnabled: true, planRenewalEnabled: false,
+  });
+});
