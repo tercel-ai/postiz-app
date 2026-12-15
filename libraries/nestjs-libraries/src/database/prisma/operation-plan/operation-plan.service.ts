@@ -19,6 +19,7 @@ import { PlanRouteMap } from '../../../extension/plan-execution.dto';
 import { brandPlanWindow, matchesPlanWindow, renewalWindow } from './operation-plan-window';
 import { normalizeKeyword } from '../../../engage/engage-scan-lease.service';
 import type { PlanRenewalCheck } from '../../../engage/engage-config-metadata';
+import { isInternalBilling } from '../../../services/billing.helper';
 import { OperationPlanRepository } from './operation-plan.repository';
 import {
   canonicalOperationPlanPlatform,
@@ -698,6 +699,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
           await this._engageRepository!.finishPlanRenewalCheck(organizationId, projectId, claim, 'PROJECT_UNAVAILABLE');
           continue;
         }
+        await this._assertRenewalSubscription(organizationId, now);
         await this._assertCredits(organizationId);
         const keywords = await this._engageRepository!.listEnabledPlanKeywords(organizationId, projectId);
         await this.create(organizationId, projectId, {
@@ -731,6 +733,24 @@ export class OperationPlanService implements OnApplicationBootstrap {
     return this._toRecord(plan.status === 'BILLING_FAILED'
       ? await this._repo.retryFailedBilling(plan)
       : plan);
+  }
+
+  private async _assertRenewalSubscription(organizationId: string, now: Date) {
+    if (isInternalBilling()) {
+      throw new ServiceUnavailableException({
+        code: 'RENEWAL_BILLING_UNAVAILABLE', message: 'Funded renewal billing is unavailable.',
+      });
+    }
+    const owner = await this._creditService!.resolveOwnerUserId(organizationId);
+    const subscription = await this._aiseeClient!.getUserCreditPackage(owner);
+    const validStatuses = ['active', 'trialing', 'past_due', 'cancelling'];
+    if (!subscription || !validStatuses.includes(subscription.status) ||
+        !(Date.parse(subscription.periodStart) <= now.getTime() && Date.parse(subscription.periodEnd) > now.getTime())) {
+      throw new HttpException({
+        code: 'RENEWAL_SUBSCRIPTION_REQUIRED',
+        message: 'Renewal requires an active subscription.',
+      }, HttpStatus.PAYMENT_REQUIRED);
+    }
   }
 
   private async _assertCredits(organizationId: string) {
@@ -2359,6 +2379,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
         projectId: plan.projectId,
         planId: plan.id,
         sourceTaskId: plan.taskId,
+        ...((plan.planPayload as { renewedFrom?: string })?.renewedFrom && { fundedRenewal: true }),
       },
     };
     let billed;
@@ -2408,7 +2429,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
       // Retry uncertain outcomes under the same billing task id.
       return this._toRecord(await this._repo.updateStatus(plan.id, {
         status: billed.deduction.retryable && canRetry ? 'BILLING_PENDING' : 'BILLING_FAILED',
-        errorCode: 'CREDIT_DEDUCTION_FAILED',
+        errorCode: billed.deduction.code ?? 'CREDIT_DEDUCTION_FAILED',
         errorMessage: OperationPlanService.billingFailureReason(billed.deduction.error),
       }, version));
     }

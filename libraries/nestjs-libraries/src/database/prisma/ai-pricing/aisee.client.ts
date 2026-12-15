@@ -172,6 +172,7 @@ export interface AiseeDeductRequest {
 }
 
 export interface AiseeDeductResponse {
+  code?: string;
   success: boolean;
   skipped?: boolean;
   transactionId?: string;
@@ -452,13 +453,16 @@ export class AiseeClient {
 
   async deductCredits(req: AiseeDeductRequest): Promise<AiseeDeductResponse> {
     const planCharge = req.data?.business_type === AiseeBusinessType.OPERATION_PLAN;
+    const fundedRenewal = planCharge && req.data?.fundedRenewal === true;
     if (!this.enabled) {
+      if (fundedRenewal) return { success: false, code: 'RENEWAL_BILLING_UNAVAILABLE', error: 'Funded renewal billing is unavailable.' };
       this.logger.warn('Not configured, skipping credit deduction');
       return { success: true, skipped: true };
     }
 
     try {
-      const url = `${this.baseUrl}/credit/deduct`;
+      const path = fundedRenewal ? '/credit/deduct/funded-plan-renewal' : '/credit/deduct';
+      const url = this.baseUrl + path;
       const authHeaders = this.authHeaders;
       const payload: Record<string, unknown> = {
         user_id: req.userId,
@@ -488,7 +492,7 @@ export class AiseeClient {
         );
         return {
           success: false,
-          ...(planCharge && (response.status >= 500 || [408, 429].includes(response.status))
+          ...(planCharge && (response.status >= 500 || [408, 429].includes(response.status) || (fundedRenewal && response.status === 404))
             ? { retryable: true } : {}),
           error: `HTTP ${response.status}: ${errorText}`,
         };
@@ -500,6 +504,7 @@ export class AiseeClient {
           success: false,
           ...(planCharge && typeof data.error === 'string' && /Please retry\.\s*$/i.test(data.error)
             ? { retryable: true } : {}),
+          ...(typeof data.code === 'string' && { code: data.code }),
           error: data.error || 'Unknown error from orchestrator',
         };
       }

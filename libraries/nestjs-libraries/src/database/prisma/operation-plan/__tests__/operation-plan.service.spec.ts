@@ -3809,11 +3809,19 @@ describe('Brand plan renewal', () => {
       claimPlanRenewalCheck: vi.fn().mockResolvedValue({}),
       finishPlanRenewalCheck: vi.fn().mockResolvedValue(undefined),
     };
-    const credit = { hasCredits: vi.fn().mockResolvedValue(true) };
-    const service = new OperationPlanService(repo as any, undefined, credit as any, undefined, undefined,
+    const credit = {
+      hasCredits: vi.fn().mockResolvedValue(true),
+      resolveOwnerUserId: vi.fn().mockResolvedValue('owner'),
+    };
+    const client = {
+      getUserCreditPackage: vi.fn().mockResolvedValue({
+        status: 'active', periodStart: '2020-01-01', periodEnd: '2040-01-01',
+      }),
+    };
+    const service = new OperationPlanService(repo as any, client as any, credit as any, undefined, undefined,
       engage as any, undefined, undefined, undefined, projects as any);
     const create = vi.spyOn(service, 'create').mockResolvedValue({} as any);
-    return { service, create, projects, repo, credit, engage };
+    return { service, create, projects, repo, credit, engage, client };
   }
 
   it.each([1, 2, 3, 4])('continues a %i-week selection without overlapping UTC dates', async (weeks) => {
@@ -3875,6 +3883,19 @@ describe('Brand plan renewal', () => {
     }));
     await service.renewDuePlans(new Date('2030-01-07T15:00:00Z'));
     expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('pauses an expired subscription before checking the balance or generating', async () => {
+    const { service, create, client, credit, engage } = setup(makePlan({
+      startsAt: new Date('2030-01-01'), endsAt: new Date('2030-01-08'),
+    }));
+    client.getUserCreditPackage.mockResolvedValue({
+      status: 'active', periodStart: '2029-12-01', periodEnd: '2030-01-07T12:00:00Z',
+    });
+    await service.renewDuePlans(new Date('2030-01-07T12:00:00Z'));
+    expect(credit.hasCredits).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(engage.finishPlanRenewalCheck).toHaveBeenCalledWith('org-1', 'proj-1', {}, 'RENEWAL_SUBSCRIPTION_REQUIRED');
   });
 
   it('checks the balance before looking up keywords or starting a renewal', async () => {

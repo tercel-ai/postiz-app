@@ -959,6 +959,9 @@ export class AiseeCreditService {
     );
 
     const internal = isInternalBilling();
+    if (internal && opts.data?.fundedRenewal === true) {
+      return { success: false, code: 'RENEWAL_BILLING_UNAVAILABLE', error: 'Funded renewal billing is unavailable.' };
+    }
 
     // Infer default subType if missing
     const subType = AiseeCreditService.inferSubType(

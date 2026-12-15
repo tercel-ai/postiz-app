@@ -44,6 +44,17 @@ describe('AiseeClient.getTaskDetail field mapping', () => {
     expect(await client.deductCredits(request)).not.toHaveProperty('retryable');
   });
 
+  it('uses the funded route for renewals and preserves the credit shortfall code', async () => {
+    stubFetch({ success: false, code: 'RENEWAL_INSUFFICIENT_FUNDS', error: 'Not enough credits' });
+    expect(await new AiseeClient().deductCredits({
+      userId: 'owner', taskId: 'operation_plan:renewal', amount: '5', description: 'Plan',
+      data: { business_type: AiseeBusinessType.OPERATION_PLAN, fundedRenewal: true },
+    })).toMatchObject({ success: false, code: 'RENEWAL_INSUFFICIENT_FUNDS' });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      'http://aisee.test/credit/deduct/funded-plan-renewal', expect.anything()
+    );
+  });
+
   it('recognizes the empty project response without treating it as an analysis', async () => {
     stubFetch({ success: false, message: 'No task found for this product' });
     expect(await new AiseeClient().getLatestAnalysisTree('proj')).toEqual({ ok: false, reason: 'not_found' });

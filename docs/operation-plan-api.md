@@ -652,7 +652,12 @@ The generation sweeper checks projects with both
 [Automation switches](./automation-api.md#post-projectsprojectidautomationplan-renewal)
 enabled, every 15 minutes per instance. A project without a qualifying READY
 plan keeps its switch setting and incurs no renewal charge. Project activity
-and positive credit balance are checked before loading the analysis. The existing
+and a current subscription with a positive balance are checked before loading
+the analysis. The funded renewal billing route revalidates the subscription
+and checks the exact metered cost in the credit deduction transaction. An
+unfunded renewal stays unpublished, retains its plan for billing recovery
+and never creates debt. Manual plan billing continues on the original route.
+Deploy aisee-core's funded route before Postiz. The existing
 Automation metadata records the last check and coordinates the check across
 instances. Preflight failures back off from 15 minutes to at most one hour;
 the next check and last reason are visible on Automation. The setup picker sends UTC midnight plus 1, 2, 3 or 4 weeks.
