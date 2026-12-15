@@ -44,15 +44,30 @@ describe('AiseeClient.getTaskDetail field mapping', () => {
     expect(await client.deductCredits(request)).not.toHaveProperty('retryable');
   });
 
-  it('uses the funded route for renewals and preserves the credit shortfall code', async () => {
+  it('uses the shared route with a funded amount for renewals and preserves the credit shortfall code', async () => {
     stubFetch({ success: false, code: 'RENEWAL_INSUFFICIENT_FUNDS', error: 'Not enough credits' });
     expect(await new AiseeClient().deductCredits({
       userId: 'owner', taskId: 'operation_plan:renewal', amount: '5', description: 'Plan',
       data: { business_type: AiseeBusinessType.OPERATION_PLAN, fundedRenewal: true },
     })).toMatchObject({ success: false, code: 'RENEWAL_INSUFFICIENT_FUNDS' });
     expect(fetch).toHaveBeenCalledExactlyOnceWith(
-      'http://aisee.test/credit/deduct/funded-plan-renewal', expect.anything()
+      'http://aisee.test/credit/deduct', expect.anything()
     );
+    const init = vi.mocked(fetch).mock.calls[0][1];
+    const body = JSON.parse(String(init?.body));
+    expect(body).toMatchObject({ billing_policy: 'funded_subscription', funded_amount: '5' });
+    expect(body).not.toHaveProperty('amount');
+  });
+
+  it('keeps billing recoverable when older Core rejects the funded request without normal fallback', async () => {
+    const request = vi.fn(async () => ({ ok: false, status: 422 }));
+    vi.stubGlobal('fetch', request);
+    const client = new AiseeClient();
+    expect(await client.deductCredits({
+      userId: 'owner', taskId: 'operation_plan:renewal', amount: '5', description: 'Plan',
+      data: { business_type: AiseeBusinessType.OPERATION_PLAN, fundedRenewal: true },
+    })).toMatchObject({ success: false, retryable: true, code: 'RENEWAL_BILLING_UNAVAILABLE' });
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it('recognizes the empty project response without treating it as an analysis', async () => {

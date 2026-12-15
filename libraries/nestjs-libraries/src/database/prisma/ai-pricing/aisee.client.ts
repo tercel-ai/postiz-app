@@ -461,12 +461,15 @@ export class AiseeClient {
     }
 
     try {
-      const path = fundedRenewal ? '/credit/deduct/funded-plan-renewal' : '/credit/deduct';
-      const url = this.baseUrl + path;
+      const url = `${this.baseUrl}/credit/deduct`;
       const authHeaders = this.authHeaders;
       const payload: Record<string, unknown> = {
         user_id: req.userId,
-        amount: req.amount,
+        // Older Core requires amount. Omitting it prevents an older worker
+        // from ignoring the billing policy and accepting debt.
+        ...(fundedRenewal
+          ? { billing_policy: 'funded_subscription', funded_amount: req.amount }
+          : { amount: req.amount }),
         task_id: req.taskId,
         description: req.description,
         channel: req.channel || AiseeClient.CHANNEL,
@@ -486,13 +489,22 @@ export class AiseeClient {
       });
 
       if (!response.ok) {
+        if (fundedRenewal && response.status === 422) {
+          this.logger.warn(`Strict renewal billing request rejected for task ${req.taskId} (HTTP 422)`);
+          return {
+            success: false,
+            retryable: true,
+            code: 'RENEWAL_BILLING_UNAVAILABLE',
+            error: 'Funded renewal billing is unavailable.',
+          };
+        }
         const errorText = await response.text();
         this.logger.error(
           `Credit deduction failed: ${response.status} | body=${errorText}`
         );
         return {
           success: false,
-          ...(planCharge && (response.status >= 500 || [408, 429].includes(response.status) || (fundedRenewal && response.status === 404))
+          ...(planCharge && (response.status >= 500 || [408, 429].includes(response.status))
             ? { retryable: true } : {}),
           error: `HTTP ${response.status}: ${errorText}`,
         };
