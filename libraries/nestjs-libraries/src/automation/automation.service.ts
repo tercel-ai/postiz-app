@@ -188,7 +188,12 @@ export class AutomationService {
       // — the client should render the two feature panels as inert, not as off,
       // when it is not.
       enabled: publishing.automationEnabled,
-      planRenewal: { enabled: settings.planRenewalEnabled },
+      planRenewal: {
+        enabled: settings.planRenewalEnabled,
+        ...(settings.planRenewalEnabled
+          ? await this._operationPlanService.getPlanRenewalStatus(org.id, projectId, settings.planRenewalCheck)
+          : {}),
+      },
       // When this project last actually published something (ISO), or null if it
       // never has. A real timestamp rather than a "checked N minutes ago" —
       // there is no polling clock to report, and the page previously showed a

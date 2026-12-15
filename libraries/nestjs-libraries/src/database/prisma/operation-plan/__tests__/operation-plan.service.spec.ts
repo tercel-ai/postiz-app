@@ -3205,7 +3205,8 @@ describe('OperationPlanService.create', () => {
     expect(aiseeClient.getTaskDetail).not.toHaveBeenCalled();
     expect(repo.findManyByTaskId).toHaveBeenCalledWith('org-1', latest.id);
     expect(JSON.parse(openaiService.generateStructuredText.mock.calls[0][1])).toMatchObject({
-      analysisResult: latest.result, productSnapshot: latest.productSnapshot, keywords: ['current'],
+      analysisResult: latest.result, productSnapshot: latest.productSnapshot,
+      keywords: mode === 'renewal' ? [] : ['current'],
     });
     if (mode === 'preview') {
       expect(result).toMatchObject({ taskId: latest.id, sourceTaskVersion: latest.version });
@@ -3785,14 +3786,34 @@ describe('OperationPlanService — cross-platform content sharing in create', ()
 });
 
 describe('Brand plan renewal', () => {
+  it('reopens only billing on the original plan even after its start', async () => {
+    const failed = makePlan({ startsAt: new Date('2020-01-01'), status: 'BILLING_FAILED' });
+    const repo = {
+      getById: vi.fn().mockResolvedValue(failed),
+      retryFailedBilling: vi.fn().mockResolvedValue({ ...failed, status: 'BILLING_PENDING' }),
+    };
+    const service = new OperationPlanService(repo as any);
+    await expect(service.retryPlanBilling('org-1', 'different-project', failed.id)).rejects.toThrow('Operation plan not found');
+    expect(await service.retryPlanBilling('org-1', failed.projectId, failed.id)).toMatchObject({
+      id: failed.id, status: 'BILLING_PENDING',
+    });
+    expect(repo.retryFailedBilling).toHaveBeenCalledExactlyOnceWith(failed);
+  });
+
   function setup(plan: ReturnType<typeof makePlan> | null) {
     const repo = { latestPlanWindow: vi.fn().mockResolvedValue(plan), getById: vi.fn().mockResolvedValue(plan) };
-    const projects = { assertProjectActive: vi.fn().mockResolvedValue(undefined) };
-    const engage = { listPlanRenewalProjects: vi.fn().mockResolvedValue([{ organizationId: 'org-1', projectId: 'proj-1' }]) };
-    const service = new OperationPlanService(repo as any, undefined, undefined, undefined, undefined,
+    const projects = { isProjectActive: vi.fn().mockResolvedValue(true) };
+    const engage = {
+      listPlanRenewalProjects: vi.fn().mockResolvedValue([{ organizationId: 'org-1', projectId: 'proj-1' }]),
+      listEnabledPlanKeywords: vi.fn().mockResolvedValue([{ keyword: 'brand' }]),
+      claimPlanRenewalCheck: vi.fn().mockResolvedValue({}),
+      finishPlanRenewalCheck: vi.fn().mockResolvedValue(undefined),
+    };
+    const credit = { hasCredits: vi.fn().mockResolvedValue(true) };
+    const service = new OperationPlanService(repo as any, undefined, credit as any, undefined, undefined,
       engage as any, undefined, undefined, undefined, projects as any);
     const create = vi.spyOn(service, 'create').mockResolvedValue({} as any);
-    return { service, create, projects };
+    return { service, create, projects, repo, credit, engage };
   }
 
   it.each([1, 2, 3, 4])('continues a %i-week selection without overlapping UTC dates', async (weeks) => {
@@ -3816,7 +3837,7 @@ describe('Brand plan renewal', () => {
       startsAt: new Date('2030-01-01T07:02:03Z'), endsAt: new Date('2030-01-08T07:02:03Z'),
     }));
     await service.renewDuePlans(new Date('2030-01-09'));
-    expect(projects.assertProjectActive).not.toHaveBeenCalled();
+    expect(projects.isProjectActive).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
   });
 
@@ -3833,6 +3854,39 @@ describe('Brand plan renewal', () => {
     expect(create.mock.calls[0][2]).toMatchObject({
       startAt: '2030-04-02T00:00:00.000Z', endAt: '2030-04-09T00:00:00.000Z',
     });
+  });
+
+  it('waits for the backoff before retrying a failed renewal using its original source', async () => {
+    const updatedAt = new Date('2030-01-07T12:00:00Z');
+    const { service, create, repo } = setup(makePlan({
+      id: 'renewal', status: 'FAILED', updatedAt, planPayload: { renewedFrom: 'plan-1' },
+    }));
+    repo.getById.mockResolvedValue(makePlan({
+      startsAt: new Date('2030-01-01'), endsAt: new Date('2030-01-08'),
+    }));
+    await service.renewDuePlans(new Date('2030-01-07T12:14:59Z'));
+    expect(create).not.toHaveBeenCalled();
+    await service.renewDuePlans(new Date('2030-01-07T12:15:00Z'));
+    expect(create).toHaveBeenCalledWith('org-1', 'proj-1', expect.objectContaining({
+      startAt: '2030-01-08T00:00:00.000Z',
+    }), { renewedFrom: 'plan-1', retryVersion: updatedAt });
+    repo.latestPlanWindow.mockResolvedValue(makePlan({
+      status: 'FAILED', updatedAt, planPayload: { renewedFrom: 'plan-1', renewalAttempts: 3 },
+    }));
+    await service.renewDuePlans(new Date('2030-01-07T15:00:00Z'));
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks the balance before looking up keywords or starting a renewal', async () => {
+    const { service, create, credit, engage } = setup(makePlan({
+      startsAt: new Date('2030-01-01'), endsAt: new Date('2030-01-08'),
+    }));
+    credit.hasCredits.mockResolvedValue(false);
+    await service.renewDuePlans(new Date('2030-01-07T12:00:00Z'));
+    expect(credit.hasCredits).toHaveBeenCalledWith('org-1');
+    expect(engage.listEnabledPlanKeywords).not.toHaveBeenCalled();
+    expect(engage.finishPlanRenewalCheck).toHaveBeenCalledWith('org-1', 'proj-1', {}, 'INSUFFICIENT_CREDIT');
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('ignores absent, in-flight, failed and not yet due plans', async () => {

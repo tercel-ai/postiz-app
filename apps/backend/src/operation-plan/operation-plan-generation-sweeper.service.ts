@@ -16,6 +16,7 @@ export class OperationPlanGenerationSweeperService
 {
   private readonly logger = new Logger(OperationPlanGenerationSweeperService.name);
   private timer?: NodeJS.Timeout;
+  private renewalTimer?: NodeJS.Timeout;
 
   constructor(private readonly operationPlanService: OperationPlanService) {}
 
@@ -30,13 +31,18 @@ export class OperationPlanGenerationSweeperService
       process.env.OPERATION_PLAN_GENERATION_STALE_MS ?? 1_200_000
     );
     let renewing = false;
-    const run = () => {
+    const renew = () => {
       if (!renewing) {
         renewing = true;
         this.operationPlanService.renewDuePlans()
           .catch((error) => this.logger.warn('Plan renewal sweep failed', error))
           .finally(() => { renewing = false; });
       }
+    };
+    renew();
+    this.renewalTimer = setInterval(renew, 15 * 60_000);
+    this.renewalTimer.unref();
+    const run = () => {
       this.operationPlanService.resumeStuckGenerations(staleMs).catch((error) => {
         this.logger.error(
           'Operation plan generation sweep failed',
@@ -51,5 +57,6 @@ export class OperationPlanGenerationSweeperService
 
   onApplicationShutdown(): void {
     if (this.timer) clearInterval(this.timer);
+    if (this.renewalTimer) clearInterval(this.renewalTimer);
   }
 }

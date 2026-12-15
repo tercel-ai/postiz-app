@@ -17,6 +17,8 @@ import { OperationPlan } from '@prisma/client';
 import { PlanExecutionService } from '../../../extension/plan-execution.service';
 import { PlanRouteMap } from '../../../extension/plan-execution.dto';
 import { brandPlanWindow, matchesPlanWindow, renewalWindow } from './operation-plan-window';
+import { normalizeKeyword } from '../../../engage/engage-scan-lease.service';
+import type { PlanRenewalCheck } from '../../../engage/engage-config-metadata';
 import { OperationPlanRepository } from './operation-plan.repository';
 import {
   canonicalOperationPlanPlatform,
@@ -639,29 +641,105 @@ export class OperationPlanService implements OnApplicationBootstrap {
     }
   }
 
+  private renewalRetryAt(updatedAt: Date, attempts: number) {
+    return new Date(updatedAt.getTime() + 15 * 60_000 * 2 ** (attempts - 1));
+  }
+
+  async getPlanRenewalStatus(organizationId: string, projectId: string, check?: PlanRenewalCheck, now = new Date()) {
+    const latest = await this._repo.latestPlanWindow(organizationId, projectId);
+    const payload = latest?.planPayload as { renewedFrom?: string; renewalAttempts?: number } | null;
+    const attempts = payload?.renewalAttempts ?? 1;
+    const plan = latest?.status === 'FAILED' && payload?.renewedFrom
+      ? await this._repo.getById(payload.renewedFrom, organizationId)
+      : latest;
+    const window = plan && brandPlanWindow(plan.startsAt, plan.endsAt);
+    const canRenew = !!window && (latest?.status === 'READY' ||
+      (latest?.status === 'FAILED' && !!payload?.renewedFrom && attempts < 3));
+    const dueAt = window ? window.exclusive - 86_400_000 : 0;
+    const retryAt = latest?.status === 'FAILED' && canRenew
+      ? this.renewalRetryAt(latest.updatedAt, attempts).getTime() : 0;
+    const currentCheck = check?.planId === latest?.id ? check : undefined;
+    return {
+      canRenew,
+      nextCheckAt: canRenew ? new Date(Math.max(dueAt, retryAt, currentCheck?.nextCheckAt ?? 0, now.getTime())).toISOString() : null,
+      lastFailureCode: currentCheck?.failureCode ?? latest?.errorCode ?? null,
+      status: latest?.status ?? null,
+      billingRetry: latest?.status === 'BILLING_FAILED' && payload?.renewedFrom ? {
+        planId: latest.id,
+        taskId: latest.taskId,
+        startAt: latest.startsAt.toISOString(),
+        endAt: latest.endsAt.toISOString(),
+        platforms: latest.platforms,
+      } : null,
+    };
+  }
+
   async renewDuePlans(now = new Date()) {
     const projects = await this._engageRepository!.listPlanRenewalProjects();
     for (const { organizationId, projectId } of projects) {
       if (!projectId) continue;
+      let claim: PlanRenewalCheck | undefined;
       try {
         const latest = await this._repo.latestPlanWindow(organizationId, projectId);
-        if (!latest || latest.status !== 'READY') continue;
+        if (!latest) continue;
+        const payload = latest.planPayload as { renewedFrom?: string; renewalAttempts?: number } | null;
+        const failed = latest.status === 'FAILED' && !!payload?.renewedFrom;
+        const attempts = payload?.renewalAttempts ?? 1;
+        if (latest.status !== 'READY' && !failed) continue;
+        if (failed && (attempts >= 3 || now < this.renewalRetryAt(latest.updatedAt, attempts))) continue;
 
-        const next = renewalWindow(latest.startsAt, latest.endsAt, now);
+        const plan = await this._repo.getById(failed ? payload!.renewedFrom! : latest.id, organizationId);
+        if (plan.projectId !== projectId || plan.status !== 'READY') continue;
+        const next = renewalWindow(plan.startsAt, plan.endsAt, now);
         if (!next) continue;
-        await this._projects!.assertProjectActive(organizationId, projectId);
-        const plan = await this._repo.getById(latest.id, organizationId);
-        const saved = (plan.planPayload as { inputKeywords?: string[] })?.inputKeywords;
-        const keywords = saved ?? (await this._getEngagePoliciesView(plan)).engageKeywords;
+        claim = await this._engageRepository!.claimPlanRenewalCheck(organizationId, projectId, latest.id, now);
+        if (!claim) continue;
+        if (!(await this._projects!.isProjectActive(organizationId, projectId))) {
+          await this._engageRepository!.finishPlanRenewalCheck(organizationId, projectId, claim, 'PROJECT_UNAVAILABLE');
+          continue;
+        }
+        await this._assertCredits(organizationId);
+        const keywords = await this._engageRepository!.listEnabledPlanKeywords(organizationId, projectId);
         await this.create(organizationId, projectId, {
           taskId: plan.taskId,
           platforms: plan.platforms,
-          keywords,
+          keywords: keywords.map(row => row.keyword),
           ...next,
-        }, { renewedFrom: plan.id });
+        }, { renewedFrom: plan.id, ...(failed && { retryVersion: latest.updatedAt }) });
+        await this._engageRepository!.finishPlanRenewalCheck(organizationId, projectId, claim, null);
       } catch (error) {
+        if (claim) {
+          const response = error instanceof HttpException ? error.getResponse() : undefined;
+          const code = typeof response === 'object' && response && 'code' in response
+            && typeof response.code === 'string' ? response.code : 'RENEWAL_CHECK_FAILED';
+          await this._engageRepository!.finishPlanRenewalCheck(organizationId, projectId, claim, code)
+            .catch(writeError => this.logger.warn('Failed to record renewal result for ' + projectId, writeError));
+        }
         this.logger.warn('Plan renewal skipped for ' + projectId + ': ' + OperationPlanService.failureReason(error));
       }
+    }
+  }
+
+  async retryPlanBilling(organizationId: string, projectId: string, planId: string) {
+    const plan = await this._repo.getById(planId, organizationId);
+    if (plan.projectId !== projectId) throw new NotFoundException('Operation plan not found');
+    await this._planExecution?.assertAccess(organizationId, projectId);
+    await this._projects?.assertProjectActive(organizationId, projectId);
+    if (plan.status !== 'BILLING_FAILED' && plan.status !== 'BILLING_PENDING' && plan.status !== 'READY') {
+      throw new ConflictException('The plan does not have a recoverable billing attempt');
+    }
+    return this._toRecord(plan.status === 'BILLING_FAILED'
+      ? await this._repo.retryFailedBilling(plan)
+      : plan);
+  }
+
+  private async _assertCredits(organizationId: string) {
+    if (!(await this._creditService!.hasCredits(organizationId))) {
+      throw new HttpException({
+        statusCode: HttpStatus.PAYMENT_REQUIRED,
+        code: 'INSUFFICIENT_CREDIT',
+        message: 'Insufficient credits',
+      }, HttpStatus.PAYMENT_REQUIRED);
     }
   }
 
@@ -669,7 +747,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
     organizationId: string,
     projectId: string,
     input: CreateOperationPlanInput,
-    options: { dryRun?: boolean; renewedFrom?: string } = {}
+    options: { dryRun?: boolean; renewedFrom?: string; retryVersion?: Date } = {}
   ) {
     if (input.executionRoutes !== undefined) {
       throw new BadRequestException({
@@ -713,7 +791,13 @@ export class OperationPlanService implements OnApplicationBootstrap {
           ? task.result.length > 0
           : !!task.result && typeof task.result === 'object' && Object.keys(task.result).length > 0;
     if (!readyStatuses.has(task.status.toLowerCase()) || !usableResult) {
-      throw new ConflictException({ code: 'TASK_NOT_READY', message: 'Task is not ready' });
+      const failed = ['failed', 'error', 'failure'].includes(task.status.toLowerCase());
+      throw new ConflictException({
+        code: failed ? 'LATEST_ANALYSIS_FAILED' : 'TASK_NOT_READY',
+        message: failed
+          ? 'The latest analysis failed. Run the analysis again before setting up a Brand Influence Plan.'
+          : 'The latest analysis is not ready. Wait for it to complete before setting up a Brand Influence Plan.',
+      });
     }
 
     // A task may now own MULTIPLE plans — one per distinct parameter set. This
@@ -727,7 +811,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
     const existingPlans = await this._repo.findManyByTaskId(organizationId, task.id);
     const existing = existingPlans.find(
       (plan) =>
-        plan.projectId === projectId &&
+        plan.projectId === projectId && plan.status !== 'FAILED' &&
         matchesPlanWindow(plan, start, end, platforms)
     );
     if (existing) {
@@ -736,6 +820,9 @@ export class OperationPlanService implements OnApplicationBootstrap {
       // preview without reconciling billing or (re)materializing any Post.
       if (options.dryRun) {
         return { ...this._toRecord(existing), dryRun: true };
+      }
+      if (existing.status === 'BILLING_FAILED') {
+        return this._toRecord(await this._repo.retryFailedBilling(existing));
       }
       if (existing.status === 'BILLING_PENDING') {
         return { ...await this._reconcilePending(existing) };
@@ -746,13 +833,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
       return { ...this._toRecord(existing) };
     }
 
-    if (!(await this._creditService.hasCredits(organizationId))) {
-      throw new HttpException({
-        statusCode: HttpStatus.PAYMENT_REQUIRED,
-        code: 'INSUFFICIENT_CREDIT',
-        message: 'Insufficient credits',
-      }, HttpStatus.PAYMENT_REQUIRED);
-    }
+    if (!options.renewedFrom) await this._assertCredits(organizationId);
 
     // Generation inputs, resolved synchronously so both the dry-run preview and
     // the background job run off identical data:
@@ -765,7 +846,9 @@ export class OperationPlanService implements OnApplicationBootstrap {
     //   - platformPlaybook: admin-configured publishing rhythm for the
     //     requested platforms (see _buildPlatformPlaybook).
     const baselineScore = this._extractBaselineScore(task.result);
-    const effectiveKeywords = this._resolveEffectiveKeywords(task, input.keywords);
+    const effectiveKeywords = options.renewedFrom
+      ? input.keywords ?? []
+      : this._resolveEffectiveKeywords(task, input.keywords);
     const platformPlaybook = await this._buildPlatformPlaybook(platforms);
     const maxThreadParts = await this._resolveMaxThreadParts();
     const ctx: PlanGenerationContext = {
@@ -838,7 +921,9 @@ export class OperationPlanService implements OnApplicationBootstrap {
       data: {},
       sourceResultHash: createHash('sha256').update(JSON.stringify(task.result)).digest('hex'),
     };
-    const admission = await this._repo.create(stub, options.renewedFrom);
+    const admission = options.retryVersion
+      ? await this._repo.create(stub, options.renewedFrom, options.retryVersion)
+      : await this._repo.create(stub, options.renewedFrom);
     if (!admission) throw new ConflictException('Plan renewal is no longer current');
     const { plan, created } = admission;
     if (!created) return this._toRecord(plan);
@@ -1164,6 +1249,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
     stub: OperationPlan, ctx: PlanGenerationContext, stop: () => Promise<Date>
   ) {
     const { id: planId, organizationId, projectId } = stub;
+    const priorPayload = stub.planPayload as { renewedFrom?: string; renewalAttempts?: number } | null;
     let artifacts: PlanArtifacts;
     try {
       artifacts = await this._generatePlanArtifacts(projectId, ctx);
@@ -1185,7 +1271,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
       // Generation failure never bills, so Aisee gets no signal from the
       // credit-deduct confirm callback (which covers success). Push the terminal
       // failure directly so the product's plan status does not stay "generating".
-      this._aiseeClient?.notifyOperationPlanStatus(projectId, planId, 'failed');
+      if (!priorPayload?.renewedFrom) this._aiseeClient?.notifyOperationPlanStatus(projectId, planId, 'failed');
       return;
     }
     const { generation, planData, usages } = artifacts;
@@ -1202,7 +1288,8 @@ export class OperationPlanService implements OnApplicationBootstrap {
       await this._resolveAndAttachRedditTargets(
         organizationId,
         projectId,
-        generation.data.contentItems
+        generation.data.contentItems,
+        !priorPayload?.renewedFrom
       );
     } catch (error) {
       this.logger.error(
@@ -1217,11 +1304,13 @@ export class OperationPlanService implements OnApplicationBootstrap {
     const engagePolicies = await this._mapKeywordTargetsToIds(
       organizationId,
       projectId,
-      generation.data.engagePolicies
+      generation.data.engagePolicies,
+      !!priorPayload?.renewedFrom
     );
     const planPayload = {
       ...generation.data,
-      ...(stub.planPayload as { renewedFrom?: string }),
+      ...priorPayload,
+      billingStartedAt: new Date().toISOString(),
       // Atomic with BILLING_PENDING. A crash before BillingRecord creation
       // can now be recovered without another model call.
       billingUsages: usages.map(usage => ({ ...usage })),
@@ -2062,7 +2151,8 @@ export class OperationPlanService implements OnApplicationBootstrap {
   private async _resolveAndAttachRedditTargets(
     organizationId: string,
     projectId: string,
-    contentItems: z.infer<typeof GeneratedPlanSchema>['contentItems']
+    contentItems: z.infer<typeof GeneratedPlanSchema>['contentItems'],
+    saveDiscoveredChannels = true
   ): Promise<void> {
     // Every reddit platform entry across all content items, with its owning item
     // (so a fully-dropped item can be pruned) and the title Reddit requires.
@@ -2154,7 +2244,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
     // Persist Tier-2 discoveries back into the project's Engage config so future
     // plans reuse them (Tier 1) and Engage scanning picks them up. Best-effort:
     // a duplicate (409) or any single failure must not fail generation.
-    if (discovered.length) {
+    if (saveDiscoveredChannels && discovered.length) {
       try {
         const config = await this._engageRepository.getOrCreateConfig(
           organizationId,
@@ -2188,7 +2278,8 @@ export class OperationPlanService implements OnApplicationBootstrap {
   private async _mapKeywordTargetsToIds(
     organizationId: string,
     projectId: string,
-    policies: z.infer<typeof GeneratedPlanSchema>['engagePolicies']
+    policies: z.infer<typeof GeneratedPlanSchema>['engagePolicies'],
+    renewal: boolean
   ): Promise<PersistedEngagePolicy[]> {
     const texts = [
       ...new Set(
@@ -2197,6 +2288,11 @@ export class OperationPlanService implements OnApplicationBootstrap {
     ];
     if (!this._engageRepository || !texts.length) {
       return this._foldKeywordTargets(policies, (keyword) => keyword);
+    }
+    if (renewal) {
+      const rows = await this._engageRepository.listEnabledPlanKeywords(organizationId, projectId);
+      const ids = new Map(rows.map(row => [normalizeKeyword(row.keyword), row.id]));
+      return this._foldKeywordTargets(policies, keyword => ids.get(normalizeKeyword(keyword)));
     }
     const textToId = await this._engageRepository.resolveOrCreateKeywordIds(
       organizationId,
@@ -2242,6 +2338,8 @@ export class OperationPlanService implements OnApplicationBootstrap {
   private async _reconcilePending(plan: OperationPlan, initialUsage?: AiUsageInfo[]) {
     // Initial billing owns the version returned by completeGeneration.
     // Give it one reconciliation interval before another worker can take over.
+    const billingStartedAt = (plan.planPayload as { billingStartedAt?: string })?.billingStartedAt;
+    const canRetry = Date.now() - (billingStartedAt ? Date.parse(billingStartedAt) : plan.createdAt.getTime()) < 86_400_000;
     let version = plan.updatedAt;
     if (!initialUsage) {
       const delay = Number(process.env.OPERATION_PLAN_RECONCILIATION_INTERVAL_MS) || 60_000;
@@ -2278,17 +2376,29 @@ export class OperationPlanService implements OnApplicationBootstrap {
       // interval retries. Log it — a silent catch here turns a stuck-forever plan
       // into an invisible one, which is exactly how these rows "never change".
       this.logger.warn(
-        `Reconcile of BILLING_PENDING plan ${plan.id} threw; keeping BILLING_PENDING for retry: ${
+        `Reconcile of BILLING_PENDING plan ${plan.id} threw: ${
           error instanceof Error ? error.message : String(error)
         }`
       );
+      if (!canRetry) {
+        return this._toRecord(await this._repo.updateStatus(plan.id, {
+          status: 'BILLING_FAILED', errorCode: 'CREDIT_DEDUCTION_FAILED',
+          errorMessage: 'Billing could not be confirmed. Retry billing for this plan from Automation.',
+        }, version));
+      }
       return this._toRecord(plan);
     }
     if (!billed) {
       // A legacy row without recorded usage requires manual reconciliation.
       this.logger.warn(
-        `Reconcile of BILLING_PENDING plan ${plan.id} found no billable record; keeping BILLING_PENDING`
+        `Reconcile of BILLING_PENDING plan ${plan.id} found no billable record`
       );
+      if (!canRetry) {
+        return this._toRecord(await this._repo.updateStatus(plan.id, {
+          status: 'BILLING_FAILED', errorCode: 'CREDIT_DEDUCTION_FAILED',
+          errorMessage: 'The original billing record is unavailable.',
+        }, version));
+      }
       return this._toRecord(plan);
     }
     if (billed.deduction && !billed.deduction.success && !billed.deduction.skipped) {
@@ -2297,7 +2407,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
       );
       // Retry uncertain outcomes under the same billing task id.
       return this._toRecord(await this._repo.updateStatus(plan.id, {
-        status: billed.deduction.retryable ? 'BILLING_PENDING' : 'BILLING_FAILED',
+        status: billed.deduction.retryable && canRetry ? 'BILLING_PENDING' : 'BILLING_FAILED',
         errorCode: 'CREDIT_DEDUCTION_FAILED',
         errorMessage: OperationPlanService.billingFailureReason(billed.deduction.error),
       }, version));
@@ -2549,6 +2659,7 @@ export class OperationPlanService implements OnApplicationBootstrap {
       return;
     }
     const task = taskLookup.task;
+    const payload = plan.planPayload as { inputKeywords?: string[]; renewedFrom?: string } | null;
     const durationDays =
       dayjs.utc(plan.endsAt).startOf('day').diff(dayjs.utc(plan.startsAt).startOf('day'), 'day') + 1;
     const ctx: PlanGenerationContext = {
@@ -2558,9 +2669,9 @@ export class OperationPlanService implements OnApplicationBootstrap {
       platforms: plan.platforms,
       task,
       baselineScore: this._extractBaselineScore(task.result),
-      effectiveKeywords: this._resolveEffectiveKeywords(
-        task, (plan.planPayload as { inputKeywords?: string[] })?.inputKeywords
-      ),
+      effectiveKeywords: payload?.renewedFrom
+        ? payload.inputKeywords ?? []
+        : this._resolveEffectiveKeywords(task, payload?.inputKeywords),
       platformPlaybook: await this._buildPlatformPlaybook(plan.platforms),
       maxThreadParts: await this._resolveMaxThreadParts(),
     };

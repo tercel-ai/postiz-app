@@ -32,6 +32,9 @@ describe('readEngageConfigMetadata — defaults', () => {
     const metadata = { automationEnabled: true, planRenewalEnabled: true };
     expect(mergeEngageConfigMetadata({ metadata }, { automationEnabled: false }).planRenewalEnabled).toBe(true);
     expect(readEngageConfigMetadata({ metadata: { planRenewalEnabled: 'true' } }).planRenewalEnabled).toBe(false);
+    const check = { planId: 'plan', checkedAt: 1000, nextCheckAt: 2000, failures: 1, failureCode: 'INSUFFICIENT_CREDIT' };
+    const withCheck = mergeEngageConfigMetadata({ metadata }, { planRenewalCheck: check });
+    expect(mergeEngageConfigMetadata({ metadata: withCheck }, { automationEnabled: false }).planRenewalCheck).toEqual(check);
   });
 
   it('never reads an absent master switch as ON', () => {

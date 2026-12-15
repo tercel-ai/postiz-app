@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { AiseeClient } from './aisee.client';
+import { AiseeBusinessType, AiseeClient } from './aisee.client';
 
 /**
  * getTaskDetail field mapping — in particular the `version` provenance field,
@@ -32,6 +32,16 @@ describe('AiseeClient.getTaskDetail field mapping', () => {
     const response = await new AiseeClient().getLatestAnalysisTree('proj');
     expect(fetch).toHaveBeenCalledWith('http://aisee.test/task/product-latest-tasks/proj', expect.anything());
     expect(response).toMatchObject({ ok: true, task: { id: 'latest', status: 'pending', version: '3.0', result } });
+  });
+
+  it('retries a plan charge when the orchestrator returns a retryable error in HTTP 200', async () => {
+    stubFetch({ success: false, error: 'Credit deduction conflict. Please retry.' });
+    const client = new AiseeClient();
+    const request = { userId: 'owner', taskId: 'operation_plan:plan', amount: '5', description: 'Plan' };
+    expect(await client.deductCredits({
+      ...request, data: { business_type: AiseeBusinessType.OPERATION_PLAN },
+    })).toMatchObject({ success: false, retryable: true });
+    expect(await client.deductCredits(request)).not.toHaveProperty('retryable');
   });
 
   it('recognizes the empty project response without treating it as an analysis', async () => {

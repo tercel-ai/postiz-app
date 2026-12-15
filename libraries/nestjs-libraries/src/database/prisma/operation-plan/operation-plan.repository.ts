@@ -167,7 +167,7 @@ export class OperationPlanRepository {
     return this._operationPlan.model.operationPlan.findFirst({
       where: { organizationId, projectId },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: { id: true, status: true, startsAt: true, endsAt: true },
+      select: { id: true, status: true, taskId: true, platforms: true, startsAt: true, endsAt: true, updatedAt: true, errorCode: true, planPayload: true },
     });
   }
 
@@ -175,17 +175,17 @@ export class OperationPlanRepository {
   // A concurrent insert forces a retry, which returns the winning row.
   create(data: Prisma.OperationPlanUncheckedCreateInput & {
     startsAt: Date; endsAt: Date; platforms: string[];
-  }, sourceId?: string) {
+  }, sourceId?: string, retryVersion?: Date) {
     const { organizationId, projectId, startsAt, endsAt, platforms } = data;
     return sendTransaction(this._transaction!.model, async (tx) => {
       const candidates = await tx.operationPlan.findMany({
         where: { organizationId, projectId, taskId: data.taskId, startsAt },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
-      const existing = candidates.find(row =>
-        matchesPlanWindow(row, startsAt, endsAt, platforms)
-      );
+      const matching = candidates.filter(row => matchesPlanWindow(row, startsAt, endsAt, platforms));
+      const existing = matching.find(row => row.status !== 'FAILED');
       if (existing) return { plan: existing, created: false };
+      let retry = sourceId ? undefined : matching[0];
       if (sourceId) {
         const config = await tx.engageConfig.findUnique({
           where: { organizationId_projectId: { organizationId, projectId } },
@@ -196,9 +196,40 @@ export class OperationPlanRepository {
         const latest = await tx.operationPlan.findFirst({
           where: { organizationId, projectId },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          select: { id: true, status: true },
         });
-        if (latest?.id !== sourceId || latest.status !== 'READY') return null;
+        if (retryVersion) {
+          const payload = latest?.planPayload as { renewedFrom?: string } | null;
+          if (!latest || latest.status !== 'FAILED' || payload?.renewedFrom !== sourceId ||
+              latest.updatedAt.getTime() !== retryVersion.getTime()) return null;
+          retry = latest;
+        } else if (latest?.id !== sourceId || latest.status !== 'READY') {
+          return null;
+        }
+      }
+      if (retry) {
+        const retryPayload = retry.planPayload as { renewedFrom?: string; renewalAttempts?: number };
+        const plan = await tx.operationPlan.update({
+          where: { id: retry.id, status: 'FAILED', updatedAt: retry.updatedAt },
+          data: {
+            taskId: data.taskId,
+            sourceTaskVersion: data.sourceTaskVersion,
+            sourceResultHash: data.sourceResultHash,
+            startsAt,
+            endsAt,
+            platforms,
+            status: 'GENERATING',
+            errorCode: null,
+            errorMessage: null,
+            planPayload: {
+              ...(data.planPayload as Prisma.InputJsonObject),
+              ...(retryPayload?.renewedFrom && {
+                renewedFrom: retryPayload.renewedFrom,
+                renewalAttempts: (retryPayload.renewalAttempts ?? 1) + 1,
+              }),
+            },
+          },
+        });
+        return { plan, created: true };
       }
       const plan = await tx.operationPlan.create({
         data: sourceId
@@ -207,6 +238,22 @@ export class OperationPlanRepository {
       });
       return { plan, created: true };
     }, { backoffOnConflict: true });
+  }
+
+  async retryFailedBilling(plan: OperationPlan) {
+    await this._operationPlan.model.operationPlan.updateMany({
+      where: { id: plan.id, status: 'BILLING_FAILED', updatedAt: plan.updatedAt },
+      data: {
+        status: 'BILLING_PENDING',
+        errorCode: null,
+        errorMessage: null,
+        planPayload: {
+          ...(plan.planPayload as Prisma.InputJsonObject),
+          billingStartedAt: new Date().toISOString(),
+        },
+      },
+    });
+    return this.getById(plan.id, plan.organizationId);
   }
 
   async getById(id: string, organizationId: string) {

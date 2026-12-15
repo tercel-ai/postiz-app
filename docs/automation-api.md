@@ -711,6 +711,15 @@ recovery and the interaction with scheduled publishing. Upgrade all backends
 before enabling the UI. Older metadata writers may discard the new key.
 No schema change or backfill is required.
 
+### Brand plan renewal status
+
+When the module is enabled, `planRenewal` also reports the latest plan
+`status`, `canRenew`, `nextCheckAt` (the earliest eligible check) and
+`lastFailureCode`. For a failed renewal bill, `billingRetry` carries the
+original plan id and input fields for the recovery request described in
+[Automatic renewal](./operation-plan-api.md#automatic-renewal). These fields
+are read-only and add no configuration.
+
 ## POST /projects/:projectId/automation/enabled
 
 The project's Automation master switch.

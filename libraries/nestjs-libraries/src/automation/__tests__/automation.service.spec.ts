@@ -104,7 +104,7 @@ function makeService(over: {
       rescheduleQueuedPlanPosts,
       uncommitPlanPosts,
     } as any,
-    { getActivePlanId } as any,
+    { getActivePlanId, getPlanRenewalStatus: vi.fn().mockResolvedValue({ canRenew: false, nextCheckAt: null, lastFailureCode: null }) } as any,
     { countOpportunities, saveConfig, upsertReplyAccountSettings } as any,
     {
       getConfigCore,

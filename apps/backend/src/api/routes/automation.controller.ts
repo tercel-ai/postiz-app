@@ -46,6 +46,7 @@ export class AutomationController {
     return this._automationService.getOverview(org, projectId);
   }
 
+  @ApiOperation({ summary: 'Toggle Brand Influence Plan auto-renewal' })
   @Post('/plan-renewal')
   savePlanRenewal(
     @GetOrgFromRequest() org: Organization,

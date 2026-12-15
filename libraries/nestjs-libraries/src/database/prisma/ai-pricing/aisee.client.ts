@@ -498,6 +498,8 @@ export class AiseeClient {
       if (!data.success) {
         return {
           success: false,
+          ...(planCharge && typeof data.error === 'string' && /Please retry\.\s*$/i.test(data.error)
+            ? { retryable: true } : {}),
           error: data.error || 'Unknown error from orchestrator',
         };
       }
@@ -638,25 +640,28 @@ export class AiseeClient {
     const path = `/task/${route}/${encodeURIComponent(id)}`;
     const requestId = randomBytes(8).toString('hex');
     try {
-      console.log('[analysis-tree] request', { requestId, path });
+      this.logger.debug({ requestId, path }, 'Analysis tree request');
       const response = await fetch(this.baseUrl + path, { headers: this.authHeaders });
-      console.log('[analysis-tree] response', { requestId, status: response.status });
+      this.logger.debug({ requestId, status: response.status }, 'Analysis tree response');
       if (response.status === 404) return { ok: false, reason: 'not_found' };
-      if (!response.ok) return { ok: false, reason: 'unavailable' };
-      const data = await response.json();
-      // Only log report metadata. Snapshots and result bodies contain private data.
-      console.log('[analysis-tree] raw metadata', {
-        requestId, id: data?.id, product_id: data?.product_id, status: data?.status,
-        version_name: data?.version_name, success: data?.success,
-      });
-      if (data?.success === false) return { ok: false, reason: 'not_found' };
-      if (typeof data?.id !== 'string' || !data.id.trim() || typeof data.status !== 'string') {
-        console.log('[analysis-tree] invalid response', { requestId });
+      if (!response.ok) {
+        this.logger.warn({ requestId, path, status: response.status }, 'Analysis tree request failed');
         return { ok: false, reason: 'unavailable' };
       }
-      console.log('[analysis-tree] resolved', {
+      const data = await response.json();
+      // Only log report metadata. Snapshots and result bodies contain private data.
+      this.logger.debug({
+        requestId, id: data?.id, product_id: data?.product_id, status: data?.status,
+        version_name: data?.version_name, success: data?.success,
+      }, 'Analysis tree response metadata');
+      if (data?.success === false) return { ok: false, reason: 'not_found' };
+      if (typeof data?.id !== 'string' || !data.id.trim() || typeof data.status !== 'string') {
+        this.logger.warn({ requestId, path }, 'Invalid analysis tree response');
+        return { ok: false, reason: 'unavailable' };
+      }
+      this.logger.debug({
         requestId, taskId: data.id, version: data.version ?? data.task_version ?? data.version_name,
-      });
+      }, 'Analysis tree resolved');
       return {
         ok: true,
         task: {
@@ -676,7 +681,7 @@ export class AiseeClient {
         },
       };
     } catch (error) {
-      console.log('[analysis-tree] lookup failed', { requestId, error: error instanceof Error ? error.name : 'unknown' });
+      this.logger.warn({ requestId, path, error: error instanceof Error ? error.name : 'unknown' }, 'Analysis tree lookup failed');
       return { ok: false, reason: 'unavailable' };
     }
   }

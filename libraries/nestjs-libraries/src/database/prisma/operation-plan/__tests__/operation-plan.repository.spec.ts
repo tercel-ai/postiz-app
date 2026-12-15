@@ -1029,6 +1029,41 @@ describe('OperationPlanRepository', () => {
     }));
   });
 
+  it('serializes a failed renewal retry on the original id and observed version', async () => {
+    const create = vi.fn();
+    const updatedAt = new Date('2030-01-07T12:00:00Z');
+    const data = { organizationId: 'org', projectId: 'proj', taskId: 'task', platforms: ['x'],
+      startsAt: new Date('2030-01-08'), endsAt: new Date('2030-01-14T23:59:59.999Z') } as any;
+    const failed = { ...data, id: 'renewal', status: 'FAILED', updatedAt,
+      planPayload: { renewedFrom: 'previous', renewalAttempts: 1 } };
+    let row = failed;
+    const update = vi.fn().mockImplementation(async ({ data: patch }) => (row = { ...row, ...patch }));
+    const tx = {
+      engageConfig: { findUnique: vi.fn().mockResolvedValue({
+        metadata: { automationEnabled: true, planRenewalEnabled: true },
+      }) },
+      operationPlan: {
+        findMany: vi.fn().mockImplementation(async () => [row]),
+        findFirst: vi.fn().mockImplementation(async () => row),
+        update, create,
+      },
+    };
+    const repo = createRepo({});
+    Object.assign(repo, { _transaction: { model: { $transaction: (fn: (client: typeof tx) => unknown) => fn(tx) } } });
+    expect(await repo.create(data, 'previous', new Date(+updatedAt - 1))).toBeNull();
+    expect(await repo.create(data, 'previous', updatedAt)).toMatchObject({ plan: { id: 'renewal' }, created: true });
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'renewal', status: 'FAILED', updatedAt },
+      data: expect.objectContaining({
+        status: 'GENERATING',
+        planPayload: { renewedFrom: 'previous', renewalAttempts: 2 },
+      }),
+    }));
+    expect(await repo.create(data, 'previous', updatedAt)).toMatchObject({ plan: { id: 'renewal' }, created: false });
+    expect(update).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('preserves earlier drafts when a renewal materializes', async () => {
     const postUpdateMany = vi.fn();
     const postCreateMany = vi.fn().mockResolvedValue({ count: 1 });

@@ -73,6 +73,7 @@ import {
   isRepliesActive,
   mergeEngageConfigMetadata,
   readEngageConfigMetadata,
+  type PlanRenewalCheck,
 } from '@gitroom/nestjs-libraries/engage/engage-config-metadata';
 import {
   isEmptyRedditCapability,
@@ -981,6 +982,56 @@ export class EngageRepository {
       where: { organizationId, projectId },
       select: { id: true, enabled: true, metadata: true },
     });
+  }
+
+  async listEnabledPlanKeywords(organizationId: string, projectId: string) {
+    const config = await this.getConfigCore(organizationId, projectId);
+    if (!config) return [];
+    return this._keyword.model.engageKeyword.findMany({
+      where: { configId: config.id, organizationId, enabled: true },
+      select: { id: true, keyword: true },
+      orderBy: { keyword: 'asc' },
+    });
+  }
+
+  async claimPlanRenewalCheck(organizationId: string, projectId: string, planId: string, now: Date) {
+    return this.updatePlanRenewalCheck(organizationId, projectId, current => {
+      const previous = current?.planId === planId ? current : undefined;
+      if (previous && previous.nextCheckAt > now.getTime()) return;
+      return {
+        planId, checkedAt: now.getTime(), nextCheckAt: now.getTime() + 15 * 60_000,
+        failures: previous?.failures ?? 0, failureCode: previous?.failureCode ?? null,
+      };
+    });
+  }
+
+  async finishPlanRenewalCheck(
+    organizationId: string, projectId: string, claim: PlanRenewalCheck, failureCode: string | null
+  ) {
+    await this.updatePlanRenewalCheck(organizationId, projectId, current => {
+      if (current?.planId !== claim.planId || current.checkedAt !== claim.checkedAt) return;
+      const failures = failureCode ? current.failures + 1 : 0;
+      const delay = 15 * 60_000 * 2 ** Math.min(2, Math.max(0, failures - 1));
+      return { ...current, failures, failureCode, nextCheckAt: current.checkedAt + delay };
+    });
+  }
+
+  private async updatePlanRenewalCheck(
+    organizationId: string, projectId: string,
+    update: (state?: PlanRenewalCheck) => PlanRenewalCheck | undefined
+  ) {
+    const where = { organizationId_projectId: { organizationId, projectId } };
+    return sendTransaction(this._tx.model, async tx => {
+      const config = await tx.engageConfig.findUnique({ where, select: { metadata: true } });
+      const settings = readEngageConfigMetadata(config);
+      if (!settings.automationEnabled || !settings.planRenewalEnabled) return;
+      const planRenewalCheck = update(settings.planRenewalCheck);
+      if (!planRenewalCheck) return;
+      await tx.engageConfig.update({
+        where, data: { metadata: mergeEngageConfigMetadata(config, { planRenewalCheck }) as unknown as Prisma.InputJsonValue },
+      });
+      return planRenewalCheck;
+    }, { backoffOnConflict: true });
   }
 
   listPlanRenewalProjects() {
