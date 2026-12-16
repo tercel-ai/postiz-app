@@ -1157,6 +1157,14 @@ The autonomous due payload forwards a saved Reddit template ID and its existing 
 
 ## YouTube video comments
 
+The existing `POST /engage/opportunities/:id/draft` stream accepts an optional
+`youtubeContext` with the 11-character video ID, title, description, and up to
+five top-level comment samples. The generator uses the sample only for a
+YouTube opportunity with that video ID. It escapes the comments as discussion
+context and falls back to the saved opportunity if the field is absent or
+mismatched. The samples are transient draft input. Older backends ignore the
+optional field. No schema migration is required.
+
 A Signal Feed YouTube Reply is a top-level comment on the original video. The saved Reply and existing `POST /sending/intents/reply` path freeze the video ID and the matching HTTPS watch URL in the existing reply settings. Multi claims are restricted to a node that declares YouTube Reply capability and has the verified account session. Auto uses the existing browser-write admission with the current account. The admission request must
 include `youtubeReply: true` before the server creates any autonomous write.
 The Auto extension success callback requires the original confirmed write ID,

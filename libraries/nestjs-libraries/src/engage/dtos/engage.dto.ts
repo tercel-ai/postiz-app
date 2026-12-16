@@ -1103,11 +1103,7 @@ export class DashboardTrafficsDto {
 
 // ─── Draft Generation ─────────────────────────────────────────────────────────
 
-export class TikTokDraftContextDto {
-  @IsString()
-  @Matches(/^\d{18,20}$/)
-  videoId: string;
-
+class ViewerDraftContextDto {
   @IsString()
   @MaxLength(300)
   title: string;
@@ -1123,11 +1119,28 @@ export class TikTokDraftContextDto {
   comments: string[];
 }
 
+export class TikTokDraftContextDto extends ViewerDraftContextDto {
+  @IsString()
+  @Matches(/^\d{18,20}$/)
+  videoId: string;
+}
+
+export class YouTubeDraftContextDto extends ViewerDraftContextDto {
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{11}$/)
+  videoId: string;
+}
+
 export class GenerateDraftDto {
   @IsOptional()
   @ValidateNested()
   @Type(() => TikTokDraftContextDto)
   tiktokContext?: TikTokDraftContextDto;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => YouTubeDraftContextDto)
+  youtubeContext?: YouTubeDraftContextDto;
 
   @IsOptional()
   @IsString()

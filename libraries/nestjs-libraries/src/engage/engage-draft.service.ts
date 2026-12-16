@@ -1,4 +1,4 @@
-import type { TikTokDraftContextDto } from './dtos/engage.dto';
+import type { GenerateDraftDto } from './dtos/engage.dto';
 import { Injectable, Logger } from "@nestjs/common";
 import OpenAI from "openai";
 import Anthropic from "@anthropic-ai/sdk";
@@ -26,6 +26,8 @@ import {
   buildBrandInstruction,
   buildMandatoryBrandBlock,
 } from "@gitroom/nestjs-libraries/engage/engage-brand-instruction";
+
+type VideoDraftContext = Pick<GenerateDraftDto, 'tiktokContext' | 'youtubeContext'>;
 
 const STRATEGY_PROMPTS: Record<string, string> = {
   EXPERT_ANSWER:
@@ -209,7 +211,7 @@ export class EngageDraftService {
      * which stamp it onto the generation charge's BillingRecord.
      */
     usages?: AiUsageInfo[],
-    tiktokContext?: TikTokDraftContextDto,
+    videoContext?: VideoDraftContext,
   ): AsyncGenerator<string> {
     const platform = normalizeEngagePlatform(opportunity.platform);
     const requestedTarget = outputLength === undefined ? undefined : clampReplyOutputLength(platform, outputLength);
@@ -233,7 +235,7 @@ export class EngageDraftService {
       opportunity,
       platform,
       requestedTarget,
-      tiktokContext,
+      videoContext,
     );
 
     if (signal?.aborted) return;
@@ -631,10 +633,12 @@ IMPORTANT: Aim for ${target}.${ceilingReminder}${brandReminder} Keep the reply c
     opportunity: Omit<EngageOpportunity, "rawData">,
     platform: string,
     outputLimit?: number,
-    tiktokContext?: TikTokDraftContextDto,
+    videoContext?: VideoDraftContext,
   ): string {
     const { target, hardLimit } = this._describeLengthConstraint(platform, outputLimit);
-    const context = platform === "tiktok" && tiktokContext?.videoId === opportunity.externalPostId ? tiktokContext : undefined;
+    const sample = platform === "tiktok" ? videoContext?.tiktokContext :
+      platform === "youtube" ? videoContext?.youtubeContext : undefined;
+    const context = sample?.videoId === opportunity.externalPostId ? sample : undefined;
     const original = context ? {
       ...opportunity, title: context.title.trim() || opportunity.title,
       postContent: context.description.trim() || opportunity.postContent,

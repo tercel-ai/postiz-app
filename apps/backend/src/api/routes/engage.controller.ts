@@ -987,7 +987,7 @@ export class EngageController {
         abortController.signal,
         outputLength,
         usages,
-        body.tiktokContext
+        body
       )) {
         if (abortController.signal.aborted) break;
         draft += chunk;
