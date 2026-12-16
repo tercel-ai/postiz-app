@@ -80,6 +80,17 @@ pre-permit protection and expiry path.
 Unbound work retains `ACCOUNT_BINDING_REQUIRED`. Changing only the date or text
 does not constitute an explicit selection.
 
+For a held original, the full `POST /posts` editor may send
+`posts[0].confirmedIntegrationId` on `schedule` or `now` after user confirmation.
+It must match the current original account and the explicit `integration.id`.
+The original must still be editable with matching route and content revisions.
+The item response echoes `confirmedIntegrationId` only for this operation.
+Selecting a different account uses the existing explicit edit. Prefilling the
+original account leaves the hold intact. A saved queue edit still on hold
+returns `sending.timing.reason=SEND_BINDING_RECONFIRMATION_REQUIRED`. The
+status API also exposes this reason on a held, editable withdrawn draft.
+Deploy the backend before the website. No schema or extension change is needed.
+
 Before the first permit the server checks the route again. A pristine native
 reservation can be cancelled using existing account-change evidence, with
 `granted=false` and the intent back in QUEUED. Existing permits, exposed drafts,

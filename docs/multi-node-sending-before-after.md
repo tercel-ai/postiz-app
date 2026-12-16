@@ -115,6 +115,7 @@ flowchart LR
 4. Any CONFIRMED or UNKNOWN fact prevents resending the same content as a new task.
 5. An offline node never causes fallback. The backend checks inherited targets against the effective default at claim, replay, first authorization and before transfer to Autonomous mode. A mismatch holds the original for account selection, including while a withdrawn original is an editable draft. Legacy browser reservations require a stop or review before any resend. Per-item explicit selections remain valid subject to the existing permissions and actor checks. See [claim and start](multi-node-sending-api-ownership.md#controlled-account-selection-at-claim-and-start).
 6. Mode changes do not delete tasks, clear uncertain outcomes, reset quotas, or transfer old executions to new nodes.
+7. A pre-upgrade explicit Post or Reply can keep its original route when its creation under the current Controlled configuration is verifiable. A held original stays blocked on prefill, text edits and draft saves. Explicitly confirming its original account in a scheduled or immediate edit preserves the same intent and increments both revisions. Normal claim, pacing, permission and result checks still apply.
 
 ## 5. Calls Across the Three Repositories
 

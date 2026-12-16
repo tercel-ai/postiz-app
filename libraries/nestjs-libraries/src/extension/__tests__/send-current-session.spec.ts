@@ -336,6 +336,8 @@ describe('OPTIONAL initial current-session binding', () => {
         }, 'project');
       }
     }
+    expect((await f.sends.businessSummary('org', 'owner', 'root')).timing.reason)
+      .toBe('SEND_BINDING_RECONFIRMATION_REQUIRED');
     await edit('now', 1, 2);
     expect((await f.claim()).items).toEqual([]);
     expect(f.db.rows('sendExecution')).toHaveLength(0);
@@ -437,6 +439,85 @@ describe('OPTIONAL initial current-session binding', () => {
     expect(f.db.rows('sendSegment')[0].permitHash).toBeFalsy();
     expect(f.db.rows('sendQuotaReservation')).toHaveLength(0);
   });
+
+  it.each(['POST', 'REPLY'] as const)('honors an original pre-upgrade explicit %s created during uninterrupted Controlled mode', async action => {
+    const f = fixture(action);
+    f.seedActor();
+    f.setDefault('one');
+    f.db.rows('settings')[0].updatedAt = new Date(+now - 60_000);
+    await f.enqueue({ explicitIntegrationId: 'one' });
+    f.db.rows('sendIntent')[0].context = null;
+    expect((await f.sends.businessSummary('org', 'owner', 'root')).timing.reason)
+      .not.toBe('SEND_BINDING_RECONFIRMATION_REQUIRED');
+    const item = (await f.claim()).items[0];
+    expect(item.integrationId).toBe('one');
+    await expect((await preparePermit(f, item))()).resolves.toMatchObject({ granted: true });
+  });
+
+  it('keeps an unproven legacy route held when the mode setting is as recent as the original', async () => {
+    const f = fixture();
+    f.seedActor();
+    f.setDefault('one');
+    await f.enqueue({ explicitIntegrationId: 'one' });
+    f.db.rows('settings')[0].updatedAt = f.db.rows('post')[0].createdAt;
+    f.db.rows('sendIntent')[0].context = null;
+    expect((await f.claim()).items).toEqual([]);
+    expect(f.db.rows('post')[0].accountResolution).toBe('PRESELECTION_REQUIRED');
+  });
+
+  it('does not infer original selection from a legacy edited route', async () => {
+    const f = fixture();
+    f.seedActor();
+    f.setDefault('one');
+    f.db.rows('settings')[0].updatedAt = new Date(+now - 60_000);
+    await f.enqueue({ explicitIntegrationId: 'one' });
+    Object.assign(f.db.rows('sendIntent')[0], { context: null, routeRevision: 1 });
+    f.db.rows('post')[0].routeRevision = 1;
+    expect((await f.claim()).items).toEqual([]);
+  });
+
+  it.each(['prefill', 'confirmed', 'different', 'mismatch'] as const)(
+    'rechecks the held account on scheduled edit: %s', async choice => {
+      const f = fixture();
+      f.seedActor();
+      f.seedActor('two', '456');
+      f.setDefault('one');
+      f.db.rows('userOrganization')[0].role = 'ADMIN';
+      await f.enqueue();
+      const intentId = f.db.rows('sendIntent')[0].id;
+      await f.bindings.saveDefaults('org', 'owner', {
+        requestId: 'switch', accounts: { x: { POST: { integrationId: 'two' } } },
+      }, 'project');
+      const id = choice === 'different' ? 'two' : 'one';
+      const date = new Date(+now + 30_000);
+      const edit = () => f.sends.editUnsentPost('org', 'owner', {
+        requestId: 'restore-schedule', projectId: 'project', type: 'schedule', date: date.toISOString(),
+        posts: [{ integration: { id }, accountSelectionMode: 'EXPLICIT',
+          confirmedIntegrationId: choice === 'confirmed' ? 'one' : choice === 'mismatch' ? 'two' : undefined,
+          expectedRouteRevision: 0, expectedContentRevision: 1, value: [{ id: 'root', content: 'hello' }] }],
+      } as any, async tx => [await tx.post.update({ where: { id: 'root' }, data: { publishDate: date } })]);
+      if (choice === 'mismatch') {
+        await expect(edit()).rejects.toThrow('SEND_BINDING_RECONFIRMATION_REQUIRED');
+        expect(f.db.rows('post')[0].routeRevision).toBe(0);
+        return;
+      }
+      const result = await edit();
+      expect(result.sending.timing?.reason).toBe(choice === 'prefill' ? 'SEND_BINDING_RECONFIRMATION_REQUIRED' : undefined);
+      expect(result.confirmedIntegrationId).toBe(choice === 'confirmed' ? 'one' : undefined);
+      if (choice === 'confirmed') expect(result).toMatchObject({
+        state: 'QUEUE', sending: { status: 'QUEUED', accountSelectionMode: 'EXPLICIT', integrationId: 'one' },
+      });
+      expect(await edit()).toEqual(JSON.parse(JSON.stringify(result)));
+      expect(f.db.rows('post')[0]).toMatchObject({ sendIntentId: intentId, integrationId: id, routeRevision: 1,
+        accountResolution: choice === 'prefill' ? 'PRESELECTION_REQUIRED' : 'RESOLVED' });
+      expect((await f.claim(id)).items).toEqual([]);
+      vi.setSystemTime(new Date(+date + 1));
+      expect((await f.claim(id === 'one' ? 'two' : 'one')).items).toEqual([]);
+      const items = (await f.claim(id)).items;
+      expect(items).toHaveLength(choice === 'prefill' ? 0 : 1);
+      if (items.length) expect(items[0]).toMatchObject({ integrationId: id, sendIntentId: intentId });
+    }
+  );
 
   it('keeps a deliberate explicit account on a preexisting draft', async () => {
     const f = fixture();

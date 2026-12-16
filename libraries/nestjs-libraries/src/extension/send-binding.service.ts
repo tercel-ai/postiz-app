@@ -1,5 +1,5 @@
 import { accountBindingError, type AccountBindingPurpose } from './account-binding-error';
-import { canonicalSendAccount } from './send-coordination.utils';
+import { canonicalSendAccount, organizationSendModeKey } from './send-coordination.utils';
 import {
   BadRequestException,
   ConflictException,
@@ -70,6 +70,24 @@ export async function effectiveSendBindingIn(
   return global?.integrationId ? { ...global, source: 'ORGANIZATION' as const } : null;
 }
 
+// Older direct enqueues and mode adoptions both wrote EXPLICIT. Only an
+// original created under the current Controlled configuration can exclude
+// adoption without a separate, revision-bound selection receipt.
+async function wasExplicitAtCreation(tx: Prisma.TransactionClient, intent: SendIntent, post: Post) {
+  if (post.bindingSource !== 'EXPLICIT' || post.accountResolution !== 'RESOLVED' ||
+      post.id !== intent.rootPostId || post.sendIntentId !== intent.id ||
+      post.organizationId !== intent.organizationId || post.projectId !== intent.projectId ||
+      post.routeRevision !== 0 || intent.routeRevision !== 0 ||
+      post.contentRevision !== intent.contentRevision || !(post.createdAt <= intent.createdAt))
+    return false;
+  const mode = await tx.settings.findUnique({
+    where: { key: organizationSendModeKey(intent.organizationId) },
+    select: { value: true, updatedAt: true },
+  });
+  return !!mode && (mode.value as Prisma.JsonObject | null)?.mode === 'CONTROLLED' &&
+    mode.updatedAt < post.createdAt;
+}
+
 // Shared by controlled execution and the handover that would remove its account binding.
 export async function controlledAccountSelectionBlockIn(
   tx: Prisma.TransactionClient, intent: SendIntent, post: Post, candidate?: string
@@ -90,7 +108,8 @@ export async function controlledAccountSelectionBlockIn(
         { result: { path: ['routeRevision'], equals: intent.routeRevision } },
       ],
     }, select: { id: true } });
-    return selection ? null : 'SEND_BINDING_RECONFIRMATION_REQUIRED';
+    if (selection || await wasExplicitAtCreation(tx, intent, post)) return null;
+    return 'SEND_BINDING_RECONFIRMATION_REQUIRED';
   }
   const binding = await effectiveSendBindingIn(tx, intent.organizationId, intent.projectId, intent.platform, intent.action);
   if (intent.integrationId)

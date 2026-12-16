@@ -272,7 +272,8 @@ export class SendCoordinatorService {
         queuedReplyEnqueue = { allowed: reason === null, reason };
       }
       const accountBlock = intent && (intent.integrationId || root.accountResolution === 'PRESELECTION_REQUIRED') &&
-          ['QUEUED', 'RESERVED'].includes(intent.status) &&
+          (['QUEUED', 'RESERVED'].includes(intent.status) ||
+            (root.state === 'DRAFT' && canChangePostAccount(root, intent, executions, segments))) &&
           root.publishMethod === 'EXTENSION' && !intent.hasConfirmedSegments
         ? await controlledAccountSelectionBlockIn(tx, intent, root) : null;
       const heldRoot = accountBlock === 'SEND_BINDING_RECONFIRMATION_REQUIRED'
@@ -910,6 +911,7 @@ export class SendCoordinatorService {
       const retainSelection = (body.integrationId === undefined || keepHeldAccount) &&
         (route?.integrationId ?? null) === root.integrationId;
       const selectionHold = retainSelection && root.integrationId && await controlledAccountSelectionBlockIn(tx, intent, root);
+      const explicitAccount = !selectionHold && selected && (!retainSelection || root.accountSelectionMode === 'EXPLICIT');
       const routeRevision = root.routeRevision + 1, contentRevision = root.contentRevision + 1;
       await this.revokePreparationsIn(tx, org, revocable, requestedAt, body.requestId!, routeRevision);
       const target = body.scheduledAt === undefined ? preserveDispatchTarget(root.sendTarget, route?.targetAccount) : withPublishNowRequestedAt(route?.targetAccount, null);
@@ -939,7 +941,7 @@ export class SendCoordinatorService {
         fencingVersion: { increment: revocable.length ? 1 : 0 }, routeRevision, contentRevision,
         integrationId: route?.integrationId ?? null, canonicalAccountKey: route?.canonicalAccountKey ?? null,
         target: route ? sendJson(route.targetAccount) : Prisma.DbNull,
-        ...(!retainSelection && selected ? { context: sendJson({ ...(intent.context as Prisma.JsonObject | null), explicitAccountSelection: route!.integrationId }) } : {}),
+        ...(explicitAccount ? { context: sendJson({ ...(intent.context as Prisma.JsonObject | null), explicitAccountSelection: route!.integrationId }) } : {}),
       } });
       if (saved.count !== 1) reject('SEND_INTENT_CHANGED');
       const updated = await tx.post.findUniqueOrThrow({ where: { id: root.id } });
@@ -1112,11 +1114,18 @@ export class SendCoordinatorService {
         }))
       )
         reject('SEND_EDIT_UNSAFE');
+      const reconfirming = item.confirmedIntegrationId !== undefined;
+      if (reconfirming && (
+        !['schedule', 'now'].includes(body.type) || !canEditBeforeSend ||
+        root.accountResolution !== 'PRESELECTION_REQUIRED' || !root.integrationId ||
+        item.accountSelectionMode !== 'EXPLICIT' || item.integration?.id !== root.integrationId ||
+        item.confirmedIntegrationId !== root.integrationId
+      )) reject('SEND_BINDING_RECONFIRMATION_REQUIRED');
       const withdrawnOriginal = body.type === 'draft' && root.state === 'QUEUE' &&
         (!item.integration?.id || item.integration.id === root.integrationId);
       if (root.accountResolution === 'PRESELECTION_REQUIRED' && !root.integrationId && !item.integration?.id)
         reject('SEND_BINDING_RECONFIRMATION_REQUIRED');
-      const retainSelection = !!root.integrationId &&
+      const retainSelection = !reconfirming && !!root.integrationId &&
         (withdrawnOriginal || !item.integration?.id && (item.accountSelectionMode === undefined || root.accountSelectionMode !== 'EXPLICIT') ||
           root.accountResolution === 'PRESELECTION_REQUIRED' && (!item.integration?.id || item.integration.id === root.integrationId));
       const selectionHold = withdrawnOriginal ||
@@ -1225,7 +1234,8 @@ export class SendCoordinatorService {
           context: sendJson({
             ...(intent.context as any),
             editableDraft: state === 'DRAFT',
-            ...(!retainSelection && selected ? { explicitAccountSelection: route!.integrationId } : {}),
+            ...(!selectionHold && selected && (!retainSelection || root.accountSelectionMode === 'EXPLICIT')
+              ? { explicitAccountSelection: route!.integrationId } : {}),
             manualPostNow: body.type === 'now',
           }),
         },
@@ -1240,23 +1250,29 @@ export class SendCoordinatorService {
       const result = {
         postId: rootId,
         integration: updated.integrationId,
+        ...(reconfirming ? { confirmedIntegrationId: updated.integrationId } : {}),
         state,
         publishMethod: updated.publishMethod,
-        sending: sendBusinessSummary(
-          updated,
-          updatedIntent,
-          await tx.sendExecution.findMany({
-            where: { sendIntentId: intent.id },
-          }),
-          await tx.sendSegment.findMany({
-            where: {
-              organizationId: org,
-              execution: { sendIntentId: intent.id },
-            },
-          }),
-          null,
-          true
-        ),
+        sending: {
+          ...sendBusinessSummary(
+            updated,
+            updatedIntent,
+            await tx.sendExecution.findMany({
+              where: { sendIntentId: intent.id },
+            }),
+            await tx.sendSegment.findMany({
+              where: {
+                organizationId: org,
+                execution: { sendIntentId: intent.id },
+              },
+            }),
+            null,
+            true
+          ),
+          ...(selectionHold && state === 'QUEUE' ? {
+            timing: { serverNow: now, nextSendNotBefore: null, reason: 'SEND_BINDING_RECONFIRMATION_REQUIRED' },
+          } : {}),
+        },
       };
       await tx.sendMutationReceipt.create({
         data: { ...key, requestHash: fingerprint, result: sendJson({ ...result, ...(supersededExecutionId ? { supersededExecutionId } : {}) }) },

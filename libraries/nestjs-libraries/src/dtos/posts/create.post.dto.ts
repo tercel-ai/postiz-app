@@ -64,6 +64,10 @@ export class Post {
   @IsOptional() @IsIn(['EXPLICIT', 'INHERIT'])
   accountSelectionMode?: 'EXPLICIT' | 'INHERIT';
 
+  // Explicit confirmation of a held original, separate from editor prefill.
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(128)
+  confirmedIntegrationId?: string;
+
   @IsOptional() @IsInt() @Min(0) @Max(2147483646)
   expectedRouteRevision?: number;
 

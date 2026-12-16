@@ -4,6 +4,10 @@ import { AccountWriteState, Prisma, SendExecution, SendSegment } from '@prisma/c
 import { resolvePacingRangeMs, resolvePacingWindow } from '@gitroom/helpers/extension/platform-pacing';
 import { sanitizePlatformPacing, writeWindowPreparation } from '../engage/platform-pacing-policy';
 
+export const SEND_MODE_ORGANIZATION_PREFIX = 'sending.organization_mode:';
+export const organizationSendModeKey = (organizationId: string) =>
+  `${SEND_MODE_ORGANIZATION_PREFIX}${organizationId}`;
+
 export function sendHash(value: unknown): string {
   const normalize = (v: any): any =>
     v instanceof Date

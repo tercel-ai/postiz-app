@@ -11,7 +11,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma/prisma.service';
-import { canonicalSendAccount, lockSendSettingIn, sendHash, sendJson, sendTransaction } from './send-coordination.utils';
+import { SEND_MODE_ORGANIZATION_PREFIX, organizationSendModeKey, canonicalSendAccount, lockSendSettingIn, sendHash, sendJson, sendTransaction } from './send-coordination.utils';
 import {
   BeginBrowserWriteDto,
   BrowserWriteOutcomeDto,
@@ -31,12 +31,10 @@ import { canonicalControlledPlatform } from './controlled-platforms';
 import { readEngageConfigMetadata } from '../engage/engage-config-metadata';
 
 export const SEND_MODE_SYSTEM_KEY = 'sending.account_bound_enabled';
-export const SEND_MODE_ORGANIZATION_PREFIX = 'sending.organization_mode:';
+export { SEND_MODE_ORGANIZATION_PREFIX, organizationSendModeKey } from './send-coordination.utils';
 export const SEND_MAINTENANCE_RECOVERY_PREFIX = 'sending.maintenance-recovery:';
 export interface MaintenanceRecoveryActor { kind: 'MAINTENANCE'; operator: string; host: string }
 export type MaintenanceRecoveryRequest = Omit<ResolveLegacyPostRecoveryDto, 'expectedUserId' | 'reviewConfirmed'> & { expectedActorKey: string };
-export const organizationSendModeKey = (organizationId: string) =>
-  `${SEND_MODE_ORGANIZATION_PREFIX}${organizationId}`;
 export type OrganizationSendingMode = 'AUTONOMOUS' | 'CONTROLLED';
 const AUTONOMOUS_EFFECT_OPERATION = 'autonomous-side-effect';
 export interface AutonomousEffectRequest {
