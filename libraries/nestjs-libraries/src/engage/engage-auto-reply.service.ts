@@ -544,13 +544,6 @@ export class EngageAutoReplyService implements OnModuleInit {
     // (or vice versa) within the same poll.
     const perPlatformCount = new Map<string, number>();
 
-    // Both lanes below share this cutoff: a reply claimed more recently than
-    // this may still be posting in someone's browser.
-    const leaseCutoff = dayjs
-      .utc(now)
-      .subtract(pacing.claimLeaseMinutes, 'minute')
-      .toDate();
-
     for (const config of configs) {
       const projectId = config.projectId!;
       const policies = (config.replyPolicies ?? {}) as Record<string, EngageReplyPolicy>;
@@ -776,7 +769,6 @@ export class EngageAutoReplyService implements OnModuleInit {
           {
             limit: 1,
             leaseToken: `claim_${randomUUID()}`,
-            leaseCutoff,
             now,
             ...(excludeChannelIds.length ? { excludeChannelIds } : {}),
           }

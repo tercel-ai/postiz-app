@@ -4,6 +4,15 @@ import { Prisma } from '@prisma/client';
 export const legacyExecutionWhere = (): Prisma.PostWhereInput => ({
   OR: [{ executionProtocol: null }, { executionProtocol: 'LEGACY' }],
 });
+// Older clients can submit directly from a due response.
+export const legacyBrowserDispatchWhere = (): { sendIntentId: null; AND: Prisma.PostWhereInput[] } => ({
+  sendIntentId: null,
+  AND: [
+    legacyExecutionWhere(),
+    { OR: [{ accountResolution: null }, { accountResolution: { not: 'PRESELECTION_REQUIRED' } }] },
+  ],
+} satisfies Prisma.PostWhereInput);
+
 export const isLegacyExecution = (protocol: string | null | undefined) =>
   protocol == null || protocol === 'LEGACY';
 

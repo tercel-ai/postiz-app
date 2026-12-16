@@ -371,8 +371,8 @@ describe('owner retry of a saved reply', () => {
       verificationExpiresAt: new Date(Date.now() + 60000), accountIdentity: { id: '123', namespace: 'x.rest_id' } } as any;
     await f.service.retryUnconfirmedReply('org', 'user', f.execution.id, 'reply',
       { ...request(), confirmDuplicateRisk: true });
-    // Simulate a request queued before the manual retry marker existed.
-    f.db.rows('sendIntent')[0].context = null;
+    // Simulate the missing manual retry marker while keeping separate account selection evidence.
+    f.db.rows('sendIntent')[0].context = { explicitAccountSelection: 'account' };
     expect(await f.service.claimabilityReasonIn(f.db as any, 'org', reply, session, 'REPLY', new Date())).toBeNull();
     const next = await f.service.reserveApi('org', 'root', 'manual-retry', new Date());
     expect(next.context).toMatchObject({ manualReplyRetry: true });

@@ -28,6 +28,7 @@ function setup() {
       findUnique: vi.fn().mockResolvedValue({ disabled: false }),
     },
     organizationSendBinding: { findUnique: vi.fn().mockResolvedValue(null) },
+    post: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
     projectSendBinding: {
       findUnique: vi.fn().mockResolvedValue(null),
       findMany: vi.fn().mockResolvedValue([]),

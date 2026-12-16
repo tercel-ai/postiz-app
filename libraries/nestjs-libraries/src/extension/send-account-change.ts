@@ -1,6 +1,6 @@
 import type { Post, SendIntent, SendExecution, SendSegment } from '@prisma/client';
 
-type PostScope = Partial<Pick<Post, 'id' | 'state' | 'publishMethod' | 'sendIntentId' | 'releaseId' | 'releaseURL' | 'claimedAt' | 'routeRevision' | 'contentRevision'>>;
+type PostScope = Partial<Pick<Post, 'id' | 'state' | 'publishMethod' | 'accountResolution' | 'sendIntentId' | 'releaseId' | 'releaseURL' | 'claimedAt' | 'routeRevision' | 'contentRevision'>>;
 type IntentScope = Partial<Pick<SendIntent, 'id' | 'rootPostId' | 'action' | 'status' | 'activeExecutionId' | 'hasConfirmedSegments' | 'routeRevision' | 'contentRevision' | 'context'>>;
 type ExecutionScope = Partial<Pick<SendExecution, 'id' | 'status' | 'kind' | 'action' | 'context' | 'startedAt' | 'payload' | 'routeRevision' | 'contentRevision'>>;
 type SegmentScope = Partial<Pick<SendSegment, 'executionId' | 'status' | 'result' | 'authorizedAt' | 'permitHash' | 'submitBefore' | 'confirmedAt' | 'segmentIndex' | 'postId' | 'contentHash'>>;
@@ -38,10 +38,12 @@ function canEditUnsentContent(post: PostScope, intent: IntentScope | null, execu
   return executions.every(execution => {
     const context = execution.context as { authorizationMode?: string } | null;
     const revoked = isAccountChangeRevokedExecution(execution);
-    if (!execution.id || execution.kind !== 'EXTENSION' || execution.action !== action || execution.startedAt || context?.authorizationMode !== 'NATIVE_FLOW_V1' ||
+    const rows = segments.filter(segment => segment.executionId === execution.id).sort((a,b) => (a.segmentIndex ?? -1) - (b.segmentIndex ?? -1));
+    const legacyStopped = execution.status === 'FAILED_FINAL' && rows.length === 1 && hasUnpermittedStop(rows[0]);
+    if (!execution.id || execution.kind !== 'EXTENSION' || execution.action !== action || execution.startedAt ||
+        (context?.authorizationMode !== 'NATIVE_FLOW_V1' && !legacyStopped && !revoked) ||
         (revoked ? execution.status !== 'CANCELLED' : !['RESERVED', 'EXPIRED', 'FAILED_FINAL'].includes(execution.status ?? '') ||
           execution.routeRevision !== intent.routeRevision || execution.contentRevision !== intent.contentRevision)) return false;
-    const rows = segments.filter(segment => segment.executionId === execution.id).sort((a,b) => (a.segmentIndex ?? -1) - (b.segmentIndex ?? -1));
     const payload = execution.payload as Array<{ id?: string; contentHash?: string }> | null;
     const failed = execution.status === 'FAILED_FINAL';
     if (failed && !rows.some(hasUnpermittedStop)) return false;

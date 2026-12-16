@@ -27,7 +27,7 @@ it('claims only captured queued posts during a pending switch', async () => {
   const { db, repository, row } = fixture();
   db.seed('post', row('old'));
   db.seed('post', row('new'));
-  const result = await repository.claimDueExtensionPublishPosts('org', ['x'], new Date(), 10, 'lease', new Date(0));
+  const result = await repository.claimDueExtensionPublishPosts('org', ['x'], new Date(), 10, 'lease');
   expect(result.map(post => post.id)).toEqual(['old']);
   expect(db.rows('post').find(post => post.id === 'new').releaseId).toBeNull();
 });
@@ -35,14 +35,14 @@ it('claims only captured queued posts during a pending switch', async () => {
 it('returns no leases when the captured queue is empty', async () => {
   const { db, repository, row } = fixture([]);
   db.seed('post', row('new'));
-  expect(await repository.claimDueExtensionPublishPosts('org', ['x'], new Date(), 10, 'lease', new Date(0))).toEqual([]);
+  expect(await repository.claimDueExtensionPublishPosts('org', ['x'], new Date(), 10, 'lease')).toEqual([]);
 });
 
 it('keeps the unrestricted claim path when no switch is pending', async () => {
   const { db, repository, row } = fixture(null);
   db.seed('post', row('old'));
   db.seed('post', row('new'));
-  expect(await repository.claimDueExtensionPublishPosts('org', ['x'], new Date(), 10, 'lease', new Date(0))).toHaveLength(2);
+  expect(await repository.claimDueExtensionPublishPosts('org', ['x'], new Date(), 10, 'lease')).toHaveLength(2);
 });
 
 it('authorizes a single captured post claim by its persisted id', async () => {
@@ -78,7 +78,7 @@ it('filters queued Engage claims to the captured post ids under the mode lock', 
   });
   db.engageSentReply = { findMany };
   await repository.claimDueEngageReplies('org', 'project', 'x', {
-    limit: 1, leaseToken: 'lease', leaseCutoff: new Date(0), now: new Date(),
+    limit: 1, leaseToken: 'lease', now: new Date(),
   });
   expect(modes.autonomousDrainPostIdsIn).toHaveBeenCalledOnce();
   expect(modes.autonomousDrainPostIdsIn.mock.calls[0][1]).toBe('org');

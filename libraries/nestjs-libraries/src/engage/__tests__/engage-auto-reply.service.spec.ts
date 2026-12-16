@@ -1523,7 +1523,7 @@ describe('EngageAutoReplyService.getDueReplies — the queue lane', () => {
     expect(engage.queueAutoReply).not.toHaveBeenCalled();
   });
 
-  it('claims with a fresh lease token and an expiring cutoff', async () => {
+  it('claims with a fresh token without using elapsed time to recycle a claim', async () => {
     const { svc, repo } = makeService({
       configs: [{ ...enabledConfig, replyPolicies: { reddit: { autoReplyEnabled: true } } }],
     });
@@ -1534,9 +1534,7 @@ describe('EngageAutoReplyService.getDueReplies — the queue lane', () => {
     const [, projectId, platform, opts] = repo.claimDueEngageReplies.mock.calls[0];
     expect(projectId).toBe('proj-1');
     expect(platform).toBe('reddit');
-    // 30 minutes back — comfortably longer than the extension's 15-minute poll,
-    // so a reply still being posted is never offered to a second client.
-    expect(opts.leaseCutoff).toEqual(new Date('2026-08-21T11:30:00Z'));
+    expect(opts).not.toHaveProperty('leaseCutoff');
     // The token identifies OUR claim, which is how the read-back tells the rows
     // we won from the ones a racing puller took.
     expect(opts.leaseToken).toMatch(/^claim_/);

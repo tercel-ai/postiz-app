@@ -83,7 +83,7 @@ describe('JSON dispatch selection and schedule identity', () => {
     ];
     tx.post.findMany.mockReset().mockResolvedValueOnce([priority,ordinary[2]])
       .mockResolvedValueOnce(ordinary).mockResolvedValueOnce([ordinary[2],priority,ordinary[0],ordinary[1]]);
-    const result = await repo.claimDueExtensionPublishPosts('org',[],date,4,'lease',date,[],tx as any);
+    const result = await repo.claimDueExtensionPublishPosts('org',[],date,4,'lease',[],tx as any);
     expect(result.map(row=>row.id)).toEqual(['priority','missing','jsonnull','invalid']);
     const ordinaryQuery = tx.post.findMany.mock.calls[1][0] as any;
     expect(ordinaryQuery.take).toBe(3);
@@ -142,7 +142,7 @@ describe('bounded priority candidate pages', () => {
   }
   it('checks every bounded page before choosing FIFO priority, including the earliest request at the end', async () => {
     const {repo,tx,rows} = pagedQueue();
-    const result = await repo.claimDueExtensionPublishPosts('org',[],now,2,'lease',now,[],tx as any);
+    const result = await repo.claimDueExtensionPublishPosts('org',[],now,2,'lease',[],tx as any);
     expect(result.map(row=>row.id)).toEqual([rows[204].id,rows[203].id]);
     const scans = tx.post.findMany.mock.calls.map(([q])=>q as any).filter(q=>q.where.AND?.some((clause:any)=>clause.sendTarget?.path));
     expect(scans).toHaveLength(3);
@@ -159,7 +159,7 @@ describe('bounded priority candidate pages', () => {
   });
   it('caps a claim at fifty while still scanning later pages for earlier requests', async () => {
     const {repo,tx,rows} = pagedQueue();
-    const result = await repo.claimDueExtensionPublishPosts('org',[],now,500,'lease',now,[],tx as any);
+    const result = await repo.claimDueExtensionPublishPosts('org',[],now,500,'lease',[],tx as any);
     expect(result).toHaveLength(50);
     expect(result[0].id).toBe(rows[204].id);
     expect(result[49].id).toBe(rows[155].id);

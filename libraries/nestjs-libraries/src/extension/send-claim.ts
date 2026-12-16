@@ -6,6 +6,7 @@ import { PrismaService } from '../database/prisma/prisma.service';
 import { ExtensionNodeService } from './extension-node.service';
 import { SendCoordinatorService } from './send-coordinator.service';
 import type { NodeAuthentication } from './send-execution.service';
+import { controlledAccountSelectionBlockIn, effectiveSendBindingIn, requireControlledAccountSelectionIn } from './send-binding.service';
 import { canonicalControlledPlatform } from './controlled-platforms';
 import { hashSecret } from './extension-node.protocol';
 import { localOpfsVideo, readYouTubeDraftRetry, sendHash, sendLease, sendTransaction } from './send-coordination.utils';
@@ -58,6 +59,16 @@ export async function claimControlledSend<T>(
     if (original.status !== 'RESERVED' || original.leaseExpiresAt <= new Date() ||
         original.nodeCredentialVersion !== node.credentialVersion)
       return { items: [] as T[], reason: 'REPLAYED_EXECUTION_UNAVAILABLE', executionId: original.id, status: original.status };
+    const intent = await tx.sendIntent.findUniqueOrThrow({ where: { id: original.sendIntentId } });
+    const root = await tx.post.findFirst({ where: { id: intent.rootPostId, organizationId: auth.org, deletedAt: null } });
+    if (!root || intent.activeExecutionId !== original.id || intent.integrationId !== original.integrationId)
+      return { items: [] as T[], reason: 'REPLAYED_EXECUTION_UNAVAILABLE', executionId: original.id, status: original.status };
+    const block = await controlledAccountSelectionBlockIn(tx, intent, root);
+    if (block) {
+      if (block === 'SEND_BINDING_RECONFIRMATION_REQUIRED' && root.accountResolution !== 'PRESELECTION_REQUIRED')
+        await requireControlledAccountSelectionIn(tx, intent);
+      return { items: [] as T[], reason: block };
+    }
     return { items: [response(original, node.nodeId)] };
   };
   const initial = await transaction(async (tx) => {
@@ -105,8 +116,8 @@ export async function claimControlledSend<T>(
       providerIdentifier: { in: session.platform === 'linkedin' ? ['linkedin', 'linkedin-page'] : [session.platform] },
       OR: [
         { integrationId: session.integrationId },
-        ...(!session.actorKey ? [{ integrationId: null, accountSelectionMode: 'CURRENT_SESSION',
-          accountResolution: { not: 'PRESELECTION_REQUIRED' } }] : []),
+        { integrationId: null, accountSelectionMode: 'CURRENT_SESSION',
+          accountResolution: { not: 'PRESELECTION_REQUIRED' } },
       ],
     })),
   };
@@ -216,10 +227,12 @@ export async function claimControlledSend<T>(
           const capability = (currentNode.capabilities as any)?.[canonicalControlledPlatform(post.providerIdentifier!)];
           if (capability?.strictAccountVerification !== true || capability[body.action === 'POST' ? 'post' : 'reply'] !== true)
             return null;
+          const platform = canonicalControlledPlatform(post.providerIdentifier!);
+          const integrationId = post.integrationId ??
+            (await effectiveSendBindingIn(tx, auth.org, candidate.projectId!, platform, body.action))?.integrationId;
+          if (!integrationId) { reason = 'ACCOUNT_BINDING_REQUIRED'; return null; }
           const session = await tx.extensionNodeSession.findFirst({ where: {
-            extensionNodeId: currentNode.id, organizationId: auth.org,
-            platform: canonicalControlledPlatform(post.providerIdentifier!),
-            ...(post.integrationId ? { integrationId: post.integrationId } : { actorKey: '' }),
+            extensionNodeId: currentNode.id, organizationId: auth.org, platform, integrationId,
             verificationStatus: 'VERIFIED',
           } });
           if (!session) { reason = 'VERIFIED_SESSION_UNAVAILABLE'; return null; }
@@ -239,7 +252,7 @@ export async function claimControlledSend<T>(
           if (claimabilityReason) { reason = claimabilityReason; return null; }
           const intent = post.integrationId
             ? await tx.sendIntent.findUniqueOrThrow({ where: { id: post.sendIntentId! } })
-            : await sends.bindCurrentActorIn(tx, auth.org, post.id, session, new Date());
+            : await sends.bindConfiguredAccountIn(tx, auth.org, post.id, session, new Date());
           if (!intent?.integrationId) return null;
           if (readYouTubeDraftRetry(intent.context) && body.youtubeDraftRetry !== true) {
             reason = 'YOUTUBE_DRAFT_RETRY_REQUIRED';

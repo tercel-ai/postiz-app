@@ -72,9 +72,36 @@ function fixture() {
   const modes = new SendModeService(db as any);
   const store = { model: db } as any;
   const repo = new EngageRepository(store, store, store, store, store, store, store, store, store, store, store, store, store, modes);
-  const claim = () => repo.claimDueEngageReplies('org', 'project', 'x', { limit: 5, leaseToken: 'claim_current', leaseCutoff: new Date(+now - 1800000), now });
+  const claim = (leaseToken = 'claim_current', at = now) => repo.claimDueEngageReplies(
+    'org', 'project', 'x', { limit: 5, leaseToken, now: at },
+  );
   return { db, repo, modes, claim, post: db.rows('post')[0] };
 }
+
+it('keeps a historical reply awaiting account selection out of the legacy due response', async () => {
+  const f = fixture();
+  f.post.accountResolution = 'PRESELECTION_REQUIRED';
+  await expect(f.claim()).resolves.toEqual([]);
+  expect(f.post.releaseId).toBeNull();
+});
+
+it('reoffers a normal reply only after the matching admission settles as not submitted', async () => {
+  const f = fixture();
+  const later = new Date(+now + 31 * 60_000);
+  await expect(f.claim('claim_first')).resolves.toMatchObject([{ id: 'reply' }]);
+  const owner = { expectedOrganizationId: 'org', expectedUserId: 'user' };
+  const grant = await f.modes.beginBrowserWrite('org', 'user', {
+    ...owner, requestId: 'reply-first', platform: 'x', sentReplyId: 'reply', contentHash: 'a'.repeat(64),
+  });
+  expect(grant).toMatchObject({ admitted: true, status: 'AUTHORIZED' });
+  await expect(f.claim('claim_second', later)).resolves.toEqual([]);
+  expect(f.post).toMatchObject({ releaseId: 'claim_first', claimedAt: now });
+
+  await f.modes.settleBrowserWrite('org', 'user', grant.id, { ...owner, status: 'NOT_SUBMITTED' });
+  expect(f.post).toMatchObject({ releaseId: null, claimedAt: now });
+  await expect(f.claim('claim_second', later)).resolves.toMatchObject([{ id: 'reply' }]);
+  expect(f.post.releaseId).toBe('claim_second');
+});
 
 it.each(['claim', 'authorized', 'unknown', 'confirmed', 'deleted', 'quarantined', 'captured'])(
   'refuses queued legacy reply edits with protected %s evidence', async kind => {

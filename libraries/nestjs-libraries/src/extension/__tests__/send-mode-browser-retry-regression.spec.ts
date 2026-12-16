@@ -29,6 +29,48 @@ function setup() {
 }
 beforeEach(() => vi.stubEnv('ACCOUNT_BOUND_SENDING_ENABLED', 'true'));
 afterEach(() => vi.unstubAllEnvs());
+describe('initial Single account browser authorization', () => {
+  it.each([
+    { action: 'POST', secondUser: 'user' },
+    { action: 'REPLY', secondUser: 'user' },
+    { action: 'POST', secondUser: 'colleague' },
+    { action: 'REPLY', secondUser: 'colleague' },
+  ])('grants only one client authorization for a $action with second user $secondUser', async ({ action, secondUser }) => {
+    const { db, service } = setup();
+    db.rows('post')[0].state = 'QUEUE';
+    if (secondUser !== 'user') {
+      db.seed('userOrganization', { organizationId: 'org', userId: secondUser, role: 'ADMIN', disabled: false });
+    }
+    if (action === 'REPLY') {
+      db.seed('engageSentReply', {
+        id: 'reply', organizationId: 'org', postId: 'post', opportunityId: 'opportunity',
+      });
+      db.seed('engageOpportunity', { id: 'opportunity', platform: 'x' });
+    }
+    await expect(service.get('org', 'user')).resolves.toMatchObject({
+      mode: 'AUTONOMOUS', autonomousAllowed: true,
+    });
+    const admit = (user: string, requestId: string) => service.beginBrowserWrite('org', user, {
+      expectedOrganizationId: 'org', expectedUserId: user, requestId,
+      platform: 'x', contentHash: request.contentHash,
+      ...(action === 'REPLY' ? { sentReplyId: 'reply' } : { postId: 'post' }),
+    });
+    const results = await Promise.allSettled([
+      admit('user', 'browser-a'), admit(secondUser, 'browser-b'),
+    ]);
+    expect(results.filter(result => result.status === 'fulfilled').map(result => result.value)).toEqual([
+      expect.objectContaining({ admitted: true, status: 'AUTHORIZED' }),
+    ]);
+    expect(results.filter(result => result.status === 'rejected').map(result => result.reason.message)).toEqual([
+      'AUTONOMOUS_EFFECT_RECONCILIATION_REQUIRED',
+    ]);
+    const replay = results[0].status === 'fulfilled'
+      ? admit('user', 'browser-a') : admit(secondUser, 'browser-b');
+    await expect(replay).resolves.toMatchObject({ admitted: false, status: 'AUTHORIZED' });
+    expect(db.rows('sendMutationReceipt').filter(row => row.result?.status === 'AUTHORIZED')).toHaveLength(1);
+  });
+});
+
 describe('saved browser write retries after definite non-submission', () => {
   it('admits a fresh request for saved content after definite non-submission while denying the old request a grant', async () => {
     const { service } = setup();

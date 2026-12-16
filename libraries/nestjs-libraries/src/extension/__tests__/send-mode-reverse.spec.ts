@@ -83,6 +83,44 @@ it('hands over an untouched browser queue with its current session while preserv
   expect(db.rows('sendExecution')).toHaveLength(0);
   expect(db.rows('sendQuotaReservation')).toHaveLength(0);
 });
+it.each(['inherited', 'already held', 'ambiguous explicit'] as const)('denies Single account authorization for a mismatched %s route', async route => {
+  const { db, create, modes, reverse } = setup();
+  await create('root', 'EXTENSION');
+  const post = db.rows('post')[0];
+  post.accountSelectionMode = route === 'ambiguous explicit' ? 'EXPLICIT' : 'INHERIT';
+  post.accountResolution = route === 'already held' ? 'PRESELECTION_REQUIRED' : 'RESOLVED';
+  if (route === 'ambiguous explicit') db.rows('sendIntent')[0].context = null;
+  db.seed('projectSendBinding', {
+    organizationId: 'org', projectId: post.projectId, platform: 'x', action: 'POST', integrationId: 'different',
+  });
+
+  const state = await reverse();
+  await expect(modes.beginBrowserWrite('org', 'user', {
+    ...owner, requestId: 'reverse-mismatched', platform: 'x', postId: post.id, contentHash: 'a'.repeat(64),
+  })).rejects.toThrow('BROWSER_WRITE_CONTENT_REQUIRED');
+  expect(state.controlledDrain?.issues).toContainEqual({ postId: post.id, code: 'SEND_BINDING_RECONFIRMATION_REQUIRED' });
+  expect(db.rows('post')[0]).toMatchObject({
+    executionProtocol: 'ACCOUNT_BOUND_V1', sendIntentId: db.rows('sendIntent')[0].id,
+    accountResolution: 'PRESELECTION_REQUIRED',
+  });
+  expect(db.rows('sendQuotaReservation')).toHaveLength(0);
+});
+
+it.each(['root', 'child'])('denies a new autonomous authorization for an already transferred held %s', async postId => {
+  const { db, create, modes, reverse } = setup();
+  await create('root', 'EXTENSION');
+  const root = db.rows('post')[0];
+  db.seed('post', { ...structuredClone(root), id: 'child', parentPostId: root.id, content: 'continuation' });
+  await reverse();
+  expect(db.rows('post').every(post => post.executionProtocol === 'LEGACY')).toBe(true);
+  // A deployment may encounter previously transferred content with a retained hold.
+  db.rows('post').find(post => post.id === root.id).accountResolution = 'PRESELECTION_REQUIRED';
+  await expect(modes.beginBrowserWrite('org', 'user', {
+    ...owner, requestId: `previously-transferred-${postId}`, platform: 'x', postId, contentHash: 'b'.repeat(64),
+  })).rejects.toThrow('SEND_BINDING_RECONFIRMATION_REQUIRED');
+  expect(db.rows('sendMutationReceipt').filter(row => row.result?.status === 'AUTHORIZED')).toEqual([]);
+});
+
 it('allows the original reserved execution to finish after switching while fencing new controlled enqueue', async () => {
   const { db, service, create, modes, reverse } = setup();
   await create();

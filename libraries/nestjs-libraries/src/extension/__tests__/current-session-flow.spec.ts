@@ -158,6 +158,9 @@ it.each([...validFlows, ...invalidCachedFlows])('runs %s %s %s %s %s %s registra
   );
   const executions = new SendExecutionService(db as any, nodes, sends);
   await sends.enqueue('org', 'root', { userId: 'owner', origin: 'MANUAL', action: action as 'POST' | 'REPLY' });
+  if (!company) db.seed('projectSendBinding', {
+    organizationId: 'org', projectId: 'project', platform, action, integrationId: actorId, revision: 1,
+  });
   const claim = (
     await executions.claim(auth, { requestId: 'claim', action: action as 'POST' | 'REPLY' })
   ).items[0];
@@ -288,13 +291,20 @@ it.each([...validFlows, ...invalidCachedFlows])('runs %s %s %s %s %s %s registra
   });
   expect(db.rows('sendExecution')).toHaveLength(1);
   if (company) {
-    db.seed('post', { ...db.rows('post')[0], id: 'unbound-root', sendIntentId: null, contentUnitId: null, executionProtocol: null, releaseId: null, state: 'DRAFT', integrationId: null, accountSelectionMode: 'INHERIT' });
+    db.seed('post', { ...db.rows('post')[0], id: 'unbound-root', content: 'another original', settings: JSON.stringify({ replyToId: '2', replyUrl: 'https://www.linkedin.com/feed/update/urn:li:activity:2' }), sendIntentId: null, contentUnitId: null, executionProtocol: null, releaseId: null, releaseURL: null, state: 'DRAFT', integrationId: null, accountSelectionMode: 'INHERIT' });
     await expect(sends.enqueue('org', 'unbound-root', { userId: 'owner', origin: 'MANUAL', action: action as 'POST' | 'REPLY' })).rejects.toThrow('LINKEDIN_COMPANY_ACCOUNT_REQUIRED');
     db.rows('post').find(p => p.id === 'unbound-root').providerIdentifier = 'linkedin';
     await sends.enqueue('org', 'unbound-root', { userId: 'owner', origin: 'MANUAL', action: action as 'POST' | 'REPLY' });
     const unbound = await executions.claim(auth, { requestId: 'never-pick-arbitrary-company', rootPostId: 'unbound-root', action: action as 'POST' | 'REPLY' });
     expect(unbound.items).toEqual([]);
     expect(db.rows('post').find(p => p.id === 'unbound-root').integrationId).toBeNull();
+    db.seed('projectSendBinding', { organizationId: 'org', projectId: 'project', platform, action,
+      integrationId: actorId, revision: 1 });
+    // Use capacity independent of the already settled company publication.
+    vi.mocked(quotas.resolve).mockResolvedValue({ gapMs: 0, budgets: [] });
+    const matching = await executions.claim(auth, { requestId: 'configured-company', rootPostId: 'unbound-root', action: action as 'POST' | 'REPLY' });
+    expect(matching.items[0], matching.reason).toMatchObject({ integrationId: actorId, targetAccount: { id: actorIdentity, idNamespace: namespace } });
+
     expect(db.rows('sendQuotaBucket')[0].confirmedUnits).toBe(1);
   }
 });

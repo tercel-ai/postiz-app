@@ -6,7 +6,7 @@ import {
   ForbiddenException,
   Injectable,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, type Post, type SendIntent } from '@prisma/client';
 import { CONTROLLED_SEND_PLATFORMS, CONTROLLED_REPLY_PLATFORMS } from './controlled-platforms';
 import { createHash } from 'node:crypto';
 import { PrismaService } from '../database/prisma/prisma.service';
@@ -51,6 +51,84 @@ function canonical(value: unknown): string {
 }
 const digest = (value: unknown) =>
   createHash('sha256').update(canonical(value)).digest('hex');
+
+export async function effectiveSendBindingIn(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  projectId: string,
+  platform: string,
+  action: string
+) {
+  const key = { organizationId, platform, action };
+  const local = await tx.projectSendBinding.findUnique({
+    where: { organizationId_projectId_platform_action: { ...key, projectId } },
+  });
+  if (local?.integrationId) return { ...local, source: 'PROJECT' as const };
+  const global = await tx.organizationSendBinding.findUnique({
+    where: { organizationId_platform_action: key },
+  });
+  return global?.integrationId ? { ...global, source: 'ORGANIZATION' as const } : null;
+}
+
+// Shared by controlled execution and the handover that would remove its account binding.
+export async function controlledAccountSelectionBlockIn(
+  tx: Prisma.TransactionClient, intent: SendIntent, post: Post, candidate?: string
+) {
+  if (post.integrationId !== intent.integrationId) return 'SEND_TARGET_ACCOUNT_MISMATCH';
+  if (post.accountResolution === 'PRESELECTION_REQUIRED') return 'SEND_BINDING_RECONFIRMATION_REQUIRED';
+  if (post.accountSelectionMode === 'EXPLICIT' && intent.integrationId) {
+    if ((intent.context as { explicitAccountSelection?: string } | null)?.explicitAccountSelection === intent.integrationId)
+      return null;
+    // Creation and queue receipts alone only identify an original. A selection
+    // receipt must identify the account and revision on this exact intent.
+    const selection = await tx.sendMutationReceipt.findFirst({ where: {
+      organizationId: intent.organizationId,
+      operation: `post-now-account:${post.id}`,
+      AND: [
+        { result: { path: ['sendIntentId'], equals: intent.id } },
+        { result: { path: ['integrationId'], equals: intent.integrationId } },
+        { result: { path: ['routeRevision'], equals: intent.routeRevision } },
+      ],
+    }, select: { id: true } });
+    return selection ? null : 'SEND_BINDING_RECONFIRMATION_REQUIRED';
+  }
+  const binding = await effectiveSendBindingIn(tx, intent.organizationId, intent.projectId, intent.platform, intent.action);
+  if (intent.integrationId)
+    return binding?.integrationId === intent.integrationId ? null : 'SEND_BINDING_RECONFIRMATION_REQUIRED';
+  if (!binding) return 'ACCOUNT_BINDING_REQUIRED';
+  return candidate === binding.integrationId ? null : 'SEND_TARGET_ACCOUNT_MISMATCH';
+}
+
+export async function requireControlledAccountSelectionIn(tx: Prisma.TransactionClient, intent: SendIntent) {
+  await tx.post.updateMany({
+    where: { organizationId: intent.organizationId, sendIntentId: intent.id, routeRevision: intent.routeRevision },
+    data: { accountResolution: 'PRESELECTION_REQUIRED' },
+  });
+}
+
+async function holdInheritedRoutesIn(
+  tx: Prisma.TransactionClient, organizationId: string, projectId: string | undefined,
+  platform: string, action: SendAction
+) {
+  const key = { organizationId, platform, action };
+  const inheritedProjects = projectId === undefined ? await tx.projectSendBinding.findMany({
+    where: { ...key, integrationId: { not: null } }, select: { projectId: true },
+  }) : [];
+  await tx.post.updateMany({
+    where: {
+      organizationId, OR: [{ accountResolution: null }, { accountResolution: { not: 'PRESELECTION_REQUIRED' } }], deletedAt: null, parentPostId: null, publishMethod: 'EXTENSION',
+      ...(projectId === undefined ? { projectId: { notIn: inheritedProjects.map(row => row.projectId) } } : { projectId }),
+      accountSelectionMode: { in: ['INHERIT', 'CURRENT_SESSION'] },
+      integrationId: { not: null },
+      AND: [{ OR: [
+        { state: 'QUEUE', sendIntent: { status: { in: ['QUEUED', 'RESERVED', 'SENDING'] } } },
+        { state: 'DRAFT', sendIntent: { status: 'CANCELLED', context: { path: ['editableDraft'], equals: true } } },
+      ] }],
+      sendIntent: { platform, action, hasConfirmedSegments: false, integrationId: { not: null } },
+    },
+    data: { accountResolution: 'PRESELECTION_REQUIRED' },
+  });
+}
 
 @Injectable()
 export class SendBindingService {
@@ -198,32 +276,9 @@ export class SendBindingService {
     action: SendAction,
     explicitId?: string
   ) {
-    const local =
-      explicitId !== undefined
-        ? null
-        : await tx.projectSendBinding.findUnique({
-            where: {
-              organizationId_projectId_platform_action: {
-                organizationId: org,
-                projectId: project,
-                platform,
-                action,
-              },
-            },
-          });
-    const global =
-      explicitId === undefined && !local?.integrationId
-        ? await tx.organizationSendBinding.findUnique({
-            where: {
-              organizationId_platform_action: {
-                organizationId: org,
-                platform,
-                action,
-              },
-            },
-          })
-        : null;
-    const binding = local?.integrationId ? local : global;
+    const binding = explicitId === undefined
+      ? await effectiveSendBindingIn(tx, org, project, platform, action)
+      : null;
     const id = explicitId ?? binding?.integrationId;
     if (!id) throw new BadRequestException('SEND_BINDING_REQUIRED');
     const account = await this.account(tx, org, project, platform, action, id);
@@ -234,9 +289,7 @@ export class SendBindingService {
       bindingSource:
         explicitId !== undefined
           ? ('EXPLICIT' as const)
-          : local?.integrationId
-          ? ('PROJECT' as const)
-          : ('ORGANIZATION' as const),
+          : binding!.source,
       // Identity audit must complete before coordinated sending can be enabled.
       canonicalAccountKey: canonicalSendAccount(
         org,
@@ -284,24 +337,6 @@ export class SendBindingService {
         return null;
       throw error;
     }
-  }
-
-  async resolveCurrentActorInTransaction(
-    tx: Prisma.TransactionClient,
-    org: string,
-    project: string,
-    platform: string,
-    action: SendAction,
-    integrationId: string
-  ) {
-    return this.resolveInTransaction(
-      tx,
-      org,
-      project,
-      platform,
-      action,
-      integrationId
-    );
   }
 
   async getDefaults(org: string, user: string, project?: string) {
@@ -557,7 +592,7 @@ export class SendBindingService {
         platform: string;
         action: SendAction;
         change: SendingAccountInput;
-        prior: { id: string; revision: number } | null;
+        prior: { id: string; revision: number; integrationId: string | null } | null;
       }> = [];
       for (const [platform, actions] of Object.entries(accounts).sort(
         ([a], [b]) => a.localeCompare(b)
@@ -601,6 +636,17 @@ export class SendBindingService {
         revision: number;
       }> = [];
       for (const { platform, action, change, prior } of validated) {
+        const parent = project !== undefined && (!prior?.integrationId || !change.integrationId)
+          ? await tx.organizationSendBinding.findUnique({
+              where: { organizationId_platform_action: { organizationId: org, platform, action } },
+            })
+          : null;
+        const previousAccount = prior?.integrationId ?? parent?.integrationId ?? null;
+        const nextAccount = change.integrationId ?? parent?.integrationId ?? null;
+        // Every bound inherited route disagrees with at least one side of an
+        // effective account change. Reinstalling a former default cannot resume it.
+        if (previousAccount !== nextAccount)
+          await holdInheritedRoutesIn(tx, org, project, platform, action);
         const data = {
           integrationId: change.integrationId,
           revision: { increment: 1 },

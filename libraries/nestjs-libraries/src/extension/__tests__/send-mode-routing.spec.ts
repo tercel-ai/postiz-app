@@ -37,7 +37,7 @@ describe('organization sending mode authorization', () => {
     db.seed('post', { id: 'legacy', organizationId: 'org', state: 'QUEUE', executionProtocol: 'LEGACY',
       parentPostId: null, source: 'calendar', intervalInDays: null, settings: '{}',
       publishMethod: 'EXTENSION', providerIdentifier: 'x', publishDate: new Date('2026-01-01') });
-    await expect(repository.claimDueExtensionPublishPosts('org', ['x'], new Date(), 1, 'lease', new Date(0)))
+    await expect(repository.claimDueExtensionPublishPosts('org', ['x'], new Date(), 1, 'lease'))
       .resolves.toEqual([]);
     expect(db.rows('post')[0].releaseId).toBeNull();
   });

@@ -2,7 +2,7 @@ import { assertLocalVideosAvailableIn } from '../../../extension/local-video-rel
 import { readPublishNowRequestedAt, withPublishNowRequestedAt, sortPublishDispatchRows } from '../../../extension/send-dispatch';
 import { SendModeService } from '../../../extension/send-mode.service';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
-import { isLegacyExecution, legacyExecutionWhere } from '../../../extension/legacy-execution';
+import { isLegacyExecution, legacyBrowserDispatchWhere, legacyExecutionWhere } from '../../../extension/legacy-execution';
 import { PrismaRepository, PrismaTransaction } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
 import { hasLocalOpfsMedia, sendHash, sendTransaction } from '../../../extension/send-coordination.utils';
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
@@ -3057,7 +3057,7 @@ export class PostsRepository {
     organizationId: string,
     providerIdentifiers: string[],
     now: Date
-  ): Prisma.PostWhereInput {
+  ) {
     return {
       ...this.extensionRoutedWhere(organizationId, providerIdentifiers),
       publishDate: { lte: now },
@@ -3077,12 +3077,12 @@ export class PostsRepository {
   private extensionRoutedWhere(
     organizationId: string,
     providerIdentifiers: string[]
-  ): Prisma.PostWhereInput {
+  ): Prisma.PostWhereInput & { AND: Prisma.PostWhereInput[] } {
     const routes =
       PostsRepository.extensionRouteBranches(providerIdentifiers);
     return {
       organizationId,
-      AND: [legacyExecutionWhere()],
+      ...legacyBrowserDispatchWhere(),
       deletedAt: null,
       state: State.QUEUE,
       parentPostId: null, // roots only — children ride along as segments
@@ -3420,29 +3420,18 @@ export class PostsRepository {
    * LEASE + return the extension-due posts atomically. Prevents two browser
    * instances — or the same instance after an uninstall/reinstall — from both
    * claiming and double-publishing the same post:
-   *   1. pick candidates that are due AND currently un-leased (releaseId null) or
-   *      whose lease has EXPIRED (claimedAt <= leaseCutoff), oldest first;
-   *   2. stamp our unique leaseToken + claimedAt on them, guarded by the SAME
-   *      availability predicate so a racing puller that grabbed one first makes
-   *      our guarded update a no-op for that row;
-   *   3. read back only the rows that now carry OUR leaseToken — those are the
-   *      ones we actually won.
-   * A successful publish backfills PUBLISHED (overwriting releaseId), releasing
-   * the lease; a crashed publish is re-offered only after the lease expires.
+   *   1. pick due candidates without an outstanding claim (releaseId null);
+   *   2. stamp our unique leaseToken + claimedAt using the same predicate;
+   *   3. return only the rows carrying our token.
+   * A successful publish backfills PUBLISHED. A stalled claim remains attached
+   * to the original task until it is settled or safely released by recovery.
    */
-  /** Un-leased, or leased so long ago that the lease has expired. */
-  private static extensionLeaseAvailableWhere(
-    leaseCutoff: Date
-  ): Prisma.PostWhereInput {
-    return { OR: [{ releaseId: null }, { claimedAt: { lte: leaseCutoff } }] };
-  }
-
   /**
    * Read-only counterpart of {@link claimDueExtensionPublishPosts}: how much
    * work the extension publish queue is holding, WITHOUT leasing any of it.
    *
    * This exists because the claim query cannot be used to answer the question.
-   * It leases what it returns for EXTENSION_PUBLISH_LEASE_MINUTES, so a client
+   * It claims what it returns, so a client
    * polling it to display a backlog would take that backlog away from the
    * browser that is supposed to publish it — up to a full batch held hostage
    * per refresh, publishing delayed by exactly as long as someone watches it.
@@ -3456,25 +3445,12 @@ export class PostsRepository {
   async countDueExtensionPublishPosts(
     organizationId: string,
     providerIdentifiers: string[],
-    now: Date,
-    leaseCutoff: Date
+    now: Date
   ): Promise<{ dueNow: number; leased: number; scheduledAhead: number }> {
     const dueWhere = this.extensionDueWhere(organizationId, providerIdentifiers, now);
-    const available = PostsRepository.extensionLeaseAvailableWhere(leaseCutoff);
     const [dueNow, leased, scheduledAhead] = await Promise.all([
-      this._post.model.post.count({ where: { AND: [dueWhere, available] } }),
-      this._post.model.post.count({
-        // Spelled out rather than `NOT: available`: a row carrying a releaseId
-        // with a null claimedAt matches neither side of that negation under SQL
-        // three-valued logic, and would vanish from both counts.
-        where: {
-          AND: [
-            dueWhere,
-            { releaseId: { not: null } },
-            { OR: [{ claimedAt: null }, { claimedAt: { gt: leaseCutoff } }] },
-          ],
-        },
-      }),
+      this._post.model.post.count({ where: { ...dueWhere, releaseId: null } }),
+      this._post.model.post.count({ where: { ...dueWhere, releaseId: { not: null } } }),
       this._post.model.post.count({
         where: {
           ...this.extensionRoutedWhere(organizationId, providerIdentifiers),
@@ -3491,7 +3467,6 @@ export class PostsRepository {
     now: Date,
     limit: number,
     leaseToken: string,
-    leaseCutoff: Date,
     blockedPlatforms: string[] = [],
     tx?: Prisma.TransactionClient,
     drainPostIds?: string[] | null
@@ -3500,13 +3475,24 @@ export class PostsRepository {
       if (!this._tx) throw new ServiceUnavailableException('SEND_DRAFT_TRANSACTION_REQUIRED');
       return sendTransaction(this._tx.model, async client => {
         const captured = await this._sendModes!.autonomousDrainPostIdsIn(client, organizationId);
-        return this.claimDueExtensionPublishPosts(organizationId, providerIdentifiers, now, limit, leaseToken, leaseCutoff, blockedPlatforms, client, captured);
+        return this.claimDueExtensionPublishPosts(organizationId, providerIdentifiers, now, limit, leaseToken, blockedPlatforms, client, captured);
       });
     }
     const selectedIds = drainPostIds;
     if (selectedIds?.length === 0) return [];
-    const available = PostsRepository.extensionLeaseAvailableWhere(leaseCutoff);
-    const dueWhere = { ...this.extensionDueWhere(organizationId, providerIdentifiers, now), ...(selectedIds ? { id: { in: selectedIds } } : {}), ...(blockedPlatforms.length ? { AND: [legacyExecutionWhere(), { NOT: { OR: [{ providerIdentifier: { in: blockedPlatforms } }, { integration: { providerIdentifier: { in: blockedPlatforms } } }] } }] } : {}) };
+    const routed = this.extensionDueWhere(organizationId, providerIdentifiers, now);
+    const dueWhere = {
+      ...routed,
+      ...(selectedIds ? { id: { in: selectedIds } } : {}),
+      ...(blockedPlatforms.length ? { AND: [
+        ...routed.AND,
+        { NOT: { OR: [
+          { providerIdentifier: { in: blockedPlatforms } },
+          { integration: { providerIdentifier: { in: blockedPlatforms } } },
+        ] } },
+      ] } : {}),
+    };
+    const available: Prisma.PostWhereInput = { releaseId: null };
 
     const model = tx?.post ?? this._post.model.post;
     const candidates: Awaited<ReturnType<PostsRepository['publishDispatchCandidates']>> = [];

@@ -45,6 +45,7 @@ it('adopts future legacy work through the existing coordinator without changing 
   expect(await service.reallocateUnsentLegacy('org', 'user')).toEqual([]);
   expect(db.rows('post')[0]).toMatchObject({
     id: 'future',
+    accountSelectionMode: 'INHERIT',
     state: 'QUEUE',
     content: 'preserved text',
     publishDate: new Date('2026-12-15T10:00:00Z'),
@@ -278,7 +279,7 @@ it('keeps a root with an unresolved old effect out of controlled adoption', asyn
   expect(await service.reallocateUnsentLegacy('org', 'user')).toEqual([]);
   expect(db.rows('sendIntent')).toHaveLength(0);
 });
-it('keeps a valid account-optional root queued for verified current-actor selection', async () => {
+it('requires explicit account confirmation on an adopted unbound root', async () => {
   const { db, service, post, bindings, policies } = fixture();
   post('root', { integrationId: null });
   policies.snapshotInTransaction.mockResolvedValue({
@@ -291,7 +292,7 @@ it('keeps a valid account-optional root queued for verified current-actor select
   expect(await service.reallocateUnsentLegacy('org', 'user')).toEqual([]);
   expect(db.rows('post')[0]).toMatchObject({
     accountSelectionMode: 'CURRENT_SESSION',
-    accountResolution: 'AWAITING_CURRENT_ACTOR',
+    accountResolution: 'PRESELECTION_REQUIRED',
     executionProtocol: 'ACCOUNT_BOUND_V1',
     integrationId: null,
   });

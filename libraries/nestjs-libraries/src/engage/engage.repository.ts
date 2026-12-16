@@ -4,7 +4,7 @@ import { SendModeService } from '../extension/send-mode.service';
 import { CONTROLLED_REPLY_PLATFORMS } from '../extension/controlled-platforms';
 import { sendTransaction } from '../extension/send-coordination.utils';
 import { latestDraft, savedDraftInput } from './engage-draft-working-copy';
-import { isLegacyExecution, legacyExecutionWhere } from '../extension/legacy-execution';
+import { isLegacyExecution, legacyBrowserDispatchWhere, legacyExecutionWhere } from '../extension/legacy-execution';
 import {
   BadRequestException,
   ConflictException,
@@ -2424,18 +2424,12 @@ export class EngageRepository {
    * The same claim `claimDueExtensionPublishPosts` performs for scheduled posts,
    * applied to replies — deliberately the same three steps, on the same two
    * columns, with the same release semantics:
-   *   1. pick QUEUE replies that are un-leased (`releaseId` null) or whose lease
-   *      has EXPIRED (`claimedAt <= leaseCutoff`), oldest first;
-   *   2. stamp our `leaseToken` + `claimedAt`, guarded by the SAME predicate so
-   *      a racing puller makes our update a no-op for a row it already took;
-   *   3. read back only the rows carrying OUR token — the ones we won.
+   *   1. pick QUEUE replies without an outstanding claim (releaseId null);
+   *   2. stamp our leaseToken and claimedAt using the same predicate;
+   *   3. read back only the rows carrying our token.
    *
-   * A sent reply backfills PUBLISHED and a URL, which overwrites `releaseId` and
-   * releases the lease implicitly. A send that never landed — browser closed,
-   * network dropped, platform errored — is simply re-offered once the lease
-   * expires. That is the whole redelivery mechanism: it is not a feature added
-   * on top, it is what a lease already does, and it is why replies needed no
-   * columns of their own.
+   * A successful reply backfills PUBLISHED. An unresolved claim stays attached
+   * until it is settled or released by the existing stop-evidence flow.
    *
    * **`state: QUEUE` is what separates an automated reply from a human's draft.**
    * `POST /opportunities/:id/save-draft` writes DRAFT and the unattended driver
@@ -2450,7 +2444,6 @@ export class EngageRepository {
     opts: {
       limit: number;
       leaseToken: string;
-      leaseCutoff: Date;
       now: Date;
       /**
        * Channels that have already had their allowance today. A queued reply is
@@ -2471,8 +2464,18 @@ export class EngageRepository {
     }
     if (opts.limit <= 0) return [];
 
-    const available: Prisma.PostWhereInput = {
-      OR: [{ releaseId: null }, { claimedAt: { lte: opts.leaseCutoff } }],
+    const dispatch = legacyBrowserDispatchWhere();
+    const availablePost: Prisma.PostWhereInput = {
+      ...dispatch,
+      state: 'QUEUE',
+      deletedAt: null,
+      releaseURL: null,
+      releaseId: null,
+      publishDate: { lte: opts.now },
+      AND: [
+        ...dispatch.AND,
+        { OR: [{ publishMethod: null }, { publishMethod: 'EXTENSION' }] },
+      ],
     };
     const dueWhere: Prisma.EngageSentReplyWhereInput = {
       organizationId,
@@ -2514,44 +2517,15 @@ export class EngageRepository {
         }),
       },
       post: {
+        ...availablePost,
         ...(drainPostIds ? { id: { in: drainPostIds } } : {}),
-        sendIntentId: null,
-        OR: [{ executionProtocol: null }, { executionProtocol: 'LEGACY' }],
-        state: 'QUEUE',
-        deletedAt: null,
-        // Belt and braces with `state`: a reply that went out leaves QUEUE AND
-        // gains a URL, so a half-written commit cannot resurrect it.
-        releaseURL: null,
-        publishDate: { lte: opts.now },
-        AND: [available, { OR: [{ publishMethod: null }, { publishMethod: 'EXTENSION' }] }],
       },
     };
 
     const candidates = await (tx?.engageSentReply ?? this._sentReply.model.engageSentReply).findMany({
       where: dueWhere,
-      // LEAST-RECENTLY-ATTEMPTED first, not oldest-drafted first.
-      //
-      // Oldest-drafted was the obvious ordering and it has a failure mode that
-      // took six days to notice: a reply that cannot succeed keeps its
-      // `createdAt` forever, so it stays at the head of the queue and is picked
-      // again the moment its lease expires. With `limit: 1` per (project,
-      // platform) poll, and a lease (30m) longer than the cadence (25m), that
-      // costs one send slot in two — measured in production, on seven rows, the
-      // oldest of which had been spinning since it was drafted.
-      //
-      // `claimedAt` is stamped on every hand-out (including the ones that went
-      // on to fail), so ordering by it puts a row that just failed at the BACK
-      // and the queue rotates. A row that cannot succeed then costs one slot per
-      // full rotation instead of every other slot.
-      //
-      // `nulls: 'first'` is load-bearing: a never-handed-out reply has a NULL
-      // claimedAt, and Postgres sorts NULLS LAST for ASC by default — without
-      // it, brand-new replies would sort BEHIND everything that has already
-      // failed, which is the very starvation this is fixing, inverted.
-      //
-      // `createdAt` stays as the tie-break, so among rows never handed out (all
-      // NULL) the oldest still goes first — the original intent, preserved
-      // exactly where it was right.
+      // Keep existing pacing order for safely released replies. Never-claimed
+      // rows go first, followed by the least recently attempted reply.
       orderBy: [
         { post: { claimedAt: { sort: 'asc', nulls: 'first' } } },
         { createdAt: 'asc' },
@@ -2565,10 +2539,7 @@ export class EngageRepository {
     await (tx?.post ?? this._post.model.post).updateMany({
       // Re-check availability at write time: a concurrent claim of the same
       // candidate loses the race for that row, where the guard is a no-op.
-      where: { organizationId, id: { in: postIds }, state: 'QUEUE', sendIntentId: null,
-        deletedAt: null, releaseURL: null, publishDate: { lte: opts.now },
-        AND: [available, { OR: [{ executionProtocol: null }, { executionProtocol: 'LEGACY' }] },
-          { OR: [{ publishMethod: null }, { publishMethod: 'EXTENSION' }] }] },
+      where: { ...availablePost, organizationId, id: { in: postIds } },
       data: { releaseId: opts.leaseToken, claimedAt: opts.now },
     });
 

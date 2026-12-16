@@ -147,16 +147,11 @@ it.each([true,false])('Post Now changes account after a proven stop for both cla
  await f.executions.stop(auth,f.item.executionId,0,f.item.leaseToken,{eventId:'stopped-before-auth',permitHash:'',journalDigest:'a'.repeat(64),noPendingSubmit:true,lastPhase:'PREPARED',executorStoppedAt:sendNow.toISOString()});
  const evidence=structuredClone(f.db.rows('sendSegment')[0].result);
  expect(f.db.rows('post')[0].state).toBe('ERROR');
- expect(f.summary().allowedActions.selectAccount.allowed).toBe(native);
- if(native){
-  await f.rebind();
-  expect(f.db.rows('post')[0]).toMatchObject({state:'QUEUE',integrationId:'new-account',error:null});
-  expect(f.db.rows('sendSegment')[0].result).toEqual(evidence);
-  expect(f.db.rows('sendExecution')[0]).toMatchObject({status:'CANCELLED',integrationId:'account'});
- } else {
-  await expect(f.rebind()).resolves.toMatchObject({ state: 'QUEUE', integrationId: 'new-account' });
-  expect(f.db.rows('sendExecution')[0].status).toBe('FAILED_FINAL');
- }
+ expect(f.summary().allowedActions.selectAccount.allowed).toBe(true);
+ await f.rebind();
+ expect(f.db.rows('post')[0]).toMatchObject({state:'QUEUE',integrationId:'new-account',error:null});
+ expect(f.db.rows('sendSegment')[0].result).toEqual(evidence);
+ expect(f.db.rows('sendExecution')[0]).toMatchObject({status:'CANCELLED',integrationId:'account'});
 });
 it('an authorized attempt that stopped can change account through explicit Post Now',async()=>{
  const f=await fixture();await f.proof();
@@ -186,7 +181,7 @@ it.each(['invalid-proof','missing-native','authorized-history','unknown-history'
  if(kind==='missing-native')execution.context={};
  if(kind==='authorized-history')segment.authorizedAt=sendNow;
  if(kind==='unknown-history')segment.status='UNKNOWN';
- expect(f.summary().allowedActions.selectAccount.allowed).toBe(false);
+ expect(f.summary().allowedActions.selectAccount.allowed).toBe(kind === 'missing-native');
  if (kind === 'unknown-history') await expect(f.rebind()).rejects.toThrow();
  else await expect(f.rebind()).resolves.toMatchObject({ state: 'QUEUE', integrationId: 'new-account' });
 });
@@ -402,8 +397,10 @@ it('controlled full editor raw-request replay converts short links exactly once 
 });
 
 
-it.each(['now', 'draft'] as const)('retains OPTIONAL current-session routing after full original edit to %s', async type => {
+it.each(['now', 'draft'] as const)('preserves or holds an OPTIONAL unbound route on full original edit to %s', async type => {
  const f = await fixture();
+ Object.assign(f.db.rows('post')[0], { integrationId: null, accountSelectionMode: 'CURRENT_SESSION' });
+ Object.assign(f.db.rows('sendIntent')[0], { integrationId: null, canonicalAccountKey: null, target: null });
  f.policies.requiresPreselection.mockReturnValue(false);
  f.bindings.resolveForEnqueueInTransaction.mockResolvedValue(null as any);
  await f.service.editUnsentPost('org', 'user', {
@@ -412,7 +409,7 @@ it.each(['now', 'draft'] as const)('retains OPTIONAL current-session routing aft
  } as any, async (tx: any) => [await tx.post.update({where: {id: 'root'}, data: {content: 'edited', state: type === 'draft' ? 'DRAFT' : 'QUEUE'}})]);
  expect(f.db.rows('post')[0]).toMatchObject({integrationId: null,
   accountSelectionMode: type === 'draft' ? 'INHERIT' : 'CURRENT_SESSION',
-  accountResolution: type === 'draft' ? 'DRAFT' : 'AWAITING_CURRENT_ACTOR',
+  accountResolution: type === 'draft' ? 'PRESELECTION_REQUIRED' : 'AWAITING_CURRENT_ACTOR',
   bindingSource: type === 'draft' ? null : 'CURRENT_SESSION'});
  expect(f.db.rows('sendExecution')[0].status).toBe('CANCELLED');
  expect(f.db.rows('sendQuotaReservation')).toHaveLength(0);
@@ -422,12 +419,28 @@ it.each(['now', 'draft'] as const)('retains OPTIONAL current-session routing aft
 it('retains inherited Post selection when a full original request explicitly preserves inheritance', async () => {
  const f = await fixture();
  const root = f.db.rows('post')[0]; root.accountSelectionMode = 'INHERIT'; root.bindingSource = 'PROJECT'; root.bindingSourceRevision = 4;
+ f.db.seed('projectSendBinding', { organizationId: 'org', projectId: 'project', platform: 'x', action: 'POST', integrationId: 'account' });
  f.bindings.resolveForEnqueueInTransaction.mockResolvedValue({integrationId:'account',providerIdentifier:'x',bindingSource:'PROJECT',bindingRevision:4,canonicalAccountKey:'account-key',targetAccount:{id:'123',idNamespace:'x.rest_id',handle:'alice'}});
  await f.service.editUnsentPost('org', 'user', {requestId:'preserve-inherited-post',projectId:'project',type:'now',date:sendNow.toISOString(),posts:[{
   accountSelectionMode:'INHERIT',expectedRouteRevision:0,expectedContentRevision:1,value:[{id:'root',content:'saved content'}],
  }]} as any, async (tx:any) => [await tx.post.findUniqueOrThrow({where:{id:'root'}})]);
- expect(f.bindings.resolveForEnqueueInTransaction).toHaveBeenLastCalledWith(expect.anything(),'org','project','x','POST',undefined,false);
+ expect(f.bindings.resolveForEnqueueInTransaction).toHaveBeenLastCalledWith(expect.anything(),'org','project','x','POST','account',false);
  expect(f.db.rows('post')[0]).toMatchObject({id:'root',integrationId:'account',accountSelectionMode:'INHERIT',bindingSource:'PROJECT',bindingSourceRevision:4});
  expect(f.db.rows('sendExecution')[0].status).toBe('CANCELLED');
  expect(f.db.rows('sendIntent')).toHaveLength(1);
+});
+
+it('does not promote an inherited account to explicit when only the content changes', async () => {
+  const f = await fixture();
+  Object.assign(f.db.rows('post')[0], { accountSelectionMode: 'INHERIT', bindingSource: 'PROJECT',
+    bindingSourceRevision: 4, accountResolution: 'PRESELECTION_REQUIRED' });
+  f.bindings.resolveForEnqueueInTransaction.mockResolvedValue({ integrationId: 'account', providerIdentifier: 'x',
+    bindingSource: 'EXPLICIT', bindingRevision: null, canonicalAccountKey: 'account-key',
+    targetAccount: { id: '123', idNamespace: 'x.rest_id' } });
+  await f.service.editUnsentPost('org', 'user', { requestId: 'content-only', projectId: 'project', type: 'now',
+    date: sendNow.toISOString(), posts: [{ accountSelectionMode: 'INHERIT', expectedRouteRevision: 0, expectedContentRevision: 1,
+      value: [{ id: 'root', content: 'edited' }] }] } as any,
+    async (tx: any) => [await tx.post.findUniqueOrThrow({ where: { id: 'root' } })]);
+  expect(f.db.rows('post')[0]).toMatchObject({ integrationId: 'account', accountSelectionMode: 'INHERIT',
+    bindingSource: 'PROJECT', bindingSourceRevision: 4, accountResolution: 'PRESELECTION_REQUIRED' });
 });

@@ -29,7 +29,7 @@ After the upgrade, the business account, execution node, and right to send conte
 | Dimension | Before: local extension / logical single node | After: account binding / multi-node coordination |
 | --- | --- | --- |
 | Executor selection | The extension in the current browser or the browser that polled the task | The backend atomically grants a claim to a verified node matching the account |
-| Account source | Current extension session, page-local selection, and legacy Integration configuration | Explicit account → Project default → Organization default; only OPTIONAL permits first-node binding to the current actor |
+| Account source | Current extension session, page-local selection, and legacy Integration configuration | Explicit account → Project default → Organization default; OPTIONAL waits for a configured account before execution |
 | Accounts and nodes | Closely coupled in the business flow | The account is the business identity; the node is the execution location. One account can have multiple nodes |
 | Task uniqueness | Post/Reply states, legacy claims, and caller discipline | A SendIntent unique on `(organizationId, contentUnitId)`, shared across accounts, nodes, and channels |
 | Claim and permission | Claiming from the legacy queue allowed an attempt to call the platform | Claim only reserves execution ownership; each segment still needs preflight and a one-shot start permit |
@@ -113,7 +113,7 @@ flowchart LR
 2. The account must belong to the same Organization and have valid Project and POST/REPLY authorization.
 3. Claim is not permission to write to the platform. Only the first PENDING → AUTHORIZED transition for each segment returns a short-lived permit.
 4. Any CONFIRMED or UNKNOWN fact prevents resending the same content as a new task.
-5. An offline node affects availability, not the frozen account, and does not trigger fallback to another account.
+5. An offline node never causes fallback. The backend checks inherited targets against the effective default at claim, replay, first authorization and before transfer to Autonomous mode. A mismatch holds the original for account selection, including while a withdrawn original is an editable draft. Legacy browser reservations require a stop or review before any resend. Per-item explicit selections remain valid subject to the existing permissions and actor checks. See [claim and start](multi-node-sending-api-ownership.md#controlled-account-selection-at-claim-and-start).
 6. Mode changes do not delete tasks, clear uncertain outcomes, reset quotas, or transfer old executions to new nodes.
 
 ## 5. Calls Across the Three Repositories
@@ -524,7 +524,7 @@ or extension update is required for this fix. See the
 Exact retries of first CONTROLLED enqueue from an existing Post draft recover the
 original creation receipt before edit classification, retaining the root, thread
 group and intent. Later full edits continue using their separate durable receipts.
-OPTIONAL unbound queued edits remain available for verified current-session binding.
+OPTIONAL unbound queued edits wait for an explicit account or a verified session matching the effective default.
 
 Safe original Reply edits now follow the same transition as safe Post edits:
 original queued or proven preauthorization failure -> atomic native preparation

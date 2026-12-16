@@ -280,7 +280,6 @@ describe('manual failure persistence', () => {
     await repo.closeManuallyFailedReply('org-1', 'r1', 'Stop retrying.');
     const due = await repo.claimDueEngageReplies('org-1', 'proj-1', 'devto', {
       limit: 1, leaseToken: 'next-day', now: new Date('2026-10-09T00:00:00Z'),
-      leaseCutoff: new Date('2026-10-08T23:30:00Z'),
     });
     expect(due).toEqual([]);
   });
@@ -290,7 +289,6 @@ describe('manual failure persistence', () => {
     await repo.recordReplyAttemptFailure('org-1', 'r1', 'Temporarily signed out.');
     const due = await repo.claimDueEngageReplies('org-1', 'proj-1', 'devto', {
       limit: 1, leaseToken: 'next-day', now: new Date('2026-10-09T00:00:00Z'),
-      leaseCutoff: new Date('2026-10-08T23:30:00Z'),
     });
     expect(due).toHaveLength(1);
     expect(due[0].id).toBe('r1');

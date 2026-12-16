@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
 import { PostsRepository } from '../posts.repository';
+import { memorySendDatabase } from '../../../../extension/__tests__/support/memory-send-database';
 
 // The extension publish-due query and the DRAFT->QUEUE schedule write are the
 // DB-side of the "QUEUE state is the single source of truth" refactor. These
@@ -101,10 +102,43 @@ describe('getDueExtensionPublishPosts', () => {
   });
 });
 
+describe('legacy browser dispatch safety', () => {
+  function singleAccountQueue(accountResolution: string | null) {
+    const db = memorySendDatabase();
+    const now = new Date('2026-12-14T00:01:00Z');
+    db.seed('post', {
+      id: 'original', organizationId: 'org', state: 'QUEUE',
+      publishMethod: 'EXTENSION', executionProtocol: 'LEGACY',
+      parentPostId: null, intervalInDays: null, publishDate: now,
+      source: 'web', providerIdentifier: 'x', sendIntentId: null,
+      accountResolution, releaseId: null, claimedAt: null,
+    });
+    const repo = createRepo(db.post);
+    const claim = (token: string, at: Date) => repo.claimDueExtensionPublishPosts(
+      'org', ['x'], at, 1, token,
+    );
+    return { db, now, claim };
+  }
+
+  it('does not hand a historically transferred post awaiting account selection to an older plugin', async () => {
+    const { db, now, claim } = singleAccountQueue('PRESELECTION_REQUIRED');
+    await expect(claim('old-plugin', now)).resolves.toEqual([]);
+    expect(db.rows('post')[0].releaseId).toBeNull();
+  });
+
+  it('hands out a normal task once and retains its original claim after expiry without stop evidence', async () => {
+    const { db, now, claim } = singleAccountQueue(null);
+    await expect(claim('client-a', now)).resolves.toMatchObject([{ id: 'original' }]);
+    await expect(claim('client-b', new Date(+now + 60_000))).resolves.toEqual([]);
+    await expect(claim('client-b', new Date(+now + 11 * 60_000))).resolves.toEqual([]);
+    expect(db.rows('post')[0]).toMatchObject({ releaseId: 'client-a', claimedAt: now });
+    expect(db.rows('sendMutationReceipt')).toHaveLength(0);
+  });
+});
+
 describe('claimDueExtensionPublishPosts (lease)', () => {
   it('leases due+available candidates with our token, then returns only rows we won', async () => {
     const now = new Date('2026-07-27T00:10:00.000Z');
-    const cutoff = new Date('2026-07-27T00:00:00.000Z');
     const findMany = vi
       .fn()
       // Priority subset is empty; ordinary candidates retain their database order.
@@ -120,15 +154,12 @@ describe('claimDueExtensionPublishPosts (lease)', () => {
       ['hackernews'],
       now,
       10,
-      'ext_token_123',
-      cutoff
+      'ext_token_123'
     );
 
     // Candidate scan filters due (via the shared where) AND lease-availability.
     const candidateWhere = findMany.mock.calls[0][0].where;
-    expect(candidateWhere.AND[1]).toEqual({
-      OR: [{ releaseId: null }, { claimedAt: { lte: cutoff } }],
-    });
+    expect(candidateWhere.AND[1]).toEqual({ releaseId: null });
 
     // The claim write stamps our token + claimedAt, guarded by availability so a
     // racing puller can't steal an already-leased row.
@@ -164,7 +195,7 @@ describe('claimDueExtensionPublishPosts (lease)', () => {
       findFirst: vi.fn(async ({ where }: any) => where.id === 'reddit' ? reddit : x) },
       sendMutationReceipt: { findMany: vi.fn(async () => []) } };
     const result = await createRepo({}).claimDueExtensionPublishPosts('org-1', ['reddit', 'x'], now, 1,
-      'lease', new Date('2026-07-27T00:00:00Z'), [], tx);
+      'lease', [], tx);
     expect(result).toEqual([x]);
     expect(JSON.parse(updateMany.mock.calls[0][0].data.settings).redditTargetPending.reason).toBe('flair-pending');
     expect(updateMany.mock.calls[1][0].data).toEqual({ releaseId: 'lease', claimedAt: now });
@@ -187,7 +218,7 @@ describe('claimDueExtensionPublishPosts (lease)', () => {
       findFirst: vi.fn(async ({ where }: any) => where.id === 'reddit' ? reddit : x) },
       sendMutationReceipt: { findMany: vi.fn(async () => []) } };
     expect(await createRepo({}).claimDueExtensionPublishPosts('org-1', ['reddit', 'x'], now, 1,
-      'new-lease', new Date('2026-07-27T00:00:00Z'), [], tx)).toEqual([x]);
+      'new-lease', [], tx)).toEqual([x]);
     expect(updateMany).toHaveBeenCalledTimes(1);
     expect(updateMany.mock.calls[0][0].where.AND).toContainEqual({ id: 'x' });
   });
@@ -213,7 +244,7 @@ describe('claimDueExtensionPublishPosts (lease)', () => {
     const tx: any = { post: { findMany, findFirst: vi.fn(async ({ where }: any) => posts.get(where.id)),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }) }, sendMutationReceipt: { findMany: vi.fn(async () => []) } };
     expect(await createRepo({}).claimDueExtensionPublishPosts('org-1', ['reddit', 'x'], now, 1,
-      'lease', new Date('2026-07-27T00:00:00Z'), [], tx)).toEqual([x]);
+      'lease', [], tx)).toEqual([x]);
     expect(findMany.mock.calls[30][0].where.AND).toContainEqual({ OR: [
       { providerIdentifier: { not: 'reddit' } },
       { providerIdentifier: null, integration: { providerIdentifier: { not: 'reddit' } } },
@@ -231,8 +262,7 @@ describe('claimDueExtensionPublishPosts (lease)', () => {
       [],
       new Date(),
       10,
-      'ext_token',
-      new Date()
+      'ext_token'
     );
 
     expect(res).toEqual([]);
@@ -566,7 +596,6 @@ describe('createOrUpdatePost — Post.title persistence', () => {
 // across the three windows a client needs to tell apart.
 describe('countDueExtensionPublishPosts', () => {
   const NOW = new Date('2030-01-01T12:00:00.000Z');
-  const CUTOFF = new Date('2030-01-01T11:50:00.000Z');
 
   function countingRepo() {
     const count = vi.fn().mockResolvedValue(0);
@@ -578,7 +607,7 @@ describe('countDueExtensionPublishPosts', () => {
   it('never writes — no claim, no lease stamp', async () => {
     const { repo, count, updateMany, findMany } = countingRepo();
 
-    await repo.countDueExtensionPublishPosts('org-1', ['hackernews'], NOW, CUTOFF);
+    await repo.countDueExtensionPublishPosts('org-1', ['hackernews'], NOW);
 
     expect(count).toHaveBeenCalledTimes(3);
     // A single updateMany here would hand the backlog to whoever asked how big
@@ -590,35 +619,26 @@ describe('countDueExtensionPublishPosts', () => {
   it('counts dueNow as due AND claimable, the same predicate the claim uses', async () => {
     const { repo, count } = countingRepo();
 
-    await repo.countDueExtensionPublishPosts('org-1', ['hackernews'], NOW, CUTOFF);
+    await repo.countDueExtensionPublishPosts('org-1', ['hackernews'], NOW);
 
-    const [due, available] = count.mock.calls[0][0].where.AND;
-    expect(due.publishDate).toEqual({ lte: NOW });
-    expect(due.state).toBe('QUEUE');
-    expect(available).toEqual({
-      OR: [{ releaseId: null }, { claimedAt: { lte: CUTOFF } }],
+    expect(count.mock.calls[0][0].where).toMatchObject({
+      publishDate: { lte: NOW }, state: 'QUEUE', releaseId: null,
     });
   });
 
-  it('spells the leased predicate out instead of negating availability', async () => {
+  it('counts outstanding claims even if they are old or have no timestamp', async () => {
     const { repo, count } = countingRepo();
 
-    await repo.countDueExtensionPublishPosts('org-1', ['hackernews'], NOW, CUTOFF);
+    await repo.countDueExtensionPublishPosts('org-1', ['hackernews'], NOW);
 
-    const and = count.mock.calls[1][0].where.AND;
-    expect(and[1]).toEqual({ releaseId: { not: null } });
-    // `NOT: available` would drop a row with a releaseId and a null claimedAt
-    // from BOTH counts — SQL three-valued logic makes it match neither side.
-    expect(and[2]).toEqual({
-      OR: [{ claimedAt: null }, { claimedAt: { gt: CUTOFF } }],
-    });
-    expect(count.mock.calls[1][0].where).not.toHaveProperty('NOT');
+    expect(count.mock.calls[1][0].where).toMatchObject({ releaseId: { not: null } });
+    expect(JSON.stringify(count.mock.calls[1][0].where)).not.toContain('claimedAt');
   });
 
   it('counts scheduledAhead with the due half’s rules but the opposite window', async () => {
     const { repo, count } = countingRepo();
 
-    await repo.countDueExtensionPublishPosts('org-1', ['hackernews'], NOW, CUTOFF);
+    await repo.countDueExtensionPublishPosts('org-1', ['hackernews'], NOW);
 
     const where = count.mock.calls[2][0].where;
     expect(where.publishDate).toEqual({ gt: NOW });
@@ -649,7 +669,7 @@ describe('countDueExtensionPublishPosts', () => {
     const repo = createRepo({ count, updateMany: vi.fn(), findMany: vi.fn() });
 
     await expect(
-      repo.countDueExtensionPublishPosts('org-1', [], NOW, CUTOFF)
+      repo.countDueExtensionPublishPosts('org-1', [], NOW)
     ).resolves.toEqual({ dueNow: 2, leased: 1, scheduledAhead: 7 });
   });
 });
@@ -661,7 +681,7 @@ describe('countDueExtensionPublishPosts', () => {
 it('orders priority requests FIFO before ordinary due roots before limiting', async () => {
   const findMany = vi.fn().mockResolvedValue([]);
   const repo = createRepo({ findMany });
-  await repo.claimDueExtensionPublishPosts('org', ['x'], new Date(), 1, 'lease', new Date());
+  await repo.claimDueExtensionPublishPosts('org', ['x'], new Date(), 1, 'lease');
   expect(findMany.mock.calls[0][0].take).toBe(100);
   expect(findMany.mock.calls[0][0].where.AND).toContainEqual({sendTarget:{path:['dispatch','mode'],equals:'now'}});
   expect(findMany.mock.calls[1][0].take).toBe(1);

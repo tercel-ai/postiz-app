@@ -128,7 +128,7 @@ it('parks an unclaimed Reddit Plan post and reserves an independent X post', asy
     settings: JSON.stringify({ subreddit: [{ value: { subreddit: 'test', title: 'Title', type: 'self' } }] }) });
   const intent = f.db.rows('sendIntent').find(row => row.rootPostId === post.id);
   Object.assign(intent, { platform: 'reddit', integrationId: 'reddit-account', canonicalAccountKey: 'reddit-key',
-    target: { id: 't2_abc', idNamespace: 'reddit.user_id' } });
+    context: { ...intent.context, explicitAccountSelection: 'reddit-account' }, target: { id: 't2_abc', idNamespace: 'reddit.user_id' } });
   f.db.seed('integration', { id: 'reddit-account', organizationId: 'org', providerIdentifier: 'reddit',
     internalId: 't2_abc', identityNamespace: 'reddit.user_id', disabled: false, deletedAt: null });
   f.db.seed('integrationProject', { id: 'reddit-rel', organizationId: 'org', projectId: 'project',
@@ -883,12 +883,12 @@ it('eventually reaches eligible ordinary work after bounded scans of blocked urg
 it('keeps priority receipts idempotent and recovers an expired lease without duplicating its intent', async () => {
  const f=fixture(); await f.create('urgent');
  f.db.rows('post')[0].sendTarget=withPublishNowRequestedAt(f.db.rows('post')[0].sendTarget,sendNow);
- const first=(await f.claim('first')).items[0];
- expect((await f.claim('first')).items[0]?.executionId).toBe(first.executionId);
+ const first=(await f.executions.claim(auth, { requestId: 'first', action: 'POST', authorizationMode: 'NATIVE_FLOW_V1' })).items[0];
+ expect((await f.executions.claim(auth, { requestId: 'first', action: 'POST', authorizationMode: 'NATIVE_FLOW_V1' })).items[0]?.executionId).toBe(first.executionId);
  expect((await f.claim('active')).items).toEqual([]);
  vi.setSystemTime(new Date(sendNow.getTime()+120001));
- expect(await f.claim('first')).toMatchObject({items:[],reason:'REPLAYED_EXECUTION_UNAVAILABLE'});
- const next=(await f.claim('replacement')).items[0];
+ expect(await f.executions.claim(auth, { requestId: 'first', action: 'POST', authorizationMode: 'NATIVE_FLOW_V1' })).toMatchObject({items:[],reason:'REPLAYED_EXECUTION_UNAVAILABLE'});
+ const next=(await f.executions.claim(auth, { requestId: 'replacement', action: 'POST', authorizationMode: 'NATIVE_FLOW_V1' })).items[0];
  expect(next.executionId).not.toBe(first.executionId);
  expect(f.db.rows('sendIntent')).toHaveLength(1);
  expect(f.db.rows('sendExecution')[0].status).toBe('EXPIRED');
@@ -914,7 +914,7 @@ it('continues past a rate-limited urgent platform to eligible urgent work on ano
  for(const row of f.db.rows('post')) row.sendTarget=withPublishNowRequestedAt(row.sendTarget,sendNow);
  const post=f.db.rows('post')[1],intent=f.db.rows('sendIntent')[1];
  Object.assign(post,{providerIdentifier:'linkedin',integrationId:'linkedin-account'});
- Object.assign(intent,{platform:'linkedin',integrationId:'linkedin-account',canonicalAccountKey:'linkedin-key',target:{id:'member',idNamespace:'linkedin.member_id'}});
+ Object.assign(intent,{platform:'linkedin',integrationId:'linkedin-account',canonicalAccountKey:'linkedin-key',context:{...intent.context,explicitAccountSelection:'linkedin-account'},target:{id:'member',idNamespace:'linkedin.member_id'}});
  f.db.seed('integration',{...f.db.rows('integration')[0],id:'linkedin-account',providerIdentifier:'linkedin',internalId:'member',identityNamespace:'linkedin.member_id'});
  f.db.seed('integrationProject',{organizationId:'org',projectId:'project',integrationId:'linkedin-account',disabled:false});
  f.db.seed('accountWriteState',{organizationId:'org',integrationId:'linkedin-account',canonicalAccountKey:'linkedin-key',rolloutReady:true});
@@ -1150,6 +1150,7 @@ it('checks OPTIONAL admission against the verified actor without binding an exha
  const f=fixture();await f.create();
  Object.assign(f.db.rows('post')[0],{integrationId:null,accountSelectionMode:'CURRENT_SESSION',accountResolution:'AWAITING_CURRENT_ACTOR'});
  Object.assign(f.db.rows('sendIntent')[0],{integrationId:null,canonicalAccountKey:null,target:null});
+ f.db.seed('projectSendBinding',{organizationId:'org',projectId:'project',platform:'x',action:'POST',integrationId:'account'});
  const base={scope:'ACCOUNT',dimension:'PLATFORM_WRITES',limit:1,units:1,windowStart:new Date('2026-10-15T00:00:00Z'),windowEnd:new Date('2026-10-16T00:00:00Z'),timezone:'UTC',policyVersion:'current'};
  f.quotas.resolve.mockImplementation(async(_tx,intent)=>({gapMs:0,budgets:[{...base,key:`actor-${intent.canonicalAccountKey}`,accountKey:intent.canonicalAccountKey!}]}));
  f.db.seed('sendQuotaBucket',{...base,id:'actor-account-key',organizationId:'org',confirmedUnits:1});
@@ -1175,7 +1176,7 @@ it('continues scanning another account when the first account has no quota left'
  f.db.seed('accountWriteState',{id:'other-key',organizationId:'org',canonicalAccountKey:'other-key',integrationId:'other',rolloutReady:true,activeExecutionId:null});
  f.db.seed('extensionNodeSession',{...f.db.rows('extensionNodeSession')[0],id:'other-session',integrationId:'other',accountIdentity:{id:'456',namespace:'x.rest_id'}});
  Object.assign(f.db.rows('post')[1],{integrationId:'other',publishDate:new Date(+sendNow+1)});
- Object.assign(f.db.rows('sendIntent')[1],{integrationId:'other',canonicalAccountKey:'other-key',target:{id:'456',idNamespace:'x.rest_id'}});
+ Object.assign(f.db.rows('sendIntent')[1],{integrationId:'other',context:{explicitAccountSelection:'other'},canonicalAccountKey:'other-key',target:{id:'456',idNamespace:'x.rest_id'}});
  f.quotas.resolve.mockImplementation(async(_tx,intent)=>({gapMs:0,budgets:[{key:`quota-${intent.canonicalAccountKey}`,scope:'ACCOUNT',dimension:'PLATFORM_WRITES',limit:1,units:1,
   windowStart:new Date('2026-10-15T00:00:00Z'),windowEnd:new Date('2026-10-16T00:00:00Z'),timezone:'UTC',policyVersion:'current',accountKey:intent.canonicalAccountKey!}]}));
  f.db.seed('sendQuotaBucket',{id:'quota-account-key',organizationId:'org',windowStart:new Date('2026-10-15T00:00:00Z'),windowEnd:new Date('2026-10-16T00:00:00Z'),confirmedUnits:1});

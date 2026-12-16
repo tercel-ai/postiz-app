@@ -46,6 +46,48 @@ existing report contract and can still synchronize handles. The optional flag
 is compatible with older servers. The account keeps its ID and bindings, and
 `sending-context` returns the stored fields through its existing contract.
 
+## Controlled account selection at claim and start
+
+This rule supersedes first-available-browser selection for OPTIONAL work.
+The existing claim, publish-due and reply-due endpoints use the same decision for
+manual, automated, priority and targeted work. A verified session alone cannot
+supply an account. An unbound original waits for an explicit selection or a
+matching project or organization default for its platform and action. A configured
+but unavailable project account blocks fallback. The preselection barrier still applies.
+
+For an inherited target that differs from the effective default, the claim returns
+no payload for that item, including on replay. The original keeps its account and
+intent. The business summary can return `timing.reason=SEND_BINDING_RECONFIRMATION_REQUIRED`
+without marking a failure or disabling a safe `allowedActions.selectAccount`.
+Saving a changed effective default records the existing `PRESELECTION_REQUIRED`
+marker on affected bound inherited queue items and originals kept as editable
+drafts in the same transaction. Restoring that default, requeueing the draft
+and replaying earlier claims cannot release the hold. Explicit routes require
+recorded evidence for the selected account, or a selection receipt that matches
+the account and route revision on the same intent. Generic creation and Reply
+queue receipts retain their idempotency role. They do not prove account choice.
+Legacy adoption retains the old target and requires selection before execution.
+Switching to autonomous mode rechecks the same selection rules before transferring
+a bound route. It records previously undetected mismatches and keeps the original
+intent in the controlled drain. The autonomous browser-write endpoint refuses
+authorization for an original still bound to Controlled mode or a previously transferred original with a retained hold. Use the existing revision-checked original edit
+or explicit Post Now account selection operation. An expired browser reservation without native authorization cannot be reclaimed
+or changed on lease expiry. The original must report a verified stop or settle
+through the existing review path where eligible. For a single-segment attempt,
+an authenticated no-permit stop permits explicit account reselection while
+retaining its original evidence. Native reservations still use the existing
+pre-permit protection and expiry path.
+Unbound work retains `ACCOUNT_BINDING_REQUIRED`. Changing only the date or text
+does not constitute an explicit selection.
+
+Before the first permit the server checks the route again. A pristine native
+reservation can be cancelled using existing account-change evidence, with
+`granted=false` and the intent back in QUEUED. Existing permits, exposed drafts,
+confirmed segments and unresolved evidence retain their original protections.
+No API shape or schema changes. Deploy all backend instances first, then update
+the extension to hide unbound and mismatched previews. Older extensions are
+subject to the same server checks. No history rewrite or automatic replay.
+
 ## Integration catalog and account connection
 
 - New OAuth starts, callbacks and pending page selection must be allowed by
@@ -568,7 +610,7 @@ It accepts existing content/generation-input/date fields plus `requestId`,
 The stable request and both expected revisions are required for an existing intent.
 Omitting account selection retains the original account and selection provenance;
 `null` requests inheritance/default resolution. An unresolved OPTIONAL account uses
-`CURRENT_SESSION` and `AWAITING_CURRENT_ACTOR` until verified first-claim binding.
+`CURRENT_SESSION` and `AWAITING_CURRENT_ACTOR` until a configured default matches a verified claimant or the user explicitly chooses an account.
 Omitting `scheduledAt` retains the schedule; a future ISO value schedules, and
 `scheduledAt:null` requests server-now only on this versioned controlled edit.
 Legacy null-date requests remain invalid. Exact acknowledged future-date retries
@@ -876,6 +918,10 @@ ledger entry. The extension can resubmit a confirmed receipt through
 **Check status** after a callback failure. Manual links still use the existing
 published-reply metadata endpoint. A concurrent receipt replay preserves a link
 saved by another request.
+
+### Single account due responses and browser authorization
+
+The legacy branches of `POST /posts/publish-due` and `POST /engage/reply-due` omit tasks awaiting account reselection, including previously handed-over rows. The guarded claim only accepts a null `releaseId`. An outstanding claim stays attached to the original task after its time window; the Post backlog includes unresolved due claims in `leased`. Existing settlement and reviewed recovery own release of the exact claim. A due response is separate from the one-shot browser-write authorization used by current clients. Concurrent authorizations are checked against the original saved Post, including when a Reply supplies its sent-reply ID. Response shapes and database schema are unchanged.
 
 ## Browser publication receipts
 

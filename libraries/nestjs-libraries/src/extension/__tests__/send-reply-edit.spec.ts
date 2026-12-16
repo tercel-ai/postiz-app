@@ -76,7 +76,7 @@ it.each([true, false])('serializes controlled Reply editing with authorization (
   expect(edited && f.db.rows('sendSegment')[0].status === 'AUTHORIZED').toBe(false);
   expect(edited || f.db.rows('sendSegment')[0].status === 'AUTHORIZED').toBe(true);
 });
-it('keeps an inherited OPTIONAL unbound Reply discoverable by its next verified current session', async () => {
+it('keeps an inherited OPTIONAL unbound Reply queued for a configured account', async () => {
   const f = await fixture(true, false); f.bindings.resolveForEnqueueInTransaction.mockResolvedValue(null as any); f.policies.requiresPreselection.mockReturnValue(false);
   await f.edit({ ...f.body, integrationId: null });
   expect(f.db.rows('post')[0]).toMatchObject({ integrationId: null, accountSelectionMode: 'CURRENT_SESSION', accountResolution: 'AWAITING_CURRENT_ACTOR' });

@@ -1,3 +1,4 @@
+import { controlledAccountSelectionBlockIn } from './send-binding.service';
 import { readLocalVideoPostsIn, releaseUnreferencedLocalVideosIn } from './local-video-release';
 import { claimControlledSend } from './send-claim';
 import { hashSecret, sessionActorKey } from './extension-node.protocol';
@@ -309,6 +310,11 @@ export class SendExecutionService {
         throw new ConflictException('SEND_DRAFT_EXPOSURE_UNSAFE');
       if (await tx.sendSegment.count({ where: { executionId: id, segmentIndex: { lt: index }, status: { not: 'CONFIRMED' } } }))
         throw new ConflictException('PREVIOUS_SEGMENT_NOT_CONFIRMED');
+      if (index === 0) {
+        const root = await tx.post.findUniqueOrThrow({ where: { id: intent.rootPostId } });
+        const block = await controlledAccountSelectionBlockIn(tx, intent, root);
+        if (block) throw new ConflictException(block);
+      }
       const timing = await this.sends.preparationTimingIn(tx, intent, account, index, now);
       if (timing.notBefore && timing.notBefore > now)
         throw new ConflictException('ACCOUNT_SEND_INTERVAL_REQUIRED');

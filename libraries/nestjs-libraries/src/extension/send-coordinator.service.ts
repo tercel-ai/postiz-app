@@ -33,7 +33,7 @@ import {
   AiseeNotificationEvent,
 } from '@gitroom/nestjs-libraries/notifications/aisee-notification.client';
 import { capitalize } from 'lodash';
-import { SendBindingService } from './send-binding.service';
+import { controlledAccountSelectionBlockIn, requireControlledAccountSelectionIn, SendBindingService } from './send-binding.service';
 import { SendPolicyService } from './send-policy.service';
 import { SendQuotaService } from './send-quota.service';
 import type { LegacyPostRetryReviewDto } from '../dtos/posts/schedule-posts.dto';
@@ -271,7 +271,13 @@ export class SendCoordinatorService {
         }
         queuedReplyEnqueue = { allowed: reason === null, reason };
       }
-      const summary = sendBusinessSummary(root, intent, executions, segments, blockCode, modeState.mode === 'CONTROLLED', continuing, queuedReplyEnqueue);
+      const accountBlock = intent && (intent.integrationId || root.accountResolution === 'PRESELECTION_REQUIRED') &&
+          ['QUEUED', 'RESERVED'].includes(intent.status) &&
+          root.publishMethod === 'EXTENSION' && !intent.hasConfirmedSegments
+        ? await controlledAccountSelectionBlockIn(tx, intent, root) : null;
+      const heldRoot = accountBlock === 'SEND_BINDING_RECONFIRMATION_REQUIRED'
+        ? { ...root, accountResolution: 'PRESELECTION_REQUIRED' } : root;
+      const summary = sendBusinessSummary(heldRoot, intent, executions, segments, blockCode, modeState.mode === 'CONTROLLED', continuing, queuedReplyEnqueue);
       const legacyRetryRevision = !blockCode && modeState.mode === 'CONTROLLED'
         ? await this.legacyPostRetryRevision(tx, root) : null;
       if (legacyRetryRevision) summary.allowedActions.retry.reason = 'LEGACY_POST_RETRY_REVIEW_REQUIRED';
@@ -279,6 +285,9 @@ export class SendCoordinatorService {
       let nextSendNotBefore: Date | null = null;
       let blockingExecutionId: string | null = null;
       let reason: string | null = blockCode ?? (summary.paused ? 'ACCOUNT_BINDINGS_NOT_ENABLED' : null);
+      reason ??= accountBlock;
+      if (!reason && intent && ['QUEUED', 'RESERVED'].includes(intent.status) && await this.legacyStopRequiredIn(tx, intent, serverNow))
+        reason = 'SEND_RECONCILIATION_REQUIRED';
       const localVideo = localOpfsVideo(root.image);
       if (!reason && localVideo && intent?.status === 'QUEUED' && (!root.publishDate || root.publishDate <= serverNow)) {
         const owner = await tx.extensionNode.findFirst({
@@ -488,6 +497,18 @@ export class SendCoordinatorService {
     return (await this.preparationTimingIn(tx, intent, account, index, now)).notBefore;
   }
 
+  private async legacyStopRequiredIn(tx: Prisma.TransactionClient, intent: SendIntent, now: Date) {
+    const attempts = await tx.sendExecution.findMany({ where: {
+      organizationId: intent.organizationId, sendIntentId: intent.id, kind: 'EXTENSION',
+      OR: [
+        { status: 'EXPIRED' },
+        ...(intent.activeExecutionId ? [{ id: intent.activeExecutionId, status: 'RESERVED', leaseExpiresAt: { lte: now } }] : []),
+      ],
+    }, select: { context: true } });
+    return attempts.some(attempt =>
+      (attempt.context as { authorizationMode?: string } | null)?.authorizationMode !== 'NATIVE_FLOW_V1');
+  }
+
   async claimabilityReasonIn(
     tx: Prisma.TransactionClient,
     org: string,
@@ -503,10 +524,15 @@ export class SendCoordinatorService {
     if (intent.routeRevision !== post.routeRevision || intent.contentRevision !== post.contentRevision) return 'SEND_INTENT_REVISION_MISMATCH';
     if (!['QUEUED', 'RESERVED'].includes(intent.status)) return 'SEND_INTENT_NOT_QUEUED';
     if (intent.hasConfirmedSegments) return 'SEND_INTENT_ALREADY_PARTIALLY_CONFIRMED';
+    if (await this.legacyStopRequiredIn(tx, intent, now)) return 'SEND_RECONCILIATION_REQUIRED';
     const planBlock = action === 'POST' && post.operationPlanId ? redditPlanScheduleBlock(post) : undefined;
     if (planBlock) return planBlock;
     if (action === 'REPLY' && await this.replyAlreadyPublishedIn(tx, post)) return 'CONTENT_ALREADY_SUBMITTED';
     if (!session.integrationId || session.verificationStatus !== 'VERIFIED') return 'SESSION_NOT_VERIFIED_OR_EXPIRED';
+    const block = await controlledAccountSelectionBlockIn(tx, intent, post, session.integrationId);
+    if (block === 'SEND_BINDING_RECONFIRMATION_REQUIRED' && post.accountResolution !== 'PRESELECTION_REQUIRED')
+      await requireControlledAccountSelectionIn(tx, intent);
+    if (block) return block;
     const owner = (intent.policySnapshot as { policyOwnerUserId?: string }).policyOwnerUserId;
     const member = owner ? await tx.userOrganization.findUnique({
       where: { userId_organizationId: { userId: owner, organizationId: org } },
@@ -677,6 +703,8 @@ export class SendCoordinatorService {
           intent.routeRevision !== expectedRouteRevision || intent.contentRevision !== expectedContentRevision)
         reject('SEND_CONTENT_REVISION_CONFLICT');
       assertControlledLocalVideoPost(posts);
+      if (!selection && publishNow && await controlledAccountSelectionBlockIn(tx, intent, root) === 'SEND_BINDING_RECONFIRMATION_REQUIRED')
+        reject('SEND_BINDING_RECONFIRMATION_REQUIRED');
       if (!selection && (await tx.sendExecution.count({ where: { organizationId: org, sendIntentId: intent.id,
         status: { notIn: ['FAILED_FINAL', 'CANCELLED', 'EXPIRED'] } } }) ||
           await tx.sendSegment.count({ where: { organizationId: org, execution: { sendIntentId: intent.id }, status: { not: 'NOT_SUBMITTED' } } })))
@@ -687,6 +715,8 @@ export class SendCoordinatorService {
       let revocable: SendExecution[] = [];
       let supersededExecutionId: string | undefined;
       if (selection) {
+        if (await controlledAccountSelectionBlockIn(tx, intent, root) === 'SEND_BINDING_RECONFIRMATION_REQUIRED')
+          root.accountResolution = 'PRESELECTION_REQUIRED';
         if (intent.platform === 'reddit' &&
             typeof (intent.context as any)?.redditFlairSelectionExecutionId === 'string')
           reject('REDDIT_FLAIR_OPTIONS_CHANGED');
@@ -720,7 +750,7 @@ export class SendCoordinatorService {
       const revision = root.routeRevision + (route ? 1 : 0);
       await this.revokePreparationsIn(tx, org, revocable, requestedAt!, selection?.requestId ?? '', revision);
       const saved = await tx.sendIntent.updateMany({ where: { id: intent.id, organizationId: org, revision: intent.revision, activeExecutionId: intent.activeExecutionId, status: intent.status, fencingVersion: intent.fencingVersion },
-        data: { ...(selection ? { activeExecutionId: null, status: 'QUEUED', ...(revocable.length || supersededExecutionId ? { fencingVersion: { increment: 1 } } : {}) } : {}), revision: { increment: 1 }, context: sendJson({ ...(intent.context as Record<string, unknown> | null), manualPostNow: publishNow }),
+        data: { ...(selection ? { activeExecutionId: null, status: 'QUEUED', ...(revocable.length || supersededExecutionId ? { fencingVersion: { increment: 1 } } : {}) } : {}), revision: { increment: 1 }, context: sendJson({ ...(intent.context as Record<string, unknown> | null), manualPostNow: publishNow, ...(route ? { explicitAccountSelection: route!.integrationId } : {}) }),
           ...(route ? { integrationId: route.integrationId, canonicalAccountKey: route.canonicalAccountKey, target: sendJson(route.targetAccount), routeRevision: revision,
             policySnapshot: sendJson(await this.policies.snapshotInTransaction(tx, user)) } : {}) } });
       if (saved.count !== 1) reject('SEND_INTENT_CHANGED');
@@ -856,6 +886,8 @@ export class SendCoordinatorService {
       const intent = root.sendIntentId ? await tx.sendIntent.findFirst({ where: { id: root.sendIntentId, organizationId: org, rootPostId: root.id, projectId: scope.projectId } }) : null;
       const executions = intent ? await tx.sendExecution.findMany({ where: { organizationId: org, sendIntentId: intent.id } }) : [];
       const segments = executions.length ? await tx.sendSegment.findMany({ where: { organizationId: org, executionId: { in: executions.map(e => e.id) } } }) : [];
+      if (root && intent && await controlledAccountSelectionBlockIn(tx, intent, root) === 'SEND_BINDING_RECONFIRMATION_REQUIRED')
+        root.accountResolution = 'PRESELECTION_REQUIRED';
       if (posts.length !== 1 || root.source !== 'engage' || root.projectId !== scope.projectId || !intent ||
           !canEditUnsentReply(root, intent, executions, segments) ||
           root.routeRevision !== body.expectedRouteRevision || root.contentRevision !== body.expectedContentRevision)
@@ -867,13 +899,17 @@ export class SendCoordinatorService {
         return payload.length !== 1 || payload[0]?.id !== root.id || payload[0]?.contentHash !== postSendHash(root);
       }) || revocable.length && await tx.sendQuotaReservation.count({ where: { organizationId: org, executionId: { in: revocable.map(e => e.id) } } }))
         reject('SEND_EDIT_UNSAFE');
-      const selected = body.integrationId === null ? undefined : body.integrationId ?? root.integrationId ?? undefined;
+      const keepHeldAccount = root.accountResolution === 'PRESELECTION_REQUIRED' && body.integrationId == null;
+      if (keepHeldAccount && !root.integrationId) reject('SEND_BINDING_RECONFIRMATION_REQUIRED');
+      const selected = body.integrationId === null && !keepHeldAccount ? undefined : body.integrationId ?? root.integrationId ?? undefined;
       const allowUnbound = !this.policies.requiresPreselection(intent.policySnapshot as any, await this.policies.lockSystemInTransaction(tx));
       const route = await this.bindings.resolveForEnqueueInTransaction(tx, org, root.projectId!, intent.platform, 'REPLY', selected, allowUnbound);
       if ((!route && !allowUnbound) || selected && route?.integrationId !== selected) reject('SEND_BINDING_REQUIRED');
       if (root.providerIdentifier === 'linkedin-page' && route?.providerIdentifier !== 'linkedin-page') reject('LINKEDIN_COMPANY_ACCOUNT_REQUIRED');
       if (route) await this.enrollAccountIn(tx, org, route.integrationId, route.canonicalAccountKey);
-      const retainSelection = body.integrationId === undefined && route?.integrationId === root.integrationId;
+      const retainSelection = (body.integrationId === undefined || keepHeldAccount) &&
+        (route?.integrationId ?? null) === root.integrationId;
+      const selectionHold = retainSelection && root.integrationId && await controlledAccountSelectionBlockIn(tx, intent, root);
       const routeRevision = root.routeRevision + 1, contentRevision = root.contentRevision + 1;
       await this.revokePreparationsIn(tx, org, revocable, requestedAt, body.requestId!, routeRevision);
       const target = body.scheduledAt === undefined ? preserveDispatchTarget(root.sendTarget, route?.targetAccount) : withPublishNowRequestedAt(route?.targetAccount, null);
@@ -884,7 +920,8 @@ export class SendCoordinatorService {
         state: 'QUEUE', error: null, routeRevision, contentRevision,
         integrationId: route?.integrationId ?? null, sendTarget: target,
         accountSelectionMode: !route ? 'CURRENT_SESSION' : retainSelection ? root.accountSelectionMode : selected ? 'EXPLICIT' : 'INHERIT',
-        accountResolution: route ? 'RESOLVED' : 'AWAITING_CURRENT_ACTOR',
+        accountResolution: selectionHold === 'SEND_BINDING_RECONFIRMATION_REQUIRED' ? 'PRESELECTION_REQUIRED'
+          : retainSelection ? root.accountResolution : route ? 'RESOLVED' : 'AWAITING_CURRENT_ACTOR',
         bindingSource: retainSelection ? root.bindingSource : route?.bindingSource ?? 'CURRENT_SESSION',
         bindingSourceRevision: retainSelection ? root.bindingSourceRevision : route?.bindingRevision ?? null,
       } });
@@ -902,6 +939,7 @@ export class SendCoordinatorService {
         fencingVersion: { increment: revocable.length ? 1 : 0 }, routeRevision, contentRevision,
         integrationId: route?.integrationId ?? null, canonicalAccountKey: route?.canonicalAccountKey ?? null,
         target: route ? sendJson(route.targetAccount) : Prisma.DbNull,
+        ...(!retainSelection && selected ? { context: sendJson({ ...(intent.context as Prisma.JsonObject | null), explicitAccountSelection: route!.integrationId }) } : {}),
       } });
       if (saved.count !== 1) reject('SEND_INTENT_CHANGED');
       const updated = await tx.post.findUniqueOrThrow({ where: { id: root.id } });
@@ -997,6 +1035,8 @@ export class SendCoordinatorService {
         : [];
       const recovering = body.type === 'now' && intent?.status === 'RECONCILING';
       if (readYouTubeDraftRetry(intent?.context)) reject('YOUTUBE_DRAFT_RETRY_REQUIRED');
+      if (intent && await controlledAccountSelectionBlockIn(tx, intent, root) === 'SEND_BINDING_RECONFIRMATION_REQUIRED')
+        root.accountResolution = 'PRESELECTION_REQUIRED';
       const canEditBeforeSend = canChangePostAccount(root, intent, executions, segments);
       const retryingUnsent = body.type === 'now' && !canEditBeforeSend &&
         sendBusinessSummary(root, intent, executions, segments, null, true).allowedActions.retry.allowed;
@@ -1072,10 +1112,18 @@ export class SendCoordinatorService {
         }))
       )
         reject('SEND_EDIT_UNSAFE');
-      const selected =
-        item.accountSelectionMode === 'INHERIT'
-          ? undefined
-          : item.integration?.id ?? root.integrationId ?? undefined;
+      const withdrawnOriginal = body.type === 'draft' && root.state === 'QUEUE' &&
+        (!item.integration?.id || item.integration.id === root.integrationId);
+      if (root.accountResolution === 'PRESELECTION_REQUIRED' && !root.integrationId && !item.integration?.id)
+        reject('SEND_BINDING_RECONFIRMATION_REQUIRED');
+      const retainSelection = !!root.integrationId &&
+        (withdrawnOriginal || !item.integration?.id && (item.accountSelectionMode === undefined || root.accountSelectionMode !== 'EXPLICIT') ||
+          root.accountResolution === 'PRESELECTION_REQUIRED' && (!item.integration?.id || item.integration.id === root.integrationId));
+      const selectionHold = withdrawnOriginal ||
+        (retainSelection && await controlledAccountSelectionBlockIn(tx, intent, root) === 'SEND_BINDING_RECONFIRMATION_REQUIRED');
+      const selected = retainSelection ? root.integrationId!
+        : item.accountSelectionMode === 'INHERIT' ? undefined : item.integration?.id;
+
       const allowUnbound =
         body.type === 'draft' ||
         !this.policies.requiresPreselection(
@@ -1147,10 +1195,12 @@ export class SendCoordinatorService {
               route?.targetAccount ?? null,
               body.type === 'now' && post.id === rootId ? now : null
             ),
-            accountSelectionMode: !route && state !== 'DRAFT' ? 'CURRENT_SESSION' : selected ? 'EXPLICIT' : 'INHERIT',
-            accountResolution: route ? 'RESOLVED' : state === 'DRAFT' ? 'DRAFT' : 'AWAITING_CURRENT_ACTOR',
-            bindingSource: route?.bindingSource ?? (state === 'DRAFT' ? null : 'CURRENT_SESSION'),
-            bindingSourceRevision: route?.bindingRevision ?? null,
+            accountSelectionMode: retainSelection ? root.accountSelectionMode
+              : !route && state !== 'DRAFT' ? 'CURRENT_SESSION' : selected ? 'EXPLICIT' : 'INHERIT',
+            accountResolution: selectionHold ? 'PRESELECTION_REQUIRED'
+              : retainSelection ? root.accountResolution : route ? 'RESOLVED' : state === 'DRAFT' ? 'DRAFT' : 'AWAITING_CURRENT_ACTOR',
+            bindingSource: retainSelection ? root.bindingSource : route?.bindingSource ?? (state === 'DRAFT' ? null : 'CURRENT_SESSION'),
+            bindingSourceRevision: retainSelection ? root.bindingSourceRevision : route?.bindingRevision ?? null,
           },
         });
       const saved = await tx.sendIntent.updateMany({
@@ -1175,6 +1225,7 @@ export class SendCoordinatorService {
           context: sendJson({
             ...(intent.context as any),
             editableDraft: state === 'DRAFT',
+            ...(!retainSelection && selected ? { explicitAccountSelection: route!.integrationId } : {}),
             manualPostNow: body.type === 'now',
           }),
         },
@@ -1484,7 +1535,11 @@ export class SendCoordinatorService {
       if (first.providerIdentifier === 'linkedin-page' && route?.providerIdentifier !== 'linkedin-page')
         throw new BadRequestException('LINKEDIN_COMPANY_ACCOUNT_REQUIRED');
       if (legacyRetry && route?.integrationId !== legacyRetry.integrationId) reject('SEND_BINDING_REQUIRED');
-      const routeRevision = first.routeRevision + (legacyRetry ? 1 : 0);
+      // Handover preserves an old account for audit, but does not prove a per-item choice.
+      const inheritedHandover = options.modeHandover && first.integrationId && first.accountSelectionMode !== 'EXPLICIT';
+      const routeRevision = first.routeRevision + (legacyRetry || options.modeHandover ? 1 : 0);
+      const explicitAccountSelection = !!route && !options.modeHandover &&
+        (route.bindingSource === 'EXPLICIT' || first.accountSelectionMode === 'EXPLICIT');
       // Enroll controlled sending without changing an existing account switch.
       if (route) await this.enrollAccountIn(tx, org, route.integrationId, route.canonicalAccountKey);
       const intentData = {
@@ -1502,13 +1557,14 @@ export class SendCoordinatorService {
           routeRevision,
           contentRevision: first.contentRevision,
           policySnapshot: sendJson(policy),
-          ...(options.context || reply || ((options.publishNow || readPublishNowRequestedAt(first.sendTarget)) && action === 'POST')
+          ...(explicitAccountSelection || options.context || reply || ((options.publishNow || readPublishNowRequestedAt(first.sendTarget)) && action === 'POST')
             ? {
                 context: sendJson({
                   ...(options.context ?? (reply ? {
                     channel: reply.opportunity.channelId,
                     matchedKeywords: replyState?.matchedKeywords ?? reply.matchedKeywords,
                   } : {})),
+                  ...(explicitAccountSelection ? { explicitAccountSelection: route!.integrationId } : {}),
                   ...((options.publishNow || readPublishNowRequestedAt(first.sendTarget)) && action === 'POST' ? { manualPostNow: true } : {}),
                 }),
               }
@@ -1538,9 +1594,10 @@ export class SendCoordinatorService {
             sendTarget: withPublishNowRequestedAt(route?.targetAccount,
               post.parentPostId ? null : options.publishNow && action === 'POST' ? requestedAt
                 : options.publishDate ? null : readPublishNowRequestedAt(post.sendTarget)),
-            accountResolution: route ? 'RESOLVED' : 'AWAITING_CURRENT_ACTOR',
-            bindingSource: route?.bindingSource ?? 'CURRENT_SESSION',
-            bindingSourceRevision: route?.bindingRevision ?? null,
+            accountResolution: options.modeHandover
+              ? 'PRESELECTION_REQUIRED' : route ? 'RESOLVED' : 'AWAITING_CURRENT_ACTOR',
+            bindingSource: inheritedHandover ? first.bindingSource : route?.bindingSource ?? 'CURRENT_SESSION',
+            bindingSourceRevision: inheritedHandover ? first.bindingSourceRevision : route?.bindingRevision ?? null,
             routeRevision,
             state: 'QUEUE',
             ...(legacyRetry ? { error: null, claimedAt: null } : clearReviewedRedditClaim ? { claimedAt: null } : {}),
@@ -1552,6 +1609,7 @@ export class SendCoordinatorService {
             publishMethod: 'EXTENSION',
             accountSelectionMode: !route
               ? 'CURRENT_SESSION'
+              : inheritedHandover ? 'INHERIT'
               : legacyRetry || options.explicitIntegrationId ||
                 first.accountSelectionMode === 'EXPLICIT'
               ? 'EXPLICIT'
@@ -1573,7 +1631,7 @@ export class SendCoordinatorService {
     });
   }
 
-  async bindCurrentActorIn(
+  async bindConfiguredAccountIn(
     tx: Prisma.TransactionClient,
     org: string,
     rootId: string,
@@ -1607,10 +1665,7 @@ export class SendCoordinatorService {
         policyOwnerUserId?: string;
       };
     if (this.policies.requiresPreselection(snapshot, current)) {
-      await tx.post.updateMany({
-        where: { organizationId: org, sendIntentId: intent.id },
-        data: { accountResolution: 'PRESELECTION_REQUIRED' },
-      });
+      await requireControlledAccountSelectionIn(tx, intent);
       return null;
     }
     const member = snapshot.policyOwnerUserId
@@ -1632,13 +1687,12 @@ export class SendCoordinatorService {
       return null;
     let route;
     try {
-      route = await this.bindings.resolveCurrentActorInTransaction(
+      route = await this.bindings.resolveInTransaction(
         tx,
         org,
         intent.projectId,
         intent.platform,
-        intent.action as 'POST' | 'REPLY',
-        session.integrationId
+        intent.action as 'POST' | 'REPLY'
       );
     } catch (error) {
       if (
@@ -1653,6 +1707,7 @@ export class SendCoordinatorService {
       namespace?: string;
     } | null;
     if (
+      route.integrationId !== session.integrationId ||
       !observed?.id ||
       !observed.namespace ||
       !matchesSendActor(route.targetAccount, {
@@ -1700,7 +1755,9 @@ export class SendCoordinatorService {
           integrationId: route.integrationId,
           sendTarget: preserveDispatchTarget(post.sendTarget, route.targetAccount),
           accountResolution: 'RESOLVED',
-          bindingSource: 'CURRENT_SESSION',
+          accountSelectionMode: 'INHERIT',
+          bindingSource: route.bindingSource,
+          bindingSourceRevision: route.bindingRevision,
           routeRevision: revision,
         },
       });
@@ -1948,6 +2005,7 @@ export class SendCoordinatorService {
       },
     });
     if (prior) return prior;
+    if (kind === 'EXTENSION' && await this.legacyStopRequiredIn(tx, intent, now)) reject('STOP_CONFIRMATION_REQUIRED');
     const planBlock = intent.action === 'POST' && root.operationPlanId ? redditPlanScheduleBlock(root) : undefined;
     if (planBlock) reject(planBlock);
     if (intent.action === 'REPLY' && await this.replyAlreadyPublishedIn(tx, root)) reject('CONTENT_NOT_SENDABLE');
@@ -2185,6 +2243,26 @@ export class SendCoordinatorService {
       postSendHash(post) !== segment.contentHash
     )
       reject('SEND_CONTENT_CHANGED');
+    if (execution.kind === 'EXTENSION' && index === 0 && !intent.hasConfirmedSegments) {
+      if (await this.legacyStopRequiredIn(tx, intent, now)) reject('STOP_CONFIRMATION_REQUIRED');
+      if (execution.integrationId !== intent.integrationId) reject('SEND_TARGET_ACCOUNT_MISMATCH');
+      const block = await controlledAccountSelectionBlockIn(tx, intent, post);
+      if (block) {
+        // Only a pristine reservation can be revoked. Never release an exposed draft or a permit.
+        if ((execution.context as { authorizationMode?: string } | null)?.authorizationMode !== 'NATIVE_FLOW_V1' ||
+            execution.status !== 'RESERVED' || execution.startedAt || segment.result ||
+            await tx.sendQuotaReservation.count({ where: { organizationId: org, executionId: execution.id } }))
+          reject(block);
+        await this.revokePreparationsIn(tx, org, [execution], now, execution.requestKey, intent.routeRevision);
+        await requireControlledAccountSelectionIn(tx, intent);
+        const held = await tx.sendIntent.updateMany({
+          where: { id: intent.id, revision: intent.revision, activeExecutionId: execution.id, status: 'RESERVED' },
+          data: { status: 'QUEUED', activeExecutionId: null, revision: { increment: 1 }, fencingVersion: { increment: 1 } },
+        });
+        if (held.count !== 1) reject('SEND_INTENT_CHANGED');
+        return { granted: false as const, status: 'CANCELLED' };
+      }
+    }
     if (intent.action === 'REPLY' && (intent.hasConfirmedSegments || await this.replyAlreadyPublishedIn(tx, post)))
       reject('CONTENT_ALREADY_SUBMITTED');
     if (post.publishDate && post.publishDate > now) reject('SEND_NOT_DUE');

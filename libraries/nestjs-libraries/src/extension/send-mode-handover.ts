@@ -1,3 +1,4 @@
+import { controlledAccountSelectionBlockIn, requireControlledAccountSelectionIn } from './send-binding.service';
 import { preserveDispatchTarget } from './send-dispatch';
 import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -137,6 +138,7 @@ export async function handoverControlledIn(
   for (const intent of intents) {
     const history = executed.has(intent.id);
     const posts = postsByIntent.get(intent.id) ?? [];
+    const root = posts.find(post => post.id === intent.rootPostId);
     if (['QUEUED', 'RESERVED'].includes(intent.status) && posts.some(post => hasLocalOpfsMedia(post.image)))
       throw new ConflictException('LOCAL_VIDEO_QUEUE_REQUIRES_CONTROLLED');
     const target = intent.target as {
@@ -149,7 +151,7 @@ export async function handoverControlledIn(
     else if (!['DRAFT', 'QUEUED'].includes(intent.status))
       reason = 'RECONCILIATION_REQUIRED';
     else if (
-      !posts.some((post) => post.id === intent.rootPostId) ||
+      !root ||
       posts.some(
         (post) =>
           post.deletedAt ||
@@ -171,6 +173,11 @@ export async function handoverControlledIn(
       !target.idNamespace)
     )
       reason = 'ACCOUNT_IDENTITY_UNRESOLVED';
+    else if (posts.some(post => post.accountResolution === 'PRESELECTION_REQUIRED') ||
+        ((intent.integrationId || root.integrationId) && await controlledAccountSelectionBlockIn(tx, intent, root))) {
+      await requireControlledAccountSelectionIn(tx, intent);
+      reason = 'SEND_BINDING_RECONFIRMATION_REQUIRED';
+    }
     if (reason) {
       remaining.push(intent.id);
       if (reason !== 'IN_FLIGHT') issue(intent.rootPostId, reason);
@@ -253,6 +260,10 @@ export async function handoverControlledIn(
     ) {
       seen.add(ancestor.parentPostId);
       ancestor = draftById.get(ancestor.parentPostId)!;
+    }
+    if (post.accountResolution === 'PRESELECTION_REQUIRED' || ancestor.accountResolution === 'PRESELECTION_REQUIRED') {
+      issue(post.id, 'SEND_BINDING_RECONFIRMATION_REQUIRED');
+      continue;
     }
     if (
       post.releaseId ||

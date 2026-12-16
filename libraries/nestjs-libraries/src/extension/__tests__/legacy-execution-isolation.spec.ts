@@ -102,8 +102,7 @@ describe('legacy execution isolation', () => {
       ['x'],
       new Date(),
       10,
-      'lease',
-      new Date()
+      'lease'
     );
     const read = post.findMany.mock.calls[0][0].where.AND[0];
     expect(read.AND).toContainEqual({

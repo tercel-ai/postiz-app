@@ -2093,6 +2093,7 @@ export class SendModeService {
             select: {
               id: true,
               providerIdentifier: true,
+              accountResolution: true,
               integrationId: true,
               projectId: true,
               parentPostId: true,
@@ -2195,6 +2196,12 @@ export class SendModeService {
       }
       const handedOverIntent = post ? await tx.sendIntent.findFirst({ where: { organizationId,
         ...(post.contentUnitId ? { contentUnitId: post.contentUnitId } : { rootPostId: post.id }), status: 'HANDED_OVER' } }) : null;
+      if (post?.accountResolution === 'PRESELECTION_REQUIRED' ||
+          (handedOverIntent && post && post.id !== handedOverIntent.rootPostId && await tx.post.findFirst({
+            where: { organizationId, id: handedOverIntent.rootPostId, accountResolution: 'PRESELECTION_REQUIRED' },
+            select: { id: true },
+          })))
+        throw new ConflictException('SEND_BINDING_RECONFIRMATION_REQUIRED');
       const currentSessionHandover = !!post && isCurrentSessionHandover(post);
       const handoverTarget = !currentSessionHandover && (post?.sendTarget as Prisma.JsonObject | null)?.handoverMode === 'AUTONOMOUS' ? post?.sendTarget : undefined;
       if (handedOverIntent && !currentSessionHandover && post?.integrationId !== handedOverIntent.integrationId)

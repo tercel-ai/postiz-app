@@ -23,8 +23,7 @@ function buildRepo(opts: { candidates?: any[]; won?: any[] } = {}) {
 }
 
 const now = new Date('2026-08-21T12:00:00Z');
-const leaseCutoff = new Date('2026-08-21T11:30:00Z');
-const opts = { limit: 5, leaseToken: 'claim_abc', leaseCutoff, now };
+const opts = { limit: 5, leaseToken: 'claim_abc', now };
 
 const wonRow = {
   id: 'sent-1',
@@ -50,17 +49,15 @@ describe('EngageRepository.claimDueEngageReplies — what it will not pick up', 
     expect(sentFindMany.mock.calls[0][0].where.post.state).toBe('QUEUE');
   });
 
-  it('skips a reply whose lease is still running', async () => {
+  it('skips a reply with an outstanding claim regardless of age', async () => {
     // A reply claimed moments ago may be posting right now; re-offering it is
     // how the same comment goes out twice.
     const { repo, sentFindMany } = buildRepo();
 
     await repo.claimDueEngageReplies('org-1', 'proj-1', 'reddit', opts);
 
-    expect(sentFindMany.mock.calls[0][0].where.post.AND[0].OR).toEqual([
-      { releaseId: null },
-      { claimedAt: { lte: leaseCutoff } },
-    ]);
+    expect(sentFindMany.mock.calls[0][0].where.post.releaseId).toBeNull();
+    expect(JSON.stringify(sentFindMany.mock.calls[0][0].where.post)).not.toContain('claimedAt');
   });
 
   it('skips a reply that already went out', async () => {
@@ -186,8 +183,9 @@ describe('EngageRepository.claimDueEngageReplies — winning the race', () => {
         deletedAt: null,
         releaseURL: null,
         publishDate: { lte: now },
-        AND: [{ OR: [{ releaseId: null }, { claimedAt: { lte: leaseCutoff } }] },
-          { OR: [{ executionProtocol: null }, { executionProtocol: 'LEGACY' }] },
+        releaseId: null,
+        AND: [{ OR: [{ executionProtocol: null }, { executionProtocol: 'LEGACY' }] },
+          { OR: [{ accountResolution: null }, { accountResolution: { not: 'PRESELECTION_REQUIRED' } }] },
           { OR: [{ publishMethod: null }, { publishMethod: 'EXTENSION' }] }],
       },
       data: { releaseId: 'claim_abc', claimedAt: now },
