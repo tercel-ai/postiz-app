@@ -1,6 +1,10 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { SEND_ACCOUNT_POLICY_KEY } from '../../../extension/send-policy.constants';
-import { SEND_MODE_SYSTEM_KEY, SEND_MODE_ORGANIZATION_PREFIX, SEND_MAINTENANCE_RECOVERY_PREFIX } from '../../../extension/send-mode.service';
+import {
+  SEND_ACCOUNT_POLICY_KEY,
+  SEND_MODE_SYSTEM_KEY,
+  SEND_MODE_ORGANIZATION_PREFIX,
+  SEND_MAINTENANCE_RECOVERY_PREFIX,
+} from '../../../extension/send-policy.constants';
 import { SettingsRepository } from './settings.repository';
 
 @Injectable()

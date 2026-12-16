@@ -4,7 +4,9 @@ import { AccountWriteState, Prisma, SendExecution, SendSegment } from '@prisma/c
 import { resolvePacingRangeMs, resolvePacingWindow } from '@gitroom/helpers/extension/platform-pacing';
 import { sanitizePlatformPacing, writeWindowPreparation } from '../engage/platform-pacing-policy';
 
-export const SEND_MODE_ORGANIZATION_PREFIX = 'sending.organization_mode:';
+import { SEND_MODE_ORGANIZATION_PREFIX } from './send-policy.constants';
+
+export { SEND_MODE_ORGANIZATION_PREFIX } from './send-policy.constants';
 export const organizationSendModeKey = (organizationId: string) =>
   `${SEND_MODE_ORGANIZATION_PREFIX}${organizationId}`;
 

@@ -30,9 +30,10 @@ import { isLegacyExecution } from './legacy-execution';
 import { canonicalControlledPlatform } from './controlled-platforms';
 import { readEngageConfigMetadata } from '../engage/engage-config-metadata';
 
-export const SEND_MODE_SYSTEM_KEY = 'sending.account_bound_enabled';
+import { SEND_MODE_SYSTEM_KEY, SEND_MAINTENANCE_RECOVERY_PREFIX } from './send-policy.constants';
+
+export { SEND_MODE_SYSTEM_KEY, SEND_MAINTENANCE_RECOVERY_PREFIX } from './send-policy.constants';
 export { SEND_MODE_ORGANIZATION_PREFIX, organizationSendModeKey } from './send-coordination.utils';
-export const SEND_MAINTENANCE_RECOVERY_PREFIX = 'sending.maintenance-recovery:';
 export interface MaintenanceRecoveryActor { kind: 'MAINTENANCE'; operator: string; host: string }
 export type MaintenanceRecoveryRequest = Omit<ResolveLegacyPostRecoveryDto, 'expectedUserId' | 'reviewConfirmed'> & { expectedActorKey: string };
 export type OrganizationSendingMode = 'AUTONOMOUS' | 'CONTROLLED';
