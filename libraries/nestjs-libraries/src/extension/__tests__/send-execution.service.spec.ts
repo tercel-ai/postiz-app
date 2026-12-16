@@ -272,6 +272,7 @@ describe('authenticated extension send execution', () => {
     ).rejects.toThrow('STOP_CONFIRMATION_REQUIRED');
     vi.setSystemTime(new Date(now.getTime() + 31_000));
     await executions.stop(auth, item.executionId, 0, item.leaseToken, stop);
+    expect(db.rows('sendSegment')[0].result.retryNotBefore).toBe(new Date(+now + 180_000).toISOString());
     expect(db.rows('sendQuotaReservation')[0].state).toBe('RELEASED');
   });
   it('settles confirmed plugin outcomes once even after the claim lease expires', async () => {
@@ -667,7 +668,7 @@ describe('preauthorized native platform operation', () => {
   expect(f.db.rows('sendSegment')[0].status).toBe('UNKNOWN');
   expect(f.db.rows('sendExecution')[0].status).toBe('RECONCILING');
   expect(f.db.rows('sendIntent')[0]).toMatchObject({status:'RECONCILING',activeExecutionId:item.executionId});
-  expect(f.db.rows('accountWriteState')[0]).toMatchObject({activeExecutionId:null,nextWriteNotBefore:new Date(now.getTime()+660_000)});
+  expect(f.db.rows('accountWriteState')[0]).toMatchObject({activeExecutionId:null,nextWriteNotBefore:new Date(now.getTime()+780_000)});
   expect(await f.executions.start(auth,item.executionId,0,item.leaseToken,native)).toEqual({granted:false,status:'UNKNOWN'});
   f.db.rows('accountWriteState')[0].activeExecutionId='newer-execution';
   await f.executions.outcome(auth,item.executionId,0,item.leaseToken,{eventId:'late-native-unknown',status:'unknown'});
@@ -719,7 +720,7 @@ it.each(['POST','REPLY'] as const)('retains a long native %s grant across actual
  const grant=await f.executions.start(auth,item.executionId,0,item.leaseToken,{authorizationMode:'NATIVE_FLOW_V1'});
  const deadline=new Date(now.getTime()+600_000);
  expect(grant).toMatchObject({granted:true,authorizationMode:'NATIVE_FLOW_V1',executionDeadline:deadline.toISOString()});
- vi.setSystemTime(new Date(now.getTime()+180_000));
+ vi.setSystemTime(new Date(now.getTime()+179_999));
  f.db.rows('userOrganization')[0].role='ADMIN';
  const modes=new SendModeService(f.db);
  expect(await modes.save('org','user',{mode:'AUTONOMOUS',expectedRevision:1,requestId:`handover-${action}`,expectedOrganizationId:'org',expectedUserId:'user'})).toMatchObject({mode:'AUTONOMOUS',controlledDrain:{remainingCount:1}});
@@ -822,13 +823,32 @@ describe('local video account occupancy and late receipts', () => {
     return { ...f, original, permit, scope: { executionId: original.executionId, videoId } };
   }
 
+  it('allows only an explicit TikTok retry after three minutes while the upload cap is still live', async () => {
+    const f = await videoAttempt(true, 'tiktok');
+    const { executionId, leaseToken } = f.original;
+    await f.executions.outcome(auth, executionId, 0, leaseToken, { eventId: 'lost', status: 'unknown' });
+    const review = () => f.service.postReview('org', 'user', executionId, 'root');
+    const retry = (confirmDuplicateRisk?: boolean) => f.service.retryUnconfirmedPost('org', 'user', executionId, 'root',
+      { requestId: 'manual', expectedResolutionRevision: 0, confirmDuplicateRisk });
+    vi.setSystemTime(+now + 179_999);
+    await expect(review()).resolves.toMatchObject({ canRetryUnconfirmed: false, retryAvailableAt: new Date(+now + 180_000).toISOString() });
+    await expect(retry(true)).rejects.toThrow('SEND_POST_REVIEW_NOT_SETTLED');
+    vi.setSystemTime(+now + 180_000);
+    expect(Date.parse(f.permit!.submitBefore!)).toBeGreaterThan(Date.now());
+    await expect(review()).resolves.toMatchObject({ canRetryUnconfirmed: true });
+    await expect(retry()).rejects.toThrow('SEND_DUPLICATE_RISK_CONFIRMATION_REQUIRED');
+    expect(f.db.rows('sendIntent')[0].status).toBe('RECONCILING');
+    await expect(retry(true)).resolves.toMatchObject({ status: 'QUEUED' });
+    expect(f.db.rows('sendSegment')[0].status).toBe('UNKNOWN');
+  });
+
   async function uncertainVideo() {
     const f = await videoAttempt();
-    const { original, permit, scope } = f;
+    const { original, scope } = f;
     await f.executions.outcome(auth, original.executionId, 0, original.leaseToken, { eventId: 'lost', status: 'unknown', url: videoUrl });
-    vi.setSystemTime(new Date(Date.parse(permit!.submitBefore!) + 1000));
+    vi.setSystemTime(new Date(+now + 180_000));
     const retry = (youtubeDraft?: typeof scope) => f.service.retryUnconfirmedPost('org', 'user', original.executionId, 'root', {
-      requestId: 'retry', expectedResolutionRevision: 0, ...(youtubeDraft ? { type: 'youtube-draft', youtubeDraft } : {}),
+      requestId: 'retry', expectedResolutionRevision: 0, confirmDuplicateRisk: true, ...(youtubeDraft ? { type: 'youtube-draft', youtubeDraft } : {}),
     });
     return { ...f, original, scope, retry };
   }
@@ -850,19 +870,21 @@ describe('local video account occupancy and late receipts', () => {
     ['verified_draft', true],
     ['upload_not_dispatched', true],
     ['upload_not_dispatched', false],
-  ] as const)('queues the same Post three server minutes after %s proof with authorization %s', async (kind, authorized) => {
+  ] as const)('allows manual retry of the same Post three minutes after %s proof with authorization %s', async (kind, authorized) => {
     const f = await videoAttempt(authorized);
     const acknowledgedAt = new Date(now.getTime() + 10_000);
     vi.setSystemTime(acknowledgedAt);
     const retryAt = new Date(now.getTime() + 180_000);
     const proof = preSaveProof(f, kind);
     const close = () => f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, proof);
-    await expect(close()).resolves.toMatchObject({ retryNotBefore: retryAt.toISOString() });
+    await expect(close()).resolves.toMatchObject({ status: 'definitely_not_submitted' });
     vi.setSystemTime(new Date(+retryAt - 1));
-    await expect(close()).resolves.toMatchObject({ retryNotBefore: retryAt.toISOString() });
+    await expect(close()).resolves.toMatchObject({ status: 'definitely_not_submitted' });
+    expect(f.db.rows('post')[0].state).toBe('ERROR');
+    await f.service.retry('org', 'root', 'user', new Date(), true);
     expect(f.db.rows('post')[0]).toMatchObject({ id: 'root', state: 'QUEUE', publishDate: retryAt });
     expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'QUEUED', activeExecutionId: null, hasConfirmedSegments: false });
-    expect(f.db.rows('sendExecution')[0]).toMatchObject({ id: f.original.executionId, status: 'RETRY_REQUESTED' });
+    expect(f.db.rows('sendExecution')[0]).toMatchObject({ id: f.original.executionId, status: 'FAILED_FINAL' });
     expect(f.db.rows('sendSegment')[0]).toMatchObject({
       status: 'NOT_SUBMITTED', result: { failureCode: 'YOUTUBE_PRE_SAVE_STOPPED', retryNotBefore: retryAt.toISOString() },
     });
@@ -890,14 +912,16 @@ describe('local video account occupancy and late receipts', () => {
       tiktokStop: { fencingVersion: f.original.fencingVersion } };
   }
 
-  it('requeues a stopped TikTok Post once and rechecks account pacing at the three-minute deadline', async () => {
+  it('requires manual retry of a stopped TikTok Post and rechecks account pacing at the three-minute deadline', async () => {
     const f = await videoAttempt(true, 'tiktok');
     const proof = prePublishProof(f);
     const stop = () => f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, proof);
     const retryAt = new Date(+now + 180_000);
     const claim = (requestId: string) => f.executions.claim(auth, { ...native, rootPostId: 'root', requestId });
-    await expect(stop()).resolves.toMatchObject({ retryNotBefore: retryAt.toISOString() });
-    await expect(stop()).resolves.toMatchObject({ retryNotBefore: retryAt.toISOString() });
+    await expect(stop()).resolves.toMatchObject({ status: 'definitely_not_submitted' });
+    await expect(stop()).resolves.toMatchObject({ status: 'definitely_not_submitted' });
+    expect(f.db.rows('sendIntent')[0].status).toBe('FAILED_FINAL');
+    await f.service.retry('org', 'root', 'user', new Date(), true);
     expect(f.db.rows('post')[0]).toMatchObject({ id: 'root', state: 'QUEUE', publishDate: retryAt });
     expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'QUEUED', activeExecutionId: null, hasConfirmedSegments: false });
     expect(f.db.rows('accountWriteState')[0].activeExecutionId).toBeNull();
@@ -906,7 +930,8 @@ describe('local video account occupancy and late receipts', () => {
     vi.setSystemTime(new Date(+retryAt - 1));
     await expect(claim('early')).resolves.toMatchObject({ items: [] });
     await expect(f.service.rescheduleQueuedPost('org', 'root', 'user', now, f.original.routeRevision, f.original.contentRevision, true))
-      .rejects.toThrow('SEND_RESCHEDULE_UNSAFE');
+      .resolves.toBeDefined();
+    expect(f.db.rows('post')[0].publishDate).toEqual(retryAt);
     const pacedAt = new Date(+retryAt + 60_000);
     f.db.rows('accountWriteState')[0].nextWriteNotBefore = pacedAt;
     vi.setSystemTime(retryAt);
@@ -934,7 +959,7 @@ describe('local video account occupancy and late receipts', () => {
     const laterDeadline = new Date(+now + 45 * 60_000);
     const execution = f.db.rows('sendExecution')[0];
     execution.gapMs = 30 * 60_000;
-    const imposedDeadline = new Date(+execution.leaseExpiresAt + execution.gapMs);
+    const imposedDeadline = new Date(+execution.leaseExpiresAt + 180_000);
     const account = () => f.db.rows('accountWriteState')[0];
     if (existing === 'earlier') account().nextWriteNotBefore = earlyDeadline;
     if (existing === 'longer') account().nextWriteNotBefore = laterDeadline;
@@ -949,12 +974,13 @@ describe('local video account occupancy and late receipts', () => {
     }
     if (existing === 'historical') delete f.db.rows('sendSegment')[0].result.expiryCooldown;
     const stop = () => f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, proof);
-    await expect(stop()).resolves.toMatchObject({ retryNotBefore: retryAt.toISOString() });
-    await expect(stop()).resolves.toMatchObject({ retryNotBefore: retryAt.toISOString() });
+    await expect(stop()).resolves.toMatchObject({ status: 'definitely_not_submitted' });
+    await expect(stop()).resolves.toMatchObject({ status: 'definitely_not_submitted' });
+    await f.service.retry('org', 'root', 'user', new Date(), true);
     const retained = existing === 'earlier' ? earlyDeadline
       : existing === 'longer' || existing === 'updated' ? laterDeadline
       : existing === 'same deadline updated' || existing === 'historical' ? imposedDeadline : null;
-    expect(account().nextWriteNotBefore).toEqual(retained);
+    expect(account().nextWriteNotBefore).toEqual(retained ?? retryAt);
 
     f.quotas.resolve.mockRestore();
     const claim = (requestId: string) => f.executions.claim(auth, { ...native, rootPostId: 'root', requestId });
@@ -1029,8 +1055,7 @@ describe('local video account occupancy and late receipts', () => {
     const loser = stop(losingProof).then(result => ({ result }), error => ({ error }));
     await firstSnapshot;
     const winner = await stop(proof).finally(resumeFirst);
-    const retryAt = new Date(+now + 180_000);
-    expect(winner).toEqual({ status: 'definitely_not_submitted', retryNotBefore: retryAt.toISOString() });
+    expect(winner).toEqual({ status: 'definitely_not_submitted' });
     if (exact) expect(await loser).toEqual({ result: winner });
     else expect(await loser).toMatchObject({ error: { message: 'SEND_OUTCOME_EVENT_CONFLICT' } });
 
@@ -1041,10 +1066,10 @@ describe('local video account occupancy and late receipts', () => {
       eventId: proof.eventId, evidence: { evidence: JSON.stringify(proof) }, result: winner,
     });
     expect(f.db.rows('accountWriteState')[0].revision).toBe(accountRevision + 1);
-    expect(f.db.rows('sendIntent')[0]).toMatchObject({ revision: intentRevision + 1, status: 'QUEUED' });
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ revision: intentRevision + 1, status: 'FAILED_FINAL' });
     expect(f.db.rows('sendQuotaReservation').map(row => row.state)).toEqual(['RELEASED']);
     expect(f.db.rows('sendQuotaBucket').map(row => [row.heldUnits, row.confirmedUnits])).toEqual([[0, 0]]);
-    expect(f.db.rows('post')[0]).toMatchObject({ state: 'QUEUE', publishDate: retryAt });
+    expect(f.db.rows('post')[0]).toMatchObject({ state: 'ERROR' });
   });
 
   it('keeps the three-minute retry eligible when an earlier settled stop is replayed', async () => {
@@ -1052,6 +1077,7 @@ describe('local video account occupancy and late receipts', () => {
     const firstProof = prePublishProof(f);
     const replay = () => f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, firstProof);
     const firstResult = await replay();
+    await f.service.retry('org', 'root', 'user', new Date(), true);
     const started = new Date(+now + 180_000);
     vi.setSystemTime(started);
     f.db.rows('extensionNodeSession')[0].verificationExpiresAt = new Date(+now + 3_600_000);
@@ -1075,8 +1101,9 @@ describe('local video account occupancy and late receipts', () => {
     const proof = { ...prePublishProof({ ...f, original: second, permit }), executorStoppedAt: started.toISOString() };
     const retryAt = new Date(+started + 180_000);
     await expect(f.executions.stop(auth, second.executionId, 0, second.leaseToken, proof))
-      .resolves.toMatchObject({ retryNotBefore: retryAt.toISOString() });
-    expect(f.db.rows('accountWriteState')[0].nextWriteNotBefore).toBeNull();
+      .resolves.toMatchObject({ status: 'definitely_not_submitted' });
+    expect(f.db.rows('accountWriteState')[0].nextWriteNotBefore).toEqual(retryAt);
+    await f.service.retry('org', 'root', 'user', new Date(), true);
     f.quotas.resolve.mockRestore();
     vi.setSystemTime(new Date(+retryAt - 1));
     await expect(claim('early')).resolves.toMatchObject({ items: [] });
@@ -1116,7 +1143,8 @@ describe('local video account occupancy and late receipts', () => {
     const acknowledgedAt = new Date(now.getTime() + 240_000);
     vi.setSystemTime(acknowledgedAt);
     await expect(f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, preSaveProof(f, 'upload_not_dispatched')))
-      .resolves.toMatchObject({ retryNotBefore: acknowledgedAt.toISOString() });
+      .resolves.toMatchObject({ status: 'definitely_not_submitted' });
+    await f.service.retry('org', 'root', 'user', new Date(), true);
     await expect(f.executions.claim(auth, { ...native, requestId: 'next', rootPostId: 'root' }))
       .resolves.toMatchObject({ items: [{ segments: [{ id: 'root' }] }] });
   });
@@ -1136,6 +1164,7 @@ describe('local video account occupancy and late receipts', () => {
   it('settles a late exact publication before granting the replacement and corrects released quota', async () => {
     const f = await videoAttempt();
     await f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, preSaveProof(f, 'verified_draft'));
+    await f.service.retry('org', 'root', 'user', new Date(), true);
     vi.setSystemTime(new Date(now.getTime() + 180_000));
     const [replacement] = (await f.executions.claim(auth, { ...native, requestId: 'next', youtubeDraftRetry: true })).items;
     const receipt = { eventId: 'published', status: 'confirmed' as const, platformId: videoId, url: videoUrl,
@@ -1182,7 +1211,7 @@ describe('local video account occupancy and late receipts', () => {
     });
     await expect(f.retry()).rejects.toThrow('YOUTUBE_DRAFT_RETRY_REQUIRED');
     await expect(f.service.retryUnconfirmedPost('org', 'user', f.original.executionId, 'root', {
-      requestId: 'recover', expectedResolutionRevision: 0, youtubeDraft: f.scope,
+      requestId: 'recover', expectedResolutionRevision: 0, confirmDuplicateRisk: true, youtubeDraft: f.scope,
     })).rejects.toThrow('YOUTUBE_DRAFT_RETRY_REQUIRED');
     await expect(f.retry({ ...f.scope, videoId: 'OtherVid123' })).rejects.toThrow('YOUTUBE_DRAFT_RETRY_SCOPE_CHANGED');
     const queued = await f.retry(f.scope);
@@ -1206,7 +1235,7 @@ describe('local video account occupancy and late receipts', () => {
   it.each(['queued', 'reserved', 'stopped'] as const)('settles the exact original receipt with an untouched %s replacement', async state => {
     const f = await uncertainVideo();
     await f.service.retryUnconfirmedPost('org', 'user', f.original.executionId, 'root', {
-      requestId: 'recover', expectedResolutionRevision: 0, type: 'youtube-draft', youtubeDraft: f.scope,
+      requestId: 'recover', expectedResolutionRevision: 0, confirmDuplicateRisk: true, type: 'youtube-draft', youtubeDraft: f.scope,
     });
     const replacement = state === 'queued' ? undefined
       : (await f.executions.claim(auth, { ...native, requestId: 'replacement', youtubeDraftRetry: true })).items[0];
@@ -1239,7 +1268,7 @@ describe('local video account occupancy and late receipts', () => {
   it('keeps the exact draft fence when retrying a failed pre-permit replacement', async () => {
     const f = await uncertainVideo();
     await f.service.retryUnconfirmedPost('org', 'user', f.original.executionId, 'root', {
-      requestId: 'recover', expectedResolutionRevision: 0, type: 'youtube-draft', youtubeDraft: f.scope,
+      requestId: 'recover', expectedResolutionRevision: 0, confirmDuplicateRisk: true, type: 'youtube-draft', youtubeDraft: f.scope,
     });
     const [replacement] = (await f.executions.claim(auth, { ...native, requestId: 'replacement', youtubeDraftRetry: true })).items;
     await f.executions.stop(auth, replacement.executionId, 0, replacement.leaseToken, {
@@ -1250,6 +1279,7 @@ describe('local video account occupancy and late receipts', () => {
       status: 'FAILED_FINAL', allowedActions: { retry: { allowed: true } },
     });
     await f.service.retry('org', 'root', 'user');
+    vi.setSystemTime(Date.now() + 180_000);
     await expect(f.executions.claim(auth, { ...native, requestId: 'incapable' })).resolves.toMatchObject({
       items: [], reason: 'YOUTUBE_DRAFT_RETRY_REQUIRED',
     });
@@ -1261,7 +1291,7 @@ describe('local video account occupancy and late receipts', () => {
   it.each(['different ID', 'authorized replacement'] as const)('retains conflicting receipt handling for a %s', async conflict => {
     const f = await uncertainVideo();
     await f.service.retryUnconfirmedPost('org', 'user', f.original.executionId, 'root', {
-      requestId: 'recover', expectedResolutionRevision: 0, type: 'youtube-draft', youtubeDraft: f.scope,
+      requestId: 'recover', expectedResolutionRevision: 0, confirmDuplicateRisk: true, type: 'youtube-draft', youtubeDraft: f.scope,
     });
     if (conflict === 'authorized replacement') {
       const [replacement] = (await f.executions.claim(auth, { ...native, requestId: 'replacement', youtubeDraftRetry: true })).items;

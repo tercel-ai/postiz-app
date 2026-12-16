@@ -3018,7 +3018,7 @@ export class PostsService {
    */
   async schedulePosts(
     orgId: string,
-    items: Array<{ id: string; type?: 'now' | 'schedule'; publishMethod?: PublishMethod; date?: string; expectedRouteRevision?: number; expectedContentRevision?: number; integrationId?: string; requestId?: string }>,
+    items: Array<{ id: string; type?: 'now' | 'schedule'; publishMethod?: PublishMethod; date?: string; expectedRouteRevision?: number; expectedContentRevision?: number; integrationId?: string; requestId?: string; reviewedExecutionId?: string }>,
     sendContext?: { userId: string; origin: 'MANUAL' | 'AUTOMATION' },
     requireRedditHandoff = false
   ) {
@@ -3058,7 +3058,7 @@ export class PostsService {
           const publishDate = publishNow ? new Date() : item.date ? new Date(item.date) : undefined;
           const choice = item.publishMethod ?? (post.publishMethod === 'API' ? 'api' : 'extension');
           const queued = post.sendIntentId && (publishNow || (item.date && (item.type === 'schedule' || item.expectedRouteRevision !== undefined || item.expectedContentRevision !== undefined)))
-            ? await this._sendCoordinator.rescheduleQueuedPost(orgId, id, sendContext.userId, publishDate!, item.expectedRouteRevision, item.expectedContentRevision, publishNow, item.integrationId !== undefined ? { integrationId: item.integrationId, requestId: item.requestId! } : undefined)
+            ? await this._sendCoordinator.rescheduleQueuedPost(orgId, id, sendContext.userId, publishDate!, item.expectedRouteRevision, item.expectedContentRevision, publishNow, item.integrationId !== undefined ? { integrationId: item.integrationId, requestId: item.requestId!, ...(item.reviewedExecutionId ? { reviewedExecutionId: item.reviewedExecutionId } : {}) } : undefined)
             : await this._sendCoordinator.enqueue(orgId, id, { ...sendContext, publishMethod: choice === 'api' ? 'API' : 'EXTENSION', ...(publishDate ? { publishDate } : {}), ...(item.type ? { publishNow } : {}),
                 ...(requireRedditHandoff ? { requireRedditPlanSchedulePending: true as const } : {}) });
           if (queued.publishMethod === 'API') await this.startWorkflow(getSocialTaskQueue(queued.providerIdentifier!), id, orgId);

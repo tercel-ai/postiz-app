@@ -85,6 +85,7 @@ class BrowserWriteOwnerDto {
 }
 
 export class BeginBrowserWriteDto extends BrowserWriteOwnerDto {
+  @IsOptional() @IsString() @MaxLength(128) reviewedWriteId?: string;
   @IsOptional()
   @IsBoolean()
   handoverAccountVerification?: boolean;

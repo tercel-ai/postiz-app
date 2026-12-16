@@ -215,10 +215,10 @@ it.each([false, true])('keeps the account cooldown across reverse handover (alre
   const begin = (platform: string, requestId: string) => modes.beginBrowserWrite('org', 'user', {
     ...owner, requestId, platform, contentHash: 'a'.repeat(64),
   });
-  await expect(begin('x', 'cooling')).rejects.toMatchObject({response:{code:'ACCOUNT_WRITE_INTERVAL',serverNow:new Date().toISOString(),nextSendNotBefore:new Date(sendNow.getTime()+90_000).toISOString(),retryAfterMs:59_000}});
+  await expect(begin('x', 'cooling')).rejects.toMatchObject({response:{code:'ACCOUNT_WRITE_INTERVAL',serverNow:new Date().toISOString(),nextSendNotBefore:new Date(sendNow.getTime()+180_000).toISOString(),retryAfterMs:149_000}});
   expect(await service.legacyBlockedPlatforms('org')).toContain('x');
   await expect(begin('reddit', 'unrelated')).resolves.toMatchObject({ admitted: true });
-  vi.setSystemTime(new Date(sendNow.getTime() + 90_000));
+  vi.setSystemTime(new Date(sendNow.getTime() + 180_000));
   expect(await service.legacyBlockedPlatforms('org')).not.toContain('x');
   await expect(begin('x', 'ready')).resolves.toMatchObject({ admitted: true });
 });
@@ -583,7 +583,7 @@ it('allows independent autonomous work after the controlled account cooldown whi
   await service.authorizeApiSegment('org', old.id, 0, { id: '123', idNamespace: 'x.rest_id' }, sendNow);
   await service.apiOutcome('org', old.id, 0, { status: 'unknown', eventId: 'lost' }, sendNow);
   await reverse();
-  vi.setSystemTime(new Date(sendNow.getTime() + 90_000));
+  vi.setSystemTime(new Date(sendNow.getTime() + 180_000));
   expect(await modes.beginBrowserWrite('org', 'user', { ...owner, requestId: 'independent', platform: 'x', contentHash: 'a'.repeat(64) })).toMatchObject({ admitted: true });
   expect(db.rows('sendIntent')[0]).toMatchObject({ status: 'RECONCILING', activeExecutionId: old.id });
   expect(db.rows('sendQuotaReservation')[0].state).toBe('HELD');
@@ -624,7 +624,7 @@ it.each([
   await expect(begin('not-expired')).rejects.toThrow('CONTROLLED_ACCOUNT_DRAIN_REQUIRED');
   vi.setSystemTime(new Date(sendNow.getTime() + SEND_PREPARATION_LIMIT_MS + 1));
   if (swept) await service.recoverExpiredAccountWriters();
-  const cooldown = new Date(sendNow.getTime() + SEND_PREPARATION_LIMIT_MS + 60_000);
+  const cooldown = new Date(sendNow.getTime() + SEND_PREPARATION_LIMIT_MS + 180_000);
   await expect(begin('cooling')).rejects.toMatchObject({ response: {
     code: 'ACCOUNT_WRITE_INTERVAL', nextSendNotBefore: cooldown.toISOString(),
   } });

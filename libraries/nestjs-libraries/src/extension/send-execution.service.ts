@@ -551,6 +551,7 @@ export class SendExecutionService {
       )
         throw new ConflictException('STOP_CONFIRMATION_REQUIRED');
       return this.sends.outcomeIn(tx, execution, index, outcome, now, {
+        stoppedAt: at,
         ...(videoStop ? { videoStop: { ...videoStop, stoppedAt: at } } : {}),
       });
     });

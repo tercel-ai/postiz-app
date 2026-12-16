@@ -314,7 +314,7 @@ describe('account writer lifetime independent of uncertain result lifetime', () 
     const f = await uncertain();
     const oldSegment = f.db.rows('sendSegment').find(row => row.executionId === f.old.id);
     const oldExecution = f.db.rows('sendExecution').find(row => row.id === f.old.id);
-    const afterCooldown = new Date(oldSegment.submitBefore.getTime() + oldExecution.gapMs);
+    const afterCooldown = new Date(oldSegment.submitBefore.getTime() + 180_000);
     const next = await f.service.reserveApi('org', 'independent', 'new', afterCooldown);
     await f.service.authorizeApiSegment('org', next.id, 0, { id: '123', idNamespace: 'x.rest_id' }, afterCooldown);
     await f.service.apiOutcome('org', f.old.id, 0, { status: 'confirmed', eventId: 'late', platformId: 'old-result' }, afterCooldown);

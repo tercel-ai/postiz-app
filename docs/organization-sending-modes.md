@@ -526,13 +526,13 @@ The extension displays waiting for an earlier attempt rather than implying that 
 
 ## Front-loaded native sends (2026-11-12)
 
-The user-approved NATIVE_FLOW_V1 contract in [API ownership](multi-node-sending-api-ownership.md#front-loaded-native-execution-contract-native_flow_v1-2026-11-12) moves backend preflight and authorization before native content mutation. CONTROLLED keeps its frozen actor, company composer proof and multi-node fencing; AUTONOMOUS keeps its current-browser actor. Already granted native work is bounded by the acknowledged execution deadline and is not interrupted by backend calls or lease renewals. Old client/API short permits remain unchanged when the opt-in mode is omitted. Implementation and permitted joint regression verification are complete. Live platform publication acceptance remains outstanding. Native permits are bounded to ten minutes and the applicable thirty-minute preparation and quota limits; already accepted work remains owned across mode handover and settles its original result.
+The user-approved NATIVE_FLOW_V1 contract in [API ownership](multi-node-sending-api-ownership.md#front-loaded-native-execution-contract-native_flow_v1-2026-11-12) moves backend preflight and authorization before native content mutation. CONTROLLED keeps its frozen actor, company composer proof and multi-node fencing; AUTONOMOUS keeps its current-browser actor. Already granted native work is bounded by the acknowledged execution deadline and is not interrupted by backend calls or lease renewals. Old client/API short permits remain unchanged when the opt-in mode is omitted. Implementation and permitted joint regression verification are complete. Live platform publication acceptance remains outstanding. New ordinary native permits are bounded to ten minutes and the applicable thirty-minute preparation and quota limits; already accepted work remains owned across mode handover and settles its original result.
 
 
 ## Explicit retry of uncertain controlled publications
 
-A user clicking Retry in the extension requests automatic backend eligibility
-checks, not human approval. An expired uncertain Post or zero-confirmed thread
+The owner confirms duplicate risk before retrying an UNKNOWN result. An
+uncertain Post or zero-confirmed thread whose writer has stopped
 may be queued on the same business record through the scoped owner-retry API.
 Every frozen segment, account, revision and deadline is rechecked; confirmed or
 partially published content cannot be replayed. Medium follows the same action
@@ -1054,7 +1054,7 @@ Local video storage is shared per Chrome profile. In Controlled mode, the browse
 
 The switch to Autonomous is blocked while a local-video Post is queued or only reserved. Once the browser receives upload authorization, the original execution can finish through the controlled drain with its existing owner and frozen channel. Drafts may remain saved during the switch. Creating or scheduling local-video Posts in Autonomous is unavailable. Existing Autonomous browser sends still use the browser's current session.
 
-A stopped original browser can submit the [YouTube pre-Save proof](multi-node-sending-api-ownership.md#controlled-youtube-local-video-execution). The backend locks the current sending mode in the same transaction that settles the original attempt. Controlled mode can schedule the original Post after the three-minute delay. During pause or handover, it records the stop and releases the original slot without queuing another attempt.
+An original browser can submit [YouTube pre-Save proof](multi-node-sending-api-ownership.md#controlled-youtube-local-video-execution). The backend locks the sending mode and settles the stop without queueing any work. In both modes confirmed Posts and Replies retain platform pacing. Other completed attempts use a three-minute minimum. Mode handover preserves active authority and previous confirmed cooldowns. A mode change never grants an automatic retry.
 
 The same requeue delay applies to a [verified TikTok pre-Post stop](multi-node-sending-api-ownership.md#tiktok-native-local-video-posts-and-replies).
 It uses the original Controlled intent and the existing queue.
@@ -1102,3 +1102,5 @@ Post is not admitted to the API queue on that account. This does not change
 the handling of in-flight executions or their recorded outcomes during handover.
 AUTONOMOUS browser comments continue to use the current session and settle
 through their original confirmed browser-write receipt.
+
+Attended UNKNOWN recovery requires the original execution ID on edited or account-selected Post Now requests. Autonomous browser recovery binds the reviewed receipt to its owner and content. A new receipt supersedes that attempt while preserving its UNKNOWN evidence.

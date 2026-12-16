@@ -65,6 +65,8 @@ interface AutonomousEffectResult {
   occurrenceKey?: string;
   recurring?: boolean;
   confirmedAt?: string;
+  unknownAt?: string;
+  supersededBy?: string;
   legacyClaim?: { releaseId: string; claimedAt: string };
   postClaim?: { releaseId: string; claimedAt: string };
   quotaWriteKind?: 'WRITE' | 'REPLY';
@@ -2111,6 +2113,22 @@ export class SendModeService {
             },
           })
         : null;
+      // Bind attended recovery to the original owner, payload and uncertain receipt.
+      if (body.reviewedWriteId) {
+        const original = await tx.sendMutationReceipt.findFirst({ where: { id: body.reviewedWriteId,
+          operation: AUTONOMOUS_EFFECT_OPERATION, organizationId, userId, requestHash } });
+        const effect = original && this.effectResult(original.result);
+        if (!post || post.releaseURL || post.state === 'PUBLISHED' || !effect || effect.source !== 'BROWSER' ||
+            effect.browserUserId !== userId || effect.status !== 'UNKNOWN' || effect.supersededBy ||
+            effect.postIds?.length !== 1 || effect.postIds[0] !== post.id || effect.platform !== platform)
+          throw new ConflictException('AUTONOMOUS_EFFECT_RECONCILIATION_REQUIRED');
+        const retryAt = Date.parse(effect.unknownAt ?? original.createdAt.toISOString()) + 180_000;
+        if (Date.now() < retryAt) throw new ConflictException('ACCOUNT_WRITE_INTERVAL');
+        const changed = await tx.sendMutationReceipt.updateMany({ where: { id: original.id,
+          result: { equals: original.result as Prisma.InputJsonValue } }, data: {
+          result: sendJson({ ...effect, supersededBy: requestId, revision: effect.revision + 1 }) } });
+        if (changed.count !== 1) throw retryConflict();
+      }
       let retryableError = false;
       let retryMatchesClaim = false;
       if (post?.state === 'ERROR' && !post.releaseURL &&
@@ -2125,7 +2143,7 @@ export class SendModeService {
         retryableError = receipts.some(receipt => {
           const result = this.effectResult(receipt.result);
           return result.source === 'BROWSER' && result.browserUserId === userId &&
-            result.status === 'NOT_SUBMITTED' && result.postIds?.includes(post.id);
+            (result.status === 'NOT_SUBMITTED' || result.status === 'UNKNOWN' && result.supersededBy === requestId) && result.postIds?.includes(post.id);
         });
         retryMatchesClaim = receipts.some(receipt => {
           const result = this.effectResult(receipt.result);
@@ -2206,7 +2224,8 @@ export class SendModeService {
         throw new ConflictException('HANDOVER_ACCOUNT_CHANGED');
       if (handoverTarget && body.handoverAccountVerification !== true)
         throw new ConflictException('HANDOVER_EXTENSION_UPGRADE_REQUIRED');
-      const records = await this.autonomousRecordsIn(tx, organizationId);
+      const records = (await this.autonomousRecordsIn(tx, organizationId)).filter(({ result }) =>
+        !(result.status === 'UNKNOWN' && result.supersededBy));
       if (
         records.some(
           ({ result }) =>
@@ -2415,6 +2434,7 @@ export class SendModeService {
         ...(body.status === 'CONFIRMED' && current.accountSelectionMode === 'CURRENT_SESSION'
           ? { actualIntegrationId: await this.attributeBrowserHandoverIn(tx, organizationId, observed) } : {}),
         status: body.status,
+        ...(body.status === 'UNKNOWN' ? { unknownAt: current.unknownAt ?? new Date().toISOString() } : {}),
         revision: current.revision + 1,
         ...(body.status === 'CONFIRMED'
           ? { confirmedAt: new Date().toISOString(), hasResult: true, result }

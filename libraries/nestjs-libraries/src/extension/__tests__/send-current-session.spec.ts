@@ -558,6 +558,7 @@ describe('OPTIONAL initial current-session binding', () => {
     } else {
       await f.sends.retry('org', 'root', 'owner', new Date());
     }
+    vi.setSystemTime(Date.now() + 180_000);
     const nextAuth = action === 'POST' ? { ...reviewAuth, nodeId: 'node-two' } : reviewAuth;
     const next = (await f.claim(action === 'POST' ? 'two' : 'one')).items[0];
     expect(next.sendIntentId).toBe(item.sendIntentId);

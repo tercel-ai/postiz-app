@@ -35,6 +35,31 @@ function setup() {
 beforeEach(() => vi.stubEnv('ACCOUNT_BOUND_SENDING_ENABLED', 'true'));
 afterEach(() => vi.unstubAllEnvs());
 describe('durable browser write admission', () => {
+  it('admits one reviewed UNKNOWN retry at three minutes and preserves the original receipt', async () => {
+    vi.useFakeTimers();
+    try {
+      const { db, service } = setup();
+      db.seed('post', { id: 'original', organizationId: 'org', deletedAt: null, state: 'QUEUE',
+        providerIdentifier: 'x', sendIntentId: null, executionProtocol: null });
+      const body = { ...begin, postId: 'original' };
+      const original = await service.beginBrowserWrite('org', 'user', body);
+      await service.settleBrowserWrite('org', 'user', original.id, { ...owner, status: 'UNKNOWN' });
+      db.rows('post')[0].state = 'ERROR';
+      const retry = { ...body, requestId: 'reviewed', reviewedWriteId: original.id };
+      vi.setSystemTime(Date.now() + 179_999);
+      await expect(service.beginBrowserWrite('org', 'user', retry)).rejects.toThrow('ACCOUNT_WRITE_INTERVAL');
+      vi.setSystemTime(Date.now() + 1);
+      await expect(service.beginBrowserWrite('org', 'user', { ...retry, contentHash: 'b'.repeat(64) }))
+        .rejects.toThrow('AUTONOMOUS_EFFECT_RECONCILIATION_REQUIRED');
+      await expect(service.beginBrowserWrite('org', 'user', retry)).resolves.toMatchObject({ admitted: true });
+      expect(db.rows('sendMutationReceipt').find(row => row.id === original.id)?.result).toMatchObject({
+        status: 'UNKNOWN', supersededBy: expect.any(String),
+      });
+      await expect(service.beginBrowserWrite('org', 'user', { ...retry, requestId: 'again' }))
+        .rejects.toThrow('AUTONOMOUS_EFFECT_RECONCILIATION_REQUIRED');
+    } finally { vi.useRealTimers(); }
+  });
+
   it('rejects old YouTube reply writers before recording an autonomous effect', async () => {
     const { service, db } = setup();
     await expect(service.beginBrowserWrite('org', 'user', {

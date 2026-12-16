@@ -281,7 +281,7 @@ it('honors possible-write cooldown, then gives the next post the expired UNKNOWN
   expect((await f.claim('fresh-permit')).items).toEqual([]);
   vi.setSystemTime(new Date(sendNow.getTime() + 31000));
   expect(await f.claim('expired-permit')).toMatchObject({ items: [], reason: 'ACCOUNT_COOLDOWN_ACTIVE' });
-  vi.setSystemTime(new Date(sendNow.getTime() + 90_001));
+  vi.setSystemTime(new Date(sendNow.getTime() + 180_001));
   const next = (await f.claim('after-cooldown')).items[0];
   expect(next?.segments[0].id).toBe('independent');
   expect(f.db.rows('sendIntent').find(row => row.id === old.sendIntentId)).toMatchObject({ status: 'RECONCILING', activeExecutionId: old.executionId });
@@ -365,7 +365,7 @@ it('claims an unrelated post after a reply lease and its unreported permit have 
   f.db.rows('sendExecution')[0].action = 'REPLY';
   f.db.rows('sendIntent').find(intent => intent.rootPostId === 'old').action = 'REPLY';
 
-  vi.setSystemTime(new Date(sendNow.getTime() + 121_000));
+  vi.setSystemTime(new Date(sendNow.getTime() + 210_000));
   expect((await f.claim('next-claim', 'next')).items[0]?.segments[0].id).toBe('next');
   expect(f.db.rows('sendExecution').find(execution => execution.id === old.executionId).status).toBe('RECONCILING');
   expect(f.db.rows('sendIntent').find(intent => intent.rootPostId === 'old')).toMatchObject({
@@ -432,7 +432,7 @@ it('reviews an expired authorized reply on direct retry without a competing task
   f.db.rows('sendExecution')[0].action = 'REPLY';
   f.db.rows('sendIntent')[0].action = 'REPLY';
   f.db.seed('engageSentReply', { id: 'reply', organizationId: 'org', projectId: 'project', postId: 'old' });
-  vi.setSystemTime(new Date(sendNow.getTime() + 180_000));
+  vi.setSystemTime(new Date(sendNow.getTime() + 210_000));
   expect(await f.service.retryUnconfirmedReply('org', 'user', old.executionId, 'reply', {
     requestId: 'review', expectedResolutionRevision: 0,
   })).toMatchObject({ status: 'review-required' });
@@ -455,15 +455,15 @@ it.each(['POST', 'REPLY'] as const)('keeps the possible write cooldown when dire
     f.db.seed('engageSentReply', { id: 'reply', organizationId: 'org', projectId: 'project', postId: 'old' });
   }
   await f.executions.outcome(auth, old.executionId, 0, old.leaseToken, { eventId: 'lost', status: 'unknown' });
-  vi.setSystemTime(new Date(sendNow.getTime() + 121_000));
-  const request = { requestId: 'manual-retry', expectedResolutionRevision: 0 };
+  vi.setSystemTime(new Date(sendNow.getTime() + 180_000));
+  const request = { requestId: 'manual-retry', confirmDuplicateRisk: true, expectedResolutionRevision: 0 };
   const result = action === 'REPLY'
     ? await f.service.retryUnconfirmedReply('org', 'user', old.executionId, 'reply', { ...request, confirmDuplicateRisk: true })
     : await f.service.retryUnconfirmedPost('org', 'user', old.executionId, 'old', request);
   expect(result.status).toBe(action === 'REPLY' ? 'requeued' : 'QUEUED');
   expect(f.db.rows('accountWriteState')[0]).toMatchObject({ activeExecutionId: null,
-    nextWriteNotBefore: new Date(Date.parse(permit.submitBefore) + 180_000) });
-  expect(await f.claim('next', 'next')).toMatchObject({ items: [], reason: 'ACCOUNT_COOLDOWN_ACTIVE' });
+    nextWriteNotBefore: new Date(sendNow.getTime() + 180_000) });
+  expect(await f.claim('next', 'next')).toMatchObject({ items: [expect.objectContaining({ segments: [expect.objectContaining({ id: 'next' })] })] });
 });
 
 it('paces every native X thread segment even when the gap exceeds the original preparation window', async () => {
@@ -785,7 +785,7 @@ it('accounts for a superseded no-permit X receipt while quarantining the retry',
   await f.executions.draftExposure(auth, old.executionId, 0, old.leaseToken);
   await f.executions.outcome(auth, old.executionId, 0, old.leaseToken, { status: 'unknown', eventId: 'unknown' });
   vi.setSystemTime(new Date(sendNow.getTime() + 180_000));
-  await f.service.retryUnconfirmedPost('org', 'user', old.executionId, 'old', { requestId: 'retry', expectedResolutionRevision: 0 });
+  await f.service.retryUnconfirmedPost('org', 'user', old.executionId, 'old', { confirmDuplicateRisk: true, requestId: 'retry', expectedResolutionRevision: 0 });
   await expect(f.executions.outcome(auth, old.executionId, 0, old.leaseToken, {
     status: 'confirmed', eventId: 'late-found', platformId: '321', url: 'https://x.com/alice/status/321',
   })).rejects.toThrow('SEND_OUTCOME_CONFLICT_REQUIRES_RECONCILIATION');
@@ -1023,7 +1023,7 @@ it.each(['exposed','unknown'])('releases the account after the X preparation dea
  move(SEND_PREPARATION_LIMIT_MS+1);
  await f.service.rescheduleQueuedPost('org','independent','user',new Date(),0,1,true);
  expect(await f.claim('cooldown','independent')).toMatchObject({items:[],reason:'ACCOUNT_COOLDOWN_ACTIVE'});
- const cooldown=new Date(sendNow.getTime()+SEND_PREPARATION_LIMIT_MS+60_000);
+ const cooldown=new Date(sendNow.getTime()+SEND_PREPARATION_LIMIT_MS+180_000);
  expect(f.db.rows('accountWriteState')[0]).toMatchObject({activeExecutionId:null,nextWriteNotBefore:cooldown});
  const original=f.db.rows('sendExecution').find(e=>e.id===old.executionId);
  expect(original.status).toBe('RECONCILING');
@@ -1034,7 +1034,7 @@ it.each(['exposed','unknown'])('releases the account after the X preparation dea
  await expect(f.executions.renew(auth,old.executionId,old.leaseToken)).rejects.toThrow('SEND_LEASE_NOT_RENEWABLE');
  expect(await f.service.authorizeIn(f.db,original,0,{id:'123',idNamespace:'x.rest_id'},new Date())).toMatchObject({granted:false,status:'UNKNOWN'});
  expect(await f.executions.start(auth,old.executionId,0,old.leaseToken)).toMatchObject({granted:false,status:'UNKNOWN'});
- move(SEND_PREPARATION_LIMIT_MS+60_001);
+ move(SEND_PREPARATION_LIMIT_MS+180_001);
  const next=(await f.claim('independent-ready','independent')).items[0];
  expect(next?.segments[0].id).toBe('independent');
  await f.proof(next);
@@ -1209,7 +1209,7 @@ it.each(['unknown', 'definitely_not_submitted'] as const)('lets independent post
     permitHash: f.db.rows('sendSegment').find(row => row.executionId === old.executionId).permitHash,
     lastPhase: 'CANCELLED_BEFORE_SUBMIT', noPendingSubmit: true, executorStoppedAt: new Date().toISOString(),
   });
-  vi.setSystemTime(new Date(sendNow.getTime() + 90_001));
+  vi.setSystemTime(new Date(sendNow.getTime() + 211_001));
   expect((await f.claim('after-outcome')).items[0]?.segments[0].id).toBe('next');
   expect((await f.claim('original-again', 'old')).items).toEqual([]);
   expect(f.db.rows('sendExecution').filter(row => row.sendIntentId === old.sendIntentId)).toHaveLength(1);

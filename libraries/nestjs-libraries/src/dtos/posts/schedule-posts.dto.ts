@@ -47,6 +47,8 @@ export class SchedulePostItemDto {
   @IsOptional() @IsString() @MinLength(1) @MaxLength(128) integrationId?: string;
   @IsOptional() @IsString() @MinLength(1) @MaxLength(128) requestId?: string;
 
+  @IsOptional() @IsString() @MaxLength(128) reviewedExecutionId?: string;
+
   @IsOptional() @IsInt() @Min(0) expectedRouteRevision?: number;
   @IsOptional() @IsInt() @Min(0) expectedContentRevision?: number;
 }

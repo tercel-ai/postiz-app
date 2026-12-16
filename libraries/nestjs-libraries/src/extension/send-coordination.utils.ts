@@ -160,7 +160,7 @@ export const SEND_PREPARATION_LIMIT_MS = 30 * 60_000;
 export const LOCAL_VIDEO_OCCUPANCY_MS = 120_000;
 export const LOCAL_VIDEO_OPERATION_LIMIT_MS = 2 * 60 * 60_000;
 export const LOCAL_VIDEO_DRAFT_RESUME_LIMIT_MS = 3 * 60_000;
-export const LOCAL_VIDEO_STOP_RETRY_DELAY_MS = 3 * 60_000;
+export const SEND_RETRY_DELAY_MS = 3 * 60_000;
 
 export interface LocalOpfsVideo {
   storageType: 'local_opfs';
@@ -259,11 +259,10 @@ export function cooldownBeforeLocalVideoExpiry(
   return Number.isFinite(prior) ? new Date(prior) : undefined;
 }
 
-export function localVideoRetryFloor(segments: Pick<SendSegment, 'status' | 'result'>[], requested: Date): Date {
+export function sendRetryFloor(segments: Pick<SendSegment, 'status' | 'result'>[], requested: Date): Date {
   return segments.reduce((floor, segment) => {
     const result = segment.result as { status?: string; failureCode?: string; stopped?: boolean; retryNotBefore?: string } | null;
-    if (segment.status !== 'NOT_SUBMITTED' || result?.status !== 'definitely_not_submitted' || result.stopped !== true ||
-        !['TIKTOK_PRE_PUBLISH_STOPPED', 'YOUTUBE_PRE_SAVE_STOPPED'].includes(result.failureCode ?? '')) return floor;
+    if (segment.status !== 'NOT_SUBMITTED' || result?.status !== 'definitely_not_submitted' || result.stopped !== true) return floor;
     const deadline = Date.parse(result.retryNotBefore ?? '');
     return deadline > floor.getTime() ? new Date(deadline) : floor;
   }, requested);
@@ -413,10 +412,12 @@ export async function releaseExpiredAccountWriterIn(
     fencingVersion: execution.fencingVersion, status: 'RECONCILING',
   }, select: { id: true } })) return account;
 
-  // A submit may have happened just before the permit expired, regardless of how uncertainty was recorded.
-  const nextWriteNotBefore = draftBoundary ? confirmationCooldown(account, draftBoundary, execution.gapMs ?? 0) : permits.length
-    ? confirmationCooldown(account, new Date(localVideo ? execution.leaseExpiresAt.getTime() :
-        Math.max(...permits.map(segment => segment.submitBefore!.getTime()))), execution.gapMs)
+  // Preserve confirmed cooldowns. Expiry is not a confirmed publication.
+  const stoppedAt = draftBoundary ?? (expiredSender
+    ? localVideo || !permits.length ? execution.leaseExpiresAt : new Date(Math.max(...permits.map(s => s.submitBefore!.getTime())))
+    : execution.lastProgressAt);
+  const nextWriteNotBefore = draftBoundary || permits.length
+    ? confirmationCooldown(account, stoppedAt ?? now, SEND_RETRY_DELAY_MS)
     : account.nextWriteNotBefore;
   const changed = await tx.accountWriteState.updateMany({ where: {
     id: account.id, organizationId: account.organizationId,
@@ -450,7 +451,7 @@ export async function releaseExpiredAccountWriterIn(
   }
   if (expiredSender) {
     await tx.sendExecution.update({
-      where: { id: execution.id }, data: { status: 'RECONCILING', lastProgressAt: now },
+      where: { id: execution.id }, data: { status: 'RECONCILING', lastProgressAt: stoppedAt ?? now },
     });
     await tx.sendIntent.update({
       where: { id: execution.sendIntentId }, data: { status: 'RECONCILING', revision: { increment: 1 } },

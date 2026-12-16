@@ -191,6 +191,7 @@ it.each([false,true])('preserves proven no-permit account-change eligibility aft
  await f.executions.stop(auth,f.item.executionId,0,f.item.leaseToken,{eventId:'safe-stop-retry',permitHash:'',journalDigest:'a'.repeat(64),noPendingSubmit:true,lastPhase:'PREPARED',executorStoppedAt:sendNow.toISOString()});
  const original=structuredClone(f.db.rows('sendSegment')[0].result);
  await f.service.retry('org','root','user',sendNow);
+ vi.setSystemTime(+sendNow+180000);
  if(prepare)expect((await f.executions.claim(auth,{requestId:'retry-preparation',action:'POST',rootPostId:'root',authorizationMode:'NATIVE_FLOW_V1'})).items).toHaveLength(1);
  expect(f.summary().allowedActions.selectAccount.allowed).toBe(true);
  await f.rebind();

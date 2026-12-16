@@ -20,7 +20,7 @@ async function uncertainPost(segmentCount = 1, reddit = false) {
  return {...f,execution};
 }
 const retry = (f: Awaited<ReturnType<typeof uncertainPost>>, body=request()) =>
- f.service.retryUnconfirmedPost('org','user',f.execution.id,'root',body);
+ f.service.retryUnconfirmedPost('org','user',f.execution.id,'root',{ confirmDuplicateRisk: true, ...body });
 
 describe('single browser publication receipts', () => {
   it.each(['POST', 'REPLY'])('settles a %s with its verified link and no invented ID', async action => {
@@ -82,9 +82,17 @@ describe('manual Post Now selects the current sending account', () => {
     if (block === 'claimed') f.db.rows('sendExecution')[0].leaseExpiresAt = new Date(Date.now() + 60_000);
     if (block === 'published') f.db.rows('sendSegment')[0].status = 'CONFIRMED';
     const submit = () => f.service.rescheduleQueuedPost('org', 'root', 'current-user', new Date(), 0, 1, true,
-      { integrationId: 'current-account', requestId: 'switch-original' });
+      { integrationId: 'current-account', requestId: 'switch-original', reviewedExecutionId: f.execution.id });
     return { ...f, currentAccount, submit };
   }
+
+  it.each([undefined, 'older-attempt'])('requires the current reviewed execution for account-selected Post Now (%s)', async reviewedExecutionId => {
+    const f = await selectCurrentAccount();
+    await expect(f.service.rescheduleQueuedPost('org', 'root', 'current-user', new Date(), 0, 1, true,
+      { integrationId: 'current-account', requestId: 'unreviewed', reviewedExecutionId }))
+      .rejects.toThrow('SEND_DUPLICATE_RISK_CONFIRMATION_REQUIRED');
+    expect(f.db.rows('sendExecution')[0].status).toBe('RECONCILING');
+  });
 
   it('updates the original Post and intent in place after the previous claim expires', async () => {
     const f = await selectCurrentAccount();
@@ -117,7 +125,7 @@ describe('manual Post Now selects the current sending account', () => {
     vi.spyOn(service, 'isControlled').mockResolvedValue(true);
     const payload = { requestId: 'edit-original', projectId: 'project', type: 'now', date: new Date().toISOString(), shortLink: false, tags: [],
       posts: [{ integration: { id: 'current-account' }, providerIdentifier: 'x', publishMethod: 'extension',
-        expectedRouteRevision: 0, expectedContentRevision: 1, settings: { __type: 'x' },
+        expectedRouteRevision: 0, expectedContentRevision: 1, reviewedExecutionId: f.execution.id, settings: { __type: 'x' },
         value: [{ id: 'root', content: 'updated current content', image: [] }] }] } as const;
     const submit = () => service.createPost('org', structuredClone(payload) as any, 'current-user');
     await expect(submit()).resolves.toMatchObject([{
@@ -556,7 +564,7 @@ describe('Reddit owner recovery with a selected flair', () => {
     f.bindings.resolveForEnqueueInTransaction.mockResolvedValueOnce({ integrationId: 'account', providerIdentifier: 'reddit', bindingSource: 'EXPLICIT', bindingRevision: null, canonicalAccountKey: 'account-key', targetAccount: { id: '123', idNamespace: 'x.rest_id' } });
     Object.assign(f.policies, { lockSystemInTransaction: f.policies.getSystem });
     const savedSettings = { ...originalSettings, subreddit: [{ value: { ...originalSettings.subreddit[0].value, flairLabel: 'Discussion', flairRequired: true } }] };
-    const body = { requestId: 'reddit-retry', projectId: 'project', type: 'now', date: new Date().toISOString(), shortLink: false, tags: [], posts: [{ integration: { id: 'account' }, providerIdentifier: 'reddit', publishMethod: 'extension', expectedRouteRevision: 0, expectedContentRevision: 1, settings: savedSettings, value: [{ id: 'root', content: 'hello', image: [] }] }] } as const;
+    const body = { requestId: 'reddit-retry', projectId: 'project', type: 'now', date: new Date().toISOString(), shortLink: false, tags: [], posts: [{ integration: { id: 'account' }, providerIdentifier: 'reddit', publishMethod: 'extension', expectedRouteRevision: 0, expectedContentRevision: 1, reviewedExecutionId: execution.id, settings: savedSettings, value: [{ id: 'root', content: 'hello', image: [] }] }] } as const;
     const originalSnapshot = structuredClone(f.db.rows('sendExecution')[0].payload);
     const result = await f.service.editUnsentPost('org', 'user', body as any, async (tx: any) => {
       await tx.post.update({ where: { id: 'root' }, data: { settings: JSON.stringify(savedSettings) } });

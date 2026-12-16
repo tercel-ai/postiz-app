@@ -268,6 +268,7 @@ describe('execution safety across channels and recoveries', () => {
       status: 'definitely_not_submitted', eventId: 'stop-old', stopped: true, evidence: 'executor stopped',
     }, later);
     if (root === 'root') await service.retry('org', 'root', 'user', later);
+    later.setTime(+later + 180_000);
     const owner = await service.reserveApi('org', root, 'owner', later);
     await service.authorizeApiSegment('org', owner.id, 0, actor, later);
     await expect(service.apiOutcome('org', old.id, 0, {
@@ -305,6 +306,7 @@ describe('execution safety across channels and recoveries', () => {
       status: 'definitely_not_submitted', eventId: 'stop', stopped: true, evidence: 'executor stopped',
     }, later);
     await service.retry('org', 'root', 'user', later);
+    later.setTime(+later + 180_000);
     const current = await service.reserveApi('org', 'root', 'current', later);
     await service.authorizeApiSegment('org', current.id, 0, actor, later);
     await service.apiOutcome('org', current.id, 0, {

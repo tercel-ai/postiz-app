@@ -189,11 +189,11 @@ any outcome report. Replies and partial threads retain administrator resolution.
 
 ## Explicit owner-requested retry of an uncertain post
 
-The extension can offer one-click **Retry** for an expired original Post
+The extension can offer **Retry** for an uncertain original Post
 attempt, including a thread with zero confirmed segments. The scoped `GET /sending/executions/:id/posts/:rootPostId/review` adds
 `canRetryUnconfirmed` alongside `expectedResolutionRevision`. This admission flag
 requires controlled sending, an active project, a ready account, the original
-owner scope, settled execution and submit deadlines, and no confirmed or newer
+owner scope, loss of write authority, and no confirmed or newer
 writer. It does not assert that the first attempt was unsent.
 
 The initiating action is the user's Retry in the extension or Post Now on the
@@ -215,8 +215,10 @@ single-segment operations. The old absence-review response reports
 `requestId` and `expectedResolutionRevision`, with optional `type: "now"` for
 website Post Now. The optional type writes the existing root dispatch priority
 and manual Post Now admission context in the same transaction. The idempotency
-fingerprint includes this option when supplied. Older extension and Reply
-callers retain their prior request handling. The Post endpoint returns
+fingerprint includes this option when supplied. UNKNOWN requires
+`confirmDuplicateRisk: true` or a reviewed Reddit absence decision. Missing
+confirmation returns `SEND_DUPLICATE_RISK_CONFIRMATION_REQUIRED`. Reply
+retains its waiting and review-required responses. The Post endpoint returns
 `{sendIntentId,status:"QUEUED"}`. The serializable transaction retains the original
 segment evidence and any HELD quota, archives its executor as `RETRY_REQUESTED`,
 advances fencing and resolution revisions, releases only its account ownership,
@@ -226,9 +228,21 @@ No absence acknowledgments, negative outcome, content copy, or quota release are
 implied. A later Medium claim uses the existing authenticated executor-status
 read to observe the original RETRY_REQUESTED status before native operation,
 and checks a higher fence and the same frozen account/content scope. It preserves
-the original local UNKNOWN journal. No new request field or schema is needed.
-Deploy this backend change before the extension; older servers retain their
-single-post eligibility limits and cannot admit uncertain thread retries.
+the original local UNKNOWN journal.
+
+All platforms retain existing pacing for confirmed Posts and Replies. Other
+outcomes use a three-minute minimum from verified stop, failure or UNKNOWN
+report. Missing results use the end of write authority, independent of sweep
+time. An exposed legacy X draft retains its preparation guard. Existing
+confirmed cooldowns, quotas, write windows and active writers remain binding.
+New ordinary native grants last at most ten minutes. Previous grants keep
+their deadlines. A native local upload also requires a renewable lease.
+A reconciled uploader cannot renew that lease. After expiry, the two-hour
+upload cap alone no longer blocks retry. Review can return `retryAvailableAt`
+and `serverNow` with both actions false while waiting. Deploy the backend
+first. Older clients lacking confirmation cannot request an UNKNOWN retry.
+Old servers can still schedule stopped videos. Upgrade clients and reload
+the extension. No schema migration or automatic historical replay is needed.
 New authorization still enforces all ordinary account and quota checks.
 
 Business status follows the current attempt; explicitly superseded uncertainty
@@ -312,7 +326,7 @@ first, then calling backend preflight/start. Implementation and the permitted jo
    checks remain. LinkedIn company sends require established company authority and explicit native
    company selection; a controlling personal account alone is not sufficient.
 3. The acknowledged grant must echo `authorizationMode: NATIVE_FLOW_V1` and
-   `executionDeadline`, equal to `submitBefore`. Its deadline is bounded by ten
+   `executionDeadline`, equal to `submitBefore`. Except for local video uploads, new grants are bounded by ten
    minutes from authorization, the applicable thirty-minute preparation cap and
    quota-window ends. The first segment starts its preparation clock at claim.
    Later eligible X segments get 30 minutes inside allowed write windows
@@ -1088,7 +1102,7 @@ Only Post attachments accept an OPFS reference. Provider settings, including a r
 
 The existing `start` and `renew` routes carry both deadlines. For YouTube local video, `start` issues a fixed native deadline of at most two hours, constrained by the quota window, plus `occupancyLeaseExpiresAt` of at most 120 seconds. The optional boolean `localVideoDraftResume` reduces the deadline to at most three minutes under the same quota constraints when true. The backend accepts true only for segment zero of a single-segment native local-video YouTube POST. The extension sends it after reopening the original video ID and verifying that the draft upload is complete. The worker checks both clocks before attaching or clicking the final Studio control. Only the current authorized single segment can renew the account lease. The extension resumes a completed draft without occupancy renewals. Renewal cannot extend the permit or revive an expired lease. A late acknowledged renewal is discarded by the client if its last known lease already expired.
 
-The owner retry preview returns `supportsYouTubeDraftRetry: true` for eligible native local-video attempts. A known original YouTube video requires `type: "youtube-draft"` and `youtubeDraft: { executionId, videoId }` on the existing owner retry POST. The pair identifies the original execution and the canonical watch URL saved in its UNKNOWN receipt. The service validates the pair, content, account, browser installation, permit expiry and current fencing before the existing retry transaction queues the original intent. A later marked attempt retains this source even after a restart or lost start response. Ordinary retry of a marked attempt that stopped before receiving a permit retains the same source. The public summary uses `YOUTUBE_DRAFT_RETRY_REQUIRED` for an unresolved exact draft. The owner reviews that case in Publish Activity.
+The owner retry preview returns `supportsYouTubeDraftRetry: true` for eligible native local-video attempts. A known original YouTube video requires `type: "youtube-draft"` and `youtubeDraft: { executionId, videoId }` on the existing owner retry POST. The pair identifies the original execution and the canonical watch URL saved in its UNKNOWN receipt. The service validates the pair, content, account, browser installation, loss of write authority and current fencing before the existing retry transaction queues the original intent. A later marked attempt retains this source even after a restart or lost start response. Ordinary retry of a marked attempt that stopped before receiving a permit retains the same source. The public summary uses `YOUTUBE_DRAFT_RETRY_REQUIRED` for an unresolved exact draft. The owner reviews that case in Publish Activity.
 
 The existing intent and execution context carry `youtubeDraft`. POST claims through `/posts/publish-due` and the targeted send-attempts claim route require `youtubeDraftRetry: true` for these marked posts. A successful claim returns the immutable pair. At `start`, a marked attempt must send `localVideoDraftResume: true`, and the backend checks the original authorized receipt against the current segment and account again. Older extensions can still claim initial uploads and unrelated sends. An older backend rejects `type: "youtube-draft"` during request validation, including when a rolling deployment sends the request to a replica that has yet to be updated. Deploy the claim and start guards on every backend replica before enabling scoped recovery, and retain the guards during a rollback while marked work exists. Existing permits keep their original deadlines. No database migration is required.
 
@@ -1096,7 +1110,7 @@ When upload occupancy expires, normal writer recovery clears only that account s
 
 Updated servers advertise `youtubePreSaveStop: true` on `GET /extension/send-protocol`. After proving its own native worker and editor are stopped and that final Save was never dispatched, the extension can report `failureCode: "YOUTUBE_PRE_SAVE_STOPPED"` on the existing authenticated segment stop-confirmation route. The existing proof includes the journal digest, permit hash, phase, `noPendingSubmit: true` and `executorStoppedAt`. The attached `youtubeStop` has the current `fencingVersion` and either `kind: "verified_draft"` with the exact `videoId`, or `kind: "upload_not_dispatched"` with no video ID. A missing listing cannot prove an upload was never dispatched. The transaction verifies the original active authenticated node, intent/fence, account, immutable content, attempt phase and any existing draft evidence. The stop timestamp must fall between execution preparation or permit issuance and server acceptance. A matching proof can stop the original segment before a live permit expires and releases only the original account slot and unused quota. Existing permit timestamps remain in the audit record.
 
-With Controlled mode, an active project and a ready account, the same transaction requeues the original intent and Post. It stores the verified draft scope where applicable, advances the fence, records the original execution as `RETRY_REQUESTED` and returns `retryNotBefore`. The existing queue uses the later of receipt acceptance and the validated stop time plus three minutes. Replay of the proof returns the recorded time and cannot requeue again. A late receipt becomes due immediately once accepted if the three minutes already elapsed. Normal browser account, pacing, quota and publication guards still apply when due. During pause or handover the receipt settles without requeue. Older servers reject the new failure code, so the extension requires explicit capability before sending it. An ambiguous result or possible Save stays in confirmation.
+In every mode the stop transaction records `NOT_SUBMITTED`, sets the execution and intent to `FAILED_FINAL`, and leaves the Post in ERROR. The segment result stores `retryNotBefore`. The stop response omits the old automatic schedule. Only manual recovery queues the original Post. Verified YouTube draft scope is retained. Replayed stop evidence cannot create work.
 
 If Studio shows a matching saved publication after an exact draft retry is queued, the authenticated original outcome can settle the original execution when every replacement is untouched or proven stopped before Save. The same outcome transaction cancels any unpermitted reservation for this intent and clears only its account slot, preserves stopped attempts and unrelated account writers, and returns the original confirmation through the usual status response. The original quota is corrected if its stop released it. A replacement with unresolved write authority, changed scope or a different video preserves the general conflicting-receipt behavior and audit evidence.
 
@@ -1218,7 +1232,7 @@ account is available for Controlled browser sending when its session is
 verified.
 
 TikTok and YouTube share the existing stop-confirmation transaction and
-three-minute requeue delay for Controlled local-video Posts. The protocol
+three-minute manual retry minimum for Controlled local-video Posts. The protocol
 advertises `tiktokPrePublishStop: true` for clients that can report
 `failureCode: "TIKTOK_PRE_PUBLISH_STOPPED"` with `tiktokStop.fencingVersion`.
 The receipt is accepted only for the original active node, authorized
@@ -1234,12 +1248,9 @@ match and the account has no active writer. Exact replays of settled
 outcomes return the recorded result before changing the account revision.
 A replay whose content differs from the recorded event is rejected.
 Historical placeholders without this evidence retain their cooldown. The transaction releases the original
-account slot and unused quota, then requeues at the later of acceptance and the
-verified stop time plus three minutes, if Controlled mode, the project and
-the account still allow it. The receipt records the earliest retry time
-even when the mode or project prevents automatic requeue. Manual Retry,
-Post Now and rescheduling honor that recorded floor. Claim and
-authorization recheck
+account slot and unused quota. It records the later of acceptance and verified
+stop time plus three minutes as a floor for manual Retry, Post Now and
+rescheduling. No automatic requeue occurs. Claim and authorization recheck
 `platform_pacing`, `extension_publish.min_gap`, account cooldown, write
 window and quota. The three-minute rule adds no configuration key. The
 existing YouTube proof and exact-draft resume contract remain valid.
@@ -1270,3 +1281,5 @@ samples. The generator requires the same video ID as the saved opportunity.
 Text remains transient and is escaped before entering the model prompt.
 Viewer opinions supply discussion context without becoming facts about the
 video. A request without fresh context uses the saved opportunity.
+
+Attended UNKNOWN recovery requires the original execution ID on edited or account-selected Post Now requests. Autonomous browser recovery binds the reviewed receipt to its owner and content. A new receipt supersedes that attempt while preserving its UNKNOWN evidence.
