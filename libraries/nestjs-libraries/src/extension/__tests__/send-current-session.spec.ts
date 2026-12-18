@@ -351,7 +351,7 @@ describe('OPTIONAL initial current-session binding', () => {
     { configuredMode: 'CONTROLLED', reallocation: { remainingCount: 1 } },
     { configuredMode: 'AUTONOMOUS', transition: { targetMode: 'CONTROLLED' }, reallocation: null },
     null,
-  ])('holds an ambiguous historical handover with mode receipt %j', async (receipt) => {
+  ])('automatically verifies a frozen explicit route with historical mode receipt %j', async (receipt) => {
     const f = fixture();
     f.seedActor();
     f.seedActor('two', '456');
@@ -363,15 +363,13 @@ describe('OPTIONAL initial current-session binding', () => {
     await f.enqueue({ explicitIntegrationId: 'one' });
     // Simulate the old reallocation path, which wrote EXPLICIT without a selection receipt.
     f.db.rows('sendIntent')[0].context = null;
-    expect((await f.claim()).items).toEqual([]);
+    expect((await f.claim('two')).items).toEqual([]);
     expect(f.db.rows('sendExecution')).toHaveLength(0);
-    expect(f.db.rows('post')[0].accountResolution).toBe('PRESELECTION_REQUIRED');
-    await f.sends.rescheduleQueuedPost('org', 'root', 'owner', now, 0, 1, true,
-      { requestId: 'confirm-one', integrationId: 'one' });
     expect((await f.claim()).items[0]?.integrationId).toBe('one');
+    expect(f.db.rows('sendIntent')).toHaveLength(1);
   });
 
-  it.each(['send-create', 'queue-reply', null] as const)('denies a historical permit without account evidence (generic receipt: %s)', async operation => {
+  it.each(['send-create', 'queue-reply', null] as const)('verifies the frozen account before a permit without historical choice evidence (generic receipt: %s)', async operation => {
     const action = operation === 'queue-reply' ? 'REPLY' : 'POST';
     const f = fixture(action);
     f.seedActor();
@@ -391,12 +389,11 @@ describe('OPTIONAL initial current-session binding', () => {
       organizationId: 'org', operation: 'queue-reply:root', result: { rootPostId: 'root', sendIntentId: intent.id },
     });
     const start = await preparePermit(f, item);
-    await expect(start()).rejects.toThrow('SEND_BINDING_RECONFIRMATION_REQUIRED');
-    expect(f.db.rows('sendSegment')[0].permitHash).toBeFalsy();
-    expect(f.db.rows('sendQuotaReservation')).toHaveLength(0);
+    await expect(start()).resolves.toMatchObject({ granted: true });
+    expect(f.db.rows('sendSegment')[0].permitHash).toBeTruthy();
   });
 
-  it.each([0, 1])('accepts an account-selection receipt for the exact route revision (receipt revision: %s)', async revision => {
+  it.each([0, 1])('uses current account verification independently of a historical selection receipt (receipt revision: %s)', async revision => {
     const f = fixture();
     f.seedActor();
     f.seedActor('two', '456');
@@ -410,11 +407,7 @@ describe('OPTIONAL initial current-session binding', () => {
       result: { rootPostId: 'root', sendIntentId: intent.id, integrationId: 'one', routeRevision: revision },
     });
     const start = await preparePermit(f, item);
-    if (revision === 0) await expect(start()).resolves.toMatchObject({ granted: true });
-    else {
-      await expect(start()).rejects.toThrow('SEND_BINDING_RECONFIRMATION_REQUIRED');
-      expect(f.db.rows('sendSegment')[0].permitHash).toBeFalsy();
-    }
+    await expect(start()).resolves.toMatchObject({ granted: true });
   });
 
   it('denies a valid preflight when an older worker reserved a withdrawn and requeued original', async () => {
@@ -454,18 +447,19 @@ describe('OPTIONAL initial current-session binding', () => {
     await expect((await preparePermit(f, item))()).resolves.toMatchObject({ granted: true });
   });
 
-  it('keeps an unproven legacy route held when the mode setting is as recent as the original', async () => {
+  it('verifies an unchanged explicit target when the mode setting is as recent as the original', async () => {
     const f = fixture();
     f.seedActor();
     f.setDefault('one');
     await f.enqueue({ explicitIntegrationId: 'one' });
     f.db.rows('settings')[0].updatedAt = f.db.rows('post')[0].createdAt;
     f.db.rows('sendIntent')[0].context = null;
-    expect((await f.claim()).items).toEqual([]);
-    expect(f.db.rows('post')[0].accountResolution).toBe('PRESELECTION_REQUIRED');
+    const item = (await f.claim()).items[0];
+    expect(item.integrationId).toBe('one');
+    await expect((await preparePermit(f, item))()).resolves.toMatchObject({ granted: true });
   });
 
-  it('does not infer original selection from a legacy edited route', async () => {
+  it('verifies the same frozen explicit target after a versioned edit', async () => {
     const f = fixture();
     f.seedActor();
     f.setDefault('one');
@@ -473,7 +467,55 @@ describe('OPTIONAL initial current-session binding', () => {
     await f.enqueue({ explicitIntegrationId: 'one' });
     Object.assign(f.db.rows('sendIntent')[0], { context: null, routeRevision: 1 });
     f.db.rows('post')[0].routeRevision = 1;
+    expect((await f.claim()).items[0]?.integrationId).toBe('one');
+  });
+
+  it.each(['POST', 'REPLY'] as const)('automatically verifies the unchanged explicit %s account and clears only its stale hold', async action => {
+    const f = fixture(action);
+    f.seedActor();
+    f.seedActor('two', '456');
+    await f.enqueue({ explicitIntegrationId: 'one' });
+    const root = f.db.rows('post')[0];
+    const intent = f.db.rows('sendIntent')[0];
+    root.accountResolution = 'PRESELECTION_REQUIRED';
+    intent.context = null;
+    expect((await f.sends.businessSummary('org', 'owner', 'root')).timing.reason)
+      .not.toBe('SEND_BINDING_RECONFIRMATION_REQUIRED');
+    expect((await f.claim('two')).items).toEqual([]);
+    expect(root.accountResolution).toBe('PRESELECTION_REQUIRED');
+    const session = f.db.rows('extensionNodeSession')[0];
+    session.accountIdentity.id = '456';
     expect((await f.claim()).items).toEqual([]);
+    expect(f.db.rows('post')[0].accountResolution).toBe('PRESELECTION_REQUIRED');
+    expect(f.db.rows('sendExecution')).toHaveLength(0);
+    f.db.rows('extensionNodeSession')[0].accountIdentity.id = '123';
+    const item = (await f.claim()).items[0];
+    expect(item).toMatchObject({ integrationId: 'one', sendIntentId: intent.id });
+    expect(f.db.rows('post')[0]).toMatchObject({ id: root.id, accountResolution: 'RESOLVED', integrationId: 'one' });
+    expect(f.db.rows('sendIntent')).toHaveLength(1);
+    await expect((await preparePermit(f, item))()).resolves.toMatchObject({ granted: true });
+  });
+
+  it('retains a stale explicit hold when reservation preparation rolls back', async () => {
+    const f = fixture();
+    f.seedActor();
+    await f.enqueue({ explicitIntegrationId: 'one' });
+    f.db.rows('post')[0].accountResolution = 'PRESELECTION_REQUIRED';
+    f.db.rows('post')[0].image = '[{}]';
+    expect((await f.claim()).items).toEqual([]);
+    expect(f.db.rows('post')[0].accountResolution).toBe('PRESELECTION_REQUIRED');
+    expect(f.db.rows('sendExecution')).toHaveLength(0);
+  });
+
+  it.each(['RECONCILING', 'FAILED_FINAL', 'SUCCEEDED'] as const)('never turns a stale account hold into an automatic replay of %s', async status => {
+    const f = fixture();
+    f.seedActor();
+    await f.enqueue({ explicitIntegrationId: 'one' });
+    f.db.rows('post')[0].accountResolution = 'PRESELECTION_REQUIRED';
+    f.db.rows('sendIntent')[0].status = status;
+    expect((await f.claim()).items).toEqual([]);
+    expect(f.db.rows('sendExecution')).toHaveLength(0);
+    expect(f.db.rows('sendIntent')[0].status).toBe(status);
   });
 
   it.each(['prefill', 'confirmed', 'different', 'mismatch'] as const)(

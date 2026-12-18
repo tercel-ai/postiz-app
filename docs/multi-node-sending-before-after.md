@@ -828,3 +828,18 @@ An owner retry of a known YouTube video freezes its exact original execution and
 A verified stop before final Save records the original draft or proof that attachment never started. Only an explicit user retry queues the same intent. An unconfirmed result requires acceptance of duplicate risk. Across platforms, confirmed Posts and Replies keep their platform intervals and other outcomes have a three-minute minimum. An active writer, existing confirmed cooldown, write window or quota can still delay admission. See [the API contract](multi-node-sending-api-ownership.md#explicit-owner-requested-retry-of-an-uncertain-post).
 
 Moving a saved local-video draft to the queue requires Controlled mode, explicit visibility and an explicit made-for-kids choice. The configured mode stays Controlled while any local-video Post is queued or only reserved. Authorized uploads can finish through the original controlled drain.
+
+## Unchanged explicit-account verification
+
+A queued Controlled Post or Reply with a consistent frozen explicit account no
+longer needs manual account reconfirmation merely because its historical choice
+receipt is missing or its old account marker is held. Website action, original
+Post/SendIntent, execution/segment, extension journal and platform receipt retain
+their existing ownership and transitions. The shared claim/status/start account
+rule accepts the original route; node-session and permit checks still verify its
+actual identity. A successful claim clears only the stale explicit marker.
+No new queue, state, endpoint or schema is introduced. Inherited-default changes
+and mode handover keep their existing rules. UNKNOWN evidence, explicit owner
+retry, pacing and quota protections remain authoritative. Backend deployment
+on every replica is required; ordinary discovery can recover an already QUEUED
+original. See the [account contract](multi-node-sending-api-ownership.md#automatic-verification-of-an-unchanged-explicit-controlled-account).

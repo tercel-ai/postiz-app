@@ -62,11 +62,17 @@ without marking a failure or disabling a safe `allowedActions.selectAccount`.
 Saving a changed effective default records the existing `PRESELECTION_REQUIRED`
 marker on affected bound inherited queue items and originals kept as editable
 drafts in the same transaction. Restoring that default, requeueing the draft
-and replaying earlier claims cannot release the hold. Explicit routes require
-recorded evidence for the selected account, or a selection receipt that matches
-the account and route revision on the same intent. Generic creation and Reply
-queue receipts retain their idempotency role. They do not prove account choice.
-Legacy adoption retains the old target and requires selection before execution.
+and replaying earlier claims cannot release the hold. A frozen explicit route with matching Post/SendIntent identity, organization,
+project, account and content/route revisions uses automatic Controlled account
+verification. Missing historical selection receipts, mode-setting timestamps
+and a stale `PRESELECTION_REQUIRED` marker do not require a user to confirm that
+same account again. Claim still requires a VERIFIED node session matching both
+the Integration's canonical identity and the intent target. Only after all
+claimability checks pass does the claim transaction clear that explicit route's
+stale marker; a failed reservation rolls this back. Preflight/start still verify
+the frozen target before granting a one-shot permit. Generic creation and Reply
+queue receipts retain their idempotency role. Inherited holds, unbound work and
+ambiguous selection evidence during mode handover retain the existing rules.
 Switching to autonomous mode rechecks the same selection rules before transferring
 a bound route. It records previously undetected mismatches and keeps the original
 intent in the controlled drain. The autonomous browser-write endpoint refuses
@@ -80,7 +86,7 @@ pre-permit protection and expiry path.
 Unbound work retains `ACCOUNT_BINDING_REQUIRED`. Changing only the date or text
 does not constitute an explicit selection.
 
-For a held original, the full `POST /posts` editor may send
+For a held inherited original, the full `POST /posts` editor may send
 `posts[0].confirmedIntegrationId` on `schedule` or `now` after user confirmation.
 It must match the current original account and the explicit `integration.id`.
 The original must still be editable with matching route and content revisions.
@@ -1283,3 +1289,21 @@ Viewer opinions supply discussion context without becoming facts about the
 video. A request without fresh context uses the saved opportunity.
 
 Attended UNKNOWN recovery requires the original execution ID on edited or account-selected Post Now requests. Autonomous browser recovery binds the reviewed receipt to its owner and content. A new receipt supersedes that attempt while preserving its UNKNOWN evidence.
+
+## Automatic verification of an unchanged explicit Controlled account
+
+Controlled claim, claim replay, business status and native permit admission use
+the same explicit-route rule above. This replaces the historical-choice proof
+requirement for Controlled execution only. It does not turn an inherited route
+into an explicit one, select a different account or enqueue a new attempt.
+Mode handover still requires its original selection evidence because Autonomous
+execution does not verify the old Controlled target. Existing account-change,
+lease, quota, pacing, fencing, deduplication and late-outcome rules remain.
+An UNKNOWN/RECONCILING execution still needs the existing owner review/retry;
+clearing an account hold alone never authorizes replay.
+
+Deploy all backend replicas before retrying affected originals. Already QUEUED
+explicit originals can be discovered by the ordinary poll without a repair
+script or a database migration. No website or extension API change is needed;
+older servers can continue returning the prior confirmation requirement during
+a mixed deployment. Code tests are not proof of live platform publication.

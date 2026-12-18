@@ -266,6 +266,14 @@ export async function claimControlledSend<T>(
             leaseTokenHash: hashSecret(sendLease(execution)), requestHash: fingerprint,
             ...(body.authorizationMode ? { context: { ...(execution.context as Record<string, any> | null), authorizationMode: body.authorizationMode } } : {}),
           } });
+          if (post.accountSelectionMode === 'EXPLICIT' && post.accountResolution === 'PRESELECTION_REQUIRED') {
+            await tx.post.updateMany({
+              where: { organizationId: auth.org, sendIntentId: intent.id, integrationId: intent.integrationId,
+                routeRevision: intent.routeRevision, contentRevision: intent.contentRevision,
+                accountSelectionMode: 'EXPLICIT', accountResolution: 'PRESELECTION_REQUIRED' },
+              data: { accountResolution: 'RESOLVED' },
+            });
+          }
           // An urgent prepass grant leaves persistent FIFO discovery progress unchanged.
           await saveIn(tx, execution.id);
           return { items: [response(execution, currentNode.nodeId)] };

@@ -90,9 +90,19 @@ async function wasExplicitAtCreation(tx: Prisma.TransactionClient, intent: SendI
 
 // Shared by controlled execution and the handover that would remove its account binding.
 export async function controlledAccountSelectionBlockIn(
-  tx: Prisma.TransactionClient, intent: SendIntent, post: Post, candidate?: string
+  tx: Prisma.TransactionClient, intent: SendIntent, post: Post, candidate?: string, handover = false
 ) {
   if (post.integrationId !== intent.integrationId) return 'SEND_TARGET_ACCOUNT_MISMATCH';
+  // Controlled execution verifies the frozen target against the node session and
+  // again before granting a permit. Historical selection receipts are not a login check.
+  // Handover has no such target check and retains its selection-provenance rules.
+  if (!handover && post.accountSelectionMode === 'EXPLICIT' && intent.integrationId) {
+    if (post.id !== intent.rootPostId || post.sendIntentId !== intent.id ||
+        post.organizationId !== intent.organizationId || post.projectId !== intent.projectId ||
+        post.routeRevision !== intent.routeRevision || post.contentRevision !== intent.contentRevision)
+      return 'SEND_INTENT_MISMATCH';
+    return null;
+  }
   if (post.accountResolution === 'PRESELECTION_REQUIRED') return 'SEND_BINDING_RECONFIRMATION_REQUIRED';
   if (post.accountSelectionMode === 'EXPLICIT' && intent.integrationId) {
     if ((intent.context as { explicitAccountSelection?: string } | null)?.explicitAccountSelection === intent.integrationId)

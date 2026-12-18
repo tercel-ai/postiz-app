@@ -174,7 +174,7 @@ export async function handoverControlledIn(
     )
       reason = 'ACCOUNT_IDENTITY_UNRESOLVED';
     else if (posts.some(post => post.accountResolution === 'PRESELECTION_REQUIRED') ||
-        ((intent.integrationId || root.integrationId) && await controlledAccountSelectionBlockIn(tx, intent, root))) {
+        ((intent.integrationId || root.integrationId) && await controlledAccountSelectionBlockIn(tx, intent, root, undefined, true))) {
       await requireControlledAccountSelectionIn(tx, intent);
       reason = 'SEND_BINDING_RECONFIRMATION_REQUIRED';
     }
