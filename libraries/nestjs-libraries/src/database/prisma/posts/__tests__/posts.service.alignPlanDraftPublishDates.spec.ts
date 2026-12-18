@@ -24,10 +24,15 @@ function makeService(opts: {
   const updateDraftGroupPublishDates = vi.fn().mockResolvedValue([]);
   const repo = { getPlanPostRootsForProject, updateDraftGroupPublishDates } as any;
 
-  const getMinGapMinutes = vi
-    .fn()
-    .mockResolvedValue(opts.minGaps ?? { x: DEFAULT_MIN_GAP_MINUTES, reddit: DEFAULT_MIN_GAP_MINUTES });
-  const extensionPublishConfigService = { getMinGapMinutes } as any;
+  const minGaps = opts.minGaps ?? {
+    x: DEFAULT_MIN_GAP_MINUTES,
+    reddit: DEFAULT_MIN_GAP_MINUTES,
+  };
+  const minGapResolver = vi.fn(
+    (platform: string) => minGaps[platform] ?? DEFAULT_MIN_GAP_MINUTES
+  );
+  const getMinGapResolver = vi.fn().mockResolvedValue(minGapResolver);
+  const extensionPublishConfigService = { getMinGapResolver } as any;
 
   const resolve = vi.fn().mockResolvedValue({
     automationEnabled: true,
@@ -59,7 +64,8 @@ function makeService(opts: {
     service,
     getPlanPostRootsForProject,
     updateDraftGroupPublishDates,
-    getMinGapMinutes,
+    getMinGapResolver,
+    minGapResolver,
     resolve,
   };
 }
@@ -176,6 +182,25 @@ describe('alignPlanDraftPublishDates', () => {
     }
   });
 
+  it('applies the configured minimum gap to TikTok plan posts', async () => {
+    const t = makeService({
+      roots: Array.from({ length: 5 }, (_, i) =>
+        draft(`p${i}`, '2026-08-20T03:00:00.000Z', 'tiktok')
+      ),
+      publishing: { windows: { tiktok: WINDOW } },
+      minGaps: { tiktok: 10 },
+    });
+    await t.service.alignPlanDraftPublishDates('org', 'proj');
+    expect(t.minGapResolver).toHaveBeenCalledWith('tiktok');
+    const [, updates] = t.updateDraftGroupPublishDates.mock.calls[0];
+    const times = updates
+      .map((u: any) => u.publishDate.getTime())
+      .sort((a: number, b: number) => a - b);
+    for (let i = 1; i < times.length; i++) {
+      expect((times[i] - times[i - 1]) / 60_000).toBeGreaterThanOrEqual(10);
+    }
+  });
+
   it('scopes the query to the plan when one is named', async () => {
     const t = makeService({ roots: [] });
     await t.service.alignPlanDraftPublishDates('org', 'proj', 'plan-1');
@@ -191,7 +216,7 @@ describe('alignPlanDraftPublishDates', () => {
     const t = makeService({ roots: [] });
     const result = await t.service.alignPlanDraftPublishDates('org', 'proj');
     expect(result).toEqual({ aligned: 0, skipped: null });
-    expect(t.getMinGapMinutes).not.toHaveBeenCalled();
+    expect(t.getMinGapResolver).not.toHaveBeenCalled();
     // The write is reached but carries nothing — the repository short-circuits
     // on an empty batch, so there is no query.
     expect(t.updateDraftGroupPublishDates).toHaveBeenCalledWith('org', []);

@@ -44,7 +44,7 @@ function makeService(roots: any[], publishing: Record<string, unknown> = {}) {
   } as any;
 
   const extensionPublishConfigService = {
-    getMinGapMinutes: vi.fn().mockResolvedValue({ x: 30, reddit: 30 }),
+    getMinGapResolver: vi.fn().mockResolvedValue(() => 30),
   } as any;
 
   const projectPublishingService = {

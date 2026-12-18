@@ -1004,7 +1004,9 @@ a post inside its lockout is one the extension may already be publishing.
 #### Minimum gap between posts
 
 `extension_publish.min_gap` — `{ default: 30, platforms: { <platform>: 45 } }`,
-in minutes, resolved platform override → global default → built-in **30**.
+in minutes, resolved platform override → global default → built-in **30**, then
+combined with the `platform_pacing` write floor using `max` (for every platform,
+including TikTok and YouTube).
 
 The window says *when* a project may publish; this says how close together two of
 its posts may land. Without it the window pass was per-post and blind: two posts

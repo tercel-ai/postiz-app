@@ -326,10 +326,14 @@ late evidence remains a reconciliation event rather than proof of non-submission
 
 Controlled claim discovery, X draft exposure, queued business timing, and final
 submit authorization use the same account lower bound: the later of persisted
-`nextWriteNotBefore` and `lastConfirmedAt + current operation gap`. The existing
-POST minimum from `extension_publish.min_gap` and platform write floor remain
-unchanged. The backend resolves deterministic minimums; it does not redraw a
-random gap at authorization.
+`nextWriteNotBefore` and `lastConfirmedAt + current operation gap`. For Posts,
+the backend takes the larger of the platform write floor and the minimum from
+`extension_publish.min_gap`. For every Controlled Post platform, including
+TikTok and YouTube, that setting resolves in order from a valid platform
+override to a valid global default to the built-in 30 minutes. The backend
+uses deterministic minimums at authorization. A policy reduction takes
+effect for new decisions while previously persisted cooldowns retain their
+original deadlines.
 
 For example, a previous REPLY can persist a three-minute interval while the
 following POST requires thirty minutes. Expiry of the previous three-minute

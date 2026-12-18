@@ -37,10 +37,11 @@ function makeService(posts: any[], planRoots?: any[]) {
   const getPublishTimeWindows = vi.fn().mockResolvedValue({});
   // Read when a commit contains past-due drafts: they are deferred forward
   // rather than queued into the past, and the gap is what spreads them.
-  const getMinGapMinutes = vi.fn().mockResolvedValue({});
+  const minGapResolver = vi.fn((_platform: string) => 30);
+  const getMinGapResolver = vi.fn().mockResolvedValue(minGapResolver);
   const extensionPublishConfigService = {
     getPublishTimeWindows,
-    getMinGapMinutes,
+    getMinGapResolver,
   } as any;
 
   // Only the project-scoped branch of schedulePlanPosts reaches this; the
@@ -86,6 +87,8 @@ function makeService(posts: any[], planRoots?: any[]) {
     schedulePostGroupToQueue,
     startWorkflow,
     getPublishTimeWindows,
+    getMinGapResolver,
+    minGapResolver,
     assertPlanBelongsToProject,
     resolveProjectPublishing,
   };
@@ -1254,7 +1257,7 @@ describe('PostsService.schedulePlanPosts — project scoping', () => {
       {} as any,
       {
         getPublishTimeWindows: vi.fn(),
-        getMinGapMinutes: vi.fn().mockResolvedValue({}),
+        getMinGapResolver: vi.fn().mockResolvedValue(() => 30),
       } as any
     );
 
@@ -1476,6 +1479,46 @@ describe('PostsService.schedulePlanPosts — automation switch chain', () => {
     const deferredTo = schedulePostGroupToQueue.mock.calls[0][3] as Date;
     expect(deferredTo.valueOf()).toBeGreaterThan(Date.now());
     expect(res.scheduled).toEqual([{ id: 'x1', publishMethod: 'extension' }]);
+  });
+
+  it('defers past-due TikTok drafts with the resolved Post minimum gap', async () => {
+    const past = new Date(Date.now() - 60_000);
+    const integration = { providerIdentifier: 'tiktok', disabled: false, token: 'oauth-token' };
+    const tiktokDraft = (id: string, group: string) =>
+      draft({
+        id,
+        group,
+        providerIdentifier: 'tiktok',
+        integrationId: `int-${id}`,
+        integration,
+        settings: JSON.stringify({ __type: 'tiktok' }),
+        publishDate: past,
+      });
+    const {
+      service,
+      schedulePostGroupToQueue,
+      resolveProjectPublishing,
+      getMinGapResolver,
+      minGapResolver,
+    } = makeService(
+      [tiktokDraft('t1', 'gt1'), tiktokDraft('t2', 'gt2')],
+      [
+        { id: 't1', group: 'gt1', state: 'DRAFT', providerIdentifier: 'tiktok', publishDate: past },
+        { id: 't2', group: 'gt2', state: 'DRAFT', providerIdentifier: 'tiktok', publishDate: past },
+      ]
+    );
+    minGapResolver.mockReturnValue(10);
+    resolveProjectPublishing.mockResolvedValue(switches({ enabledPlatforms: ['tiktok'] }));
+
+    await service.schedulePlanPosts('org-1', 'plan-1', 'proj-1');
+
+    expect(getMinGapResolver).toHaveBeenCalledTimes(1);
+    expect(minGapResolver).toHaveBeenCalledWith('tiktok');
+    const times = schedulePostGroupToQueue.mock.calls
+      .map((call) => (call[3] as Date).getTime())
+      .sort((a, b) => a - b);
+    expect(times).toHaveLength(2);
+    expect(times[1] - times[0]).toBeGreaterThanOrEqual(10 * 60_000);
   });
 
   it('leaves a draft whose slot is still ahead exactly where it is', async () => {

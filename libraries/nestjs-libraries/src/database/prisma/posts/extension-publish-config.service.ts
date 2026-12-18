@@ -56,7 +56,7 @@ export const MAX_MIN_GAP_MINUTES = 720;
  */
 export interface MinGapSetting {
   default?: number;
-  platforms?: Partial<Record<PublishPlatform, number>>;
+  platforms?: Record<string, number>;
 }
 
 export const DEFAULT_MIN_GAP_SETTING: MinGapSetting = {
@@ -204,30 +204,62 @@ export class ExtensionPublishConfigService implements OnModuleInit {
     const stored = await this._settings.get<MinGapSetting>(EXTENSION_PUBLISH_MIN_GAP_KEY);
     return resolveMinGaps(stored);
   }
+
+  /**
+   * Snapshot the effective Post interval resolver for one scheduling pass:
+   * read `extension_publish.min_gap` and `platform_pacing` once, then resolve
+   * max(min_gap(platform), platform write floor) per platform. Callers should
+   * hold the returned function instead of re-reading settings per platform.
+   */
+  async getMinGapResolver(): Promise<(platform: string) => number> {
+    const [stored, pacing] = await Promise.all([
+      this._settings.get<MinGapSetting>(EXTENSION_PUBLISH_MIN_GAP_KEY),
+      this._platformPacing.getPlatformPacing(),
+    ]);
+    return (platform) =>
+      Math.max(
+        resolveMinGapMinutes(stored, platform),
+        this._platformPacing.writeFloorMinutesFor(pacing, platform)
+      );
+  }
 }
 
 /**
- * Resolve the stored setting to the effective per-platform map. Per platform:
- * platform override → stored global default → built-in default; a tier only
- * wins when it is a finite number ≥ 0, and the result is capped at
- * MAX_MIN_GAP_MINUTES. Mirrors resolveSegmentGaps so a malformed edit falls
- * through to the next tier instead of silently disabling spacing.
+ * Resolve one platform's minimum gap from the stored setting: platform
+ * override → stored global default → built-in default; a tier only wins when
+ * it is a finite number ≥ 0, and the result is capped at MAX_MIN_GAP_MINUTES.
+ * Mirrors resolveSegmentGaps so a malformed edit falls through to the next
+ * tier instead of silently disabling spacing.
+ */
+export function resolveMinGapMinutes(stored: unknown, platform: string): number {
+  const isValid = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  const normalized = stored && typeof stored === 'object' && !Array.isArray(stored)
+    ? stored as { default?: unknown; platforms?: unknown }
+    : {};
+  const platforms =
+    normalized.platforms &&
+    typeof normalized.platforms === 'object' &&
+    !Array.isArray(normalized.platforms)
+      ? (normalized.platforms as Record<string, unknown>)
+      : {};
+  const override = Object.prototype.hasOwnProperty.call(platforms, platform)
+    ? platforms[platform]
+    : undefined;
+  const fallback = isValid(normalized.default) ? normalized.default : DEFAULT_MIN_GAP_MINUTES;
+  return Math.min(isValid(override) ? override : fallback, MAX_MIN_GAP_MINUTES);
+}
+
+/**
+ * Resolve the stored setting to the effective per-platform map for every
+ * extension-publishable platform (see resolveMinGapMinutes).
  */
 export function resolveMinGaps(
   stored: MinGapSetting | null | undefined
 ): Record<PublishPlatform, number> {
-  const isValid = (value: unknown): value is number =>
-    typeof value === 'number' && Number.isFinite(value) && value >= 0;
-  const clamp = (value: number) => Math.min(value, MAX_MIN_GAP_MINUTES);
-  const normalized =
-    stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
-  const globalDefault = isValid(normalized.default)
-    ? clamp(normalized.default)
-    : DEFAULT_MIN_GAP_MINUTES;
   const out = {} as Record<PublishPlatform, number>;
   for (const platform of EXTENSION_PUBLISHABLE_PLATFORMS) {
-    const override = normalized.platforms?.[platform];
-    out[platform] = isValid(override) ? clamp(override) : globalDefault;
+    out[platform] = resolveMinGapMinutes(stored, platform);
   }
   return out;
 }

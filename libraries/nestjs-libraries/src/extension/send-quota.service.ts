@@ -26,7 +26,7 @@ import {
   resolvePacingWindow,
   withinPacingWindow,
 } from '@gitroom/helpers/extension/platform-pacing';
-import { resolveMinGaps } from '../database/prisma/posts/extension-publish-config.service';
+import { resolveMinGapMinutes } from '../database/prisma/posts/extension-publish-config.service';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
@@ -302,12 +302,8 @@ export class SendQuotaService {
         }
       }
     } else {
-      const gaps = resolveMinGaps(
-        values.get('extension_publish.min_gap') as Parameters<
-          typeof resolveMinGaps
-        >[0]
-      );
-      gapMs = Math.max(gapMs, (gaps[intent.platform] ?? 30) * 60_000);
+      const postGapMinutes = resolveMinGapMinutes(values.get('extension_publish.min_gap'), intent.platform);
+      gapMs = Math.max(gapMs, postGapMinutes * 60_000);
     }
     return { gapMs: Math.min(43_200_000, Math.ceil(gapMs)), budgets };
   }

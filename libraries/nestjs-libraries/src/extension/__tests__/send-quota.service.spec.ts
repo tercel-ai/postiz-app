@@ -400,6 +400,24 @@ describe('existing send policy and quota compatibility', () => {
     db.seed('sendSegment',{organizationId:'org',executionId:'other-account',segmentIndex:kind==='child'?1:0,status:kind==='stopped'?'NOT_SUBMITTED':'AUTHORIZED',authorizedAt:now,submitBefore:new Date(now.getTime()+30000)});
     await expect(quotas.resolve(db as any,{...intent,sendOrigin:'AUTOMATION'},account,0,now)).resolves.toHaveProperty('budgets');
   });
+  it.each([
+    { platform: 'tiktok', setting: { default: 10, platforms: {} }, floor: 5, expected: 10 },
+    { platform: 'tiktok', setting: { default: 10, platforms: { tiktok: 12 } }, floor: 5, expected: 12 },
+    { platform: 'tiktok', setting: { default: 10, platforms: { tiktok: -1 } }, floor: 5, expected: 10 },
+    { platform: 'tiktok', setting: { platforms: {} }, floor: 5, expected: 30 },
+    { platform: 'tiktok', setting: { default: 10, platforms: { tiktok: 0 } }, floor: 5, expected: 5 },
+    { platform: 'tiktok', setting: { default: -1, platforms: {} }, floor: 5, expected: 30 },
+    { platform: 'tiktok', setting: { default: -1, platforms: { tiktok: 12 } }, floor: 5, expected: 12 },
+    { platform: 'tiktok', setting: { default: 10, platforms: {} }, floor: 15, expected: 15 },
+    { platform: 'youtube', setting: { default: 10 }, floor: 5, expected: 10 },
+  ])('resolves the $platform Post interval to $expected minutes', async ({ platform, setting, floor, expected }) => {
+    const { db, quotas, intent, account } = await policy();
+    db.seed('settings', { key: 'extension_publish.min_gap', value: setting });
+    db.seed('settings', { key: 'platform_pacing', value: { platforms: { [platform]: { write: [floor, 15] } } } });
+    await expect(quotas.resolve(db as any, { ...intent, platform, action: 'POST' }, account, 0, now))
+      .resolves.toHaveProperty('gapMs', expected * 60_000);
+  });
+
   it('retains the configured publish gap for ordinary posts and rejects an invalid account timezone', async () => {
     const { db, quotas, intent, account } = await policy();
     db.seed('settings', {

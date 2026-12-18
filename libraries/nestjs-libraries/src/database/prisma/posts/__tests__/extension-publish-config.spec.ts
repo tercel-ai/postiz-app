@@ -9,6 +9,7 @@ import {
   MAX_MIN_GAP_MINUTES,
   redistributePublishTimeIfOutsideWindow,
   redistributePublishTimesWithinWindow,
+  resolveMinGapMinutes,
   resolveMinGaps,
   resolvePublishTimeWindows,
   resolveSegmentGaps,
@@ -19,6 +20,7 @@ import {
   EXTENSION_PUBLISHABLE_PLATFORMS,
   MAX_SEGMENT_GAP_S,
 } from '@gitroom/helpers/extension/post-publish';
+import { resolvePacingRangeMs } from '@gitroom/helpers/extension/platform-pacing';
 
 describe('resolveSegmentGaps', () => {
   it('returns the built-in defaults when nothing is stored', () => {
@@ -96,6 +98,9 @@ describe('resolveSegmentGaps', () => {
  */
 const stubPacing = (pacing: any = { default: {}, platforms: {} }): any => ({
   getPlatformPacing: vi.fn().mockResolvedValue(pacing),
+  writeFloorMinutesFor: vi.fn((config: any, platform: string) =>
+    Math.round(resolvePacingRangeMs(config, platform, 'write')[0] / 60_000)
+  ),
 });
 
 describe('ExtensionPublishConfigService', () => {
@@ -167,6 +172,42 @@ describe('ExtensionPublishConfigService', () => {
     );
     const windows = await svc.getPublishTimeWindows();
     expect(Object.keys(windows).sort()).toEqual([...EXTENSION_PUBLISHABLE_PLATFORMS].sort());
+  });
+
+  it('resolves the minimum gap for platforms outside the extension publishable set from one snapshot', async () => {
+    const settings: any = {
+      get: vi.fn().mockResolvedValue({ default: 10, platforms: { tiktok: 12 } }),
+    };
+    const svc = new ExtensionPublishConfigService(
+      settings,
+      stubPacing({ default: { write: [0, 0] }, platforms: {} })
+    );
+    const minGapFor = await svc.getMinGapResolver();
+    expect(minGapFor('tiktok')).toBe(12);
+    expect(minGapFor('youtube')).toBe(10);
+    expect(settings.get).toHaveBeenCalledTimes(1);
+
+    settings.get.mockResolvedValue({ default: 10, platforms: { tiktok: -1 } });
+    expect(await (await svc.getMinGapResolver())('tiktok')).toBe(10);
+
+    settings.get.mockResolvedValue({});
+    expect(await (await svc.getMinGapResolver())('tiktok')).toBe(DEFAULT_MIN_GAP_MINUTES);
+  });
+
+  it('combines the resolved minimum gap with the platform write floor using max', async () => {
+    const settings: any = {
+      get: vi.fn().mockResolvedValue({ default: 10, platforms: { tiktok: 12 } }),
+    };
+    const svc = new ExtensionPublishConfigService(
+      settings,
+      stubPacing({
+        default: { write: [5, 15] },
+        platforms: { tiktok: { write: [15, 30] }, youtube: { write: [2, 5] } },
+      })
+    );
+    const minGapFor = await svc.getMinGapResolver();
+    expect(minGapFor('tiktok')).toBe(15);
+    expect(minGapFor('youtube')).toBe(10);
   });
 
   it('no longer seeds the retired time_window key', async () => {
@@ -380,6 +421,16 @@ describe('resolveMinGaps', () => {
     const resolved = resolveMinGaps({ default: 99_999, platforms: { x: 50_000 } });
     expect(resolved.x).toBe(MAX_MIN_GAP_MINUTES);
     expect(resolved.reddit).toBe(MAX_MIN_GAP_MINUTES);
+  });
+
+  it('ignores malformed platform containers and prototype properties', () => {
+    expect(resolveMinGapMinutes({ default: 20, platforms: null }, 'x')).toBe(20);
+    expect(resolveMinGapMinutes({ default: 20, platforms: [] }, 'x')).toBe(20);
+    expect(resolveMinGapMinutes({ default: 20, platforms: 'x' }, 'x')).toBe(20);
+    expect(
+      resolveMinGapMinutes({ default: 20, platforms: { constructor: 12 } }, 'constructor')
+    ).toBe(12);
+    expect(resolveMinGapMinutes({ default: 20, platforms: {} }, 'constructor')).toBe(20);
   });
 });
 

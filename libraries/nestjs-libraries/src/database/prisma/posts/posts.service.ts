@@ -73,7 +73,6 @@ import {
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
 import { PostOverageService } from '@gitroom/nestjs-libraries/database/prisma/posts/post-overage.service';
 import {
-  DEFAULT_MIN_GAP_MINUTES,
   deferPastDueIntoWindow,
   ExtensionPublishConfigService,
   redistributePublishTimeIfOutsideWindow,
@@ -3425,7 +3424,7 @@ export class PostsService {
     );
     if (!roots.length) return { ...empty, skipped: null };
 
-    const minGaps = await this._extensionPublishConfigService.getMinGapMinutes();
+    const minGapFor = await this._extensionPublishConfigService.getMinGapResolver();
     const pinnedReasons: Array<{ id: string; reason: SkipReason }> = [];
     const now = dayjs();
 
@@ -3473,10 +3472,7 @@ export class PostsService {
           };
         }),
         windows[platform]!,
-        // A platform with a project window but outside the publishable set has
-        // no resolved entry; the built-in default is the safe read, not "no
-        // spacing at all".
-        minGaps[platform] ?? DEFAULT_MIN_GAP_MINUTES
+        minGapFor(platform)
       );
       for (const root of platformRoots) {
         const date = moved.get(root.id);
@@ -3748,7 +3744,7 @@ export class PostsService {
     );
     const deferred = new Map<string, Date>();
     if (pastDue.length) {
-      const minGaps = await this._extensionPublishConfigService.getMinGapMinutes();
+      const minGapFor = await this._extensionPublishConfigService.getMinGapResolver();
       // Not before the lockout: a slot at exactly `now` is a post that publishes
       // the instant it is queued, which is the burst this is preventing.
       const after = now.add(RESCHEDULE_LOCKOUT_MS, 'millisecond').toDate();
@@ -3785,7 +3781,7 @@ export class PostsService {
           })),
           occupied,
           window,
-          minGaps[platform as PublishPlatform] ?? DEFAULT_MIN_GAP_MINUTES,
+          minGapFor(platform),
           after
         );
         for (const [id, when] of placedHere) deferred.set(id, when);
