@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { UsersRepository } from '@gitroom/nestjs-libraries/database/prisma/users/users.repository';
 import { Provider } from '@prisma/client';
 import { UserDetailDto } from '@gitroom/nestjs-libraries/dtos/users/user.details.dto';
@@ -102,7 +102,7 @@ export class UsersService {
   // branches; a field only some branches carry cannot be read after
   // `'noActiveSubscription' in limits` narrowing, and silently reaches HTTP
   // clients via GET /user/subscription as a field nobody can rely on.
-  async getUserLimits(userId: string): Promise<
+  async getUserLimits(userId: string, options?: { failOnUnavailable?: boolean }): Promise<
     | {
         postChannelLimit: number;
         postSendLimit: number;
@@ -118,7 +118,7 @@ export class UsersService {
       return null;
     }
 
-    const pkg = await this._aiseeClient.getUserCreditPackage(userId);
+    const pkg = await this._aiseeClient.getUserCreditPackage(userId, options);
 
     // API failed or no active package — hard block
     if (pkg === null) {
@@ -156,6 +156,8 @@ export class UsersService {
     // neither renewed nor expired the record (a missed renewal webhook), and a
     // paid plan must not be served forever off a record nothing is maintaining.
     const periodEndMs = pkg.periodEnd ? new Date(pkg.periodEnd).getTime() : NaN;
+    if (options?.failOnUnavailable && !Number.isFinite(periodEndMs))
+      throw new ServiceUnavailableException('ACCOUNT_CHANNEL_ENTITLEMENT_UNAVAILABLE');
     if (Number.isNaN(periodEndMs) || periodEndMs + RENEWAL_GRACE_MS < Date.now()) {
       this.logger.error(
         `Subscription expired or periodEnd invalid status=${pkg.status} but periodEnd=${pkg.periodEnd} is beyond the renewal grace window for user=${userId} — renewal likely missed; blocking channels and posts`
@@ -174,7 +176,11 @@ export class UsersService {
     // getUserLimits feeds: the permissions gate, overage deduction, dashboard,
     // and user-facing limits. The hard blocks above are intentionally NOT
     // overridable; aisee numbers remain only as the unresolvable-plan fallback.
-    return this._postPlanLimits.applyOverrides(pkg);
+    const limits = await this._postPlanLimits.applyOverrides(pkg);
+    if (options?.failOnUnavailable && limits.postChannelLimit !== null &&
+        (!Number.isSafeInteger(limits.postChannelLimit) || limits.postChannelLimit < 0))
+      throw new ServiceUnavailableException('ACCOUNT_CHANNEL_ENTITLEMENT_UNAVAILABLE');
+    return limits;
   }
 
 }

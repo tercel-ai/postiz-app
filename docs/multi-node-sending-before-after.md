@@ -376,6 +376,14 @@ The expired application permissions prevent the original worker from renewing or
 
 ## Explicit owner retry without backend human approval
 
+A historical explicit account choice may need confirmation after a mode
+change. The [scoped review and retry](multi-node-sending-api-ownership.md#explicit-owner-requested-retry-of-an-uncertain-post)
+can confirm that same account before the initial owner retry or while its
+original queue entry is blocked by `SEND_BINDING_RECONFIRMATION_REQUIRED`.
+The operation never creates an execution. Subsequent discovery, actor checks,
+pacing, authorization, settlement and late-receipt handling remain unchanged.
+Reads and deployments leave held history untouched.
+
 An expired uncertain extension Post can be retried by its owner through the
 scoped execution retry API, including Medium and a thread with zero confirmed
 segments. The extension initiates this user action; backend eligibility and

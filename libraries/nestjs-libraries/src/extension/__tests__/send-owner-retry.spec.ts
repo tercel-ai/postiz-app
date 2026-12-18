@@ -22,6 +22,85 @@ async function uncertainPost(segmentCount = 1, reddit = false) {
 const retry = (f: Awaited<ReturnType<typeof uncertainPost>>, body=request()) =>
  f.service.retryUnconfirmedPost('org','user',f.execution.id,'root',{ confirmDuplicateRisk: true, ...body });
 
+describe('explicit account confirmation during owner retry', () => {
+  async function heldRetry() {
+    const f = await uncertainPost();
+    await retry(f);
+    f.db.rows('sendIntent')[0].context = { manualPostNow: true };
+    f.db.rows('post')[0].accountResolution = 'PRESELECTION_REQUIRED';
+    const review = () => f.service.postReview('org', 'user', f.execution.id, 'root');
+    const submit = (changes = {}) => f.service.retryUnconfirmedPost('org', 'user', f.execution.id, 'root', {
+      requestId: 'confirm-retry', expectedResolutionRevision: 1, confirmDuplicateRisk: true,
+      confirmedIntegrationId: 'account', ...changes,
+    });
+    return { ...f, review, submit };
+  }
+
+  it('keeps a held retry inert until the owner confirms the frozen account and duplicate risk', async () => {
+    const f = await heldRetry();
+    const before = structuredClone(f.db.rows('sendIntent')[0]);
+    const attempt = structuredClone(f.db.rows('sendExecution')[0]);
+    await expect(f.review()).resolves.toMatchObject({
+      canRetryUnconfirmed: true, canReviewNotSent: false, reconfirmIntegrationId: 'account', expectedResolutionRevision: 1,
+    });
+    expect(f.db.rows('sendIntent')[0]).toEqual(before);
+    await expect(f.submit({ confirmedIntegrationId: undefined })).rejects.toThrow();
+    await expect(f.submit({ confirmedIntegrationId: 'other' })).rejects.toThrow();
+    await expect(f.submit({ confirmDuplicateRisk: false })).rejects.toThrow();
+    expect(f.db.rows('post')[0].accountResolution).toBe('PRESELECTION_REQUIRED');
+    const accepted = await f.submit();
+    await expect(f.submit()).resolves.toEqual(accepted);
+    await expect(f.submit({ confirmedIntegrationId: 'other' })).rejects.toThrow('SEND_RETRY_REQUEST_CONFLICT');
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ id: before.id, status: 'QUEUED',
+      fencingVersion: before.fencingVersion, context: { manualPostNow: true, explicitAccountSelection: 'account' } });
+    expect(f.db.rows('post')[0].accountResolution).toBe('RESOLVED');
+    expect(f.db.rows('sendExecution')).toEqual([attempt]);
+    expect(f.db.rows('sendSegment')[0].status).toBe('UNKNOWN');
+    expect(f.db.rows('sendQuotaReservation')[0].state).toBe('HELD');
+    await expect(f.submit({ requestId: 'second' })).rejects.toThrow();
+    await expect(f.review()).rejects.toThrow();
+  });
+
+  it.each(['fence', 'active', 'content', 'actor', 'receipt', 'inherited', 'mode', 'confirmed', 'lease', 'permit', 'late'])(
+    'leaves a queued retry held after a change to %s', async kind => {
+      const f = await heldRetry();
+      const intent = f.db.rows('sendIntent')[0], post = f.db.rows('post')[0];
+      if (kind === 'fence') intent.fencingVersion++;
+      if (kind === 'active') intent.activeExecutionId = 'other';
+      if (kind === 'content') post.content = 'edited';
+      if (kind === 'actor') intent.target.id = '456';
+      if (kind === 'receipt') f.db.rows('sendMutationReceipt').length = 0;
+      if (kind === 'inherited') post.accountSelectionMode = 'INHERIT';
+      if (kind === 'mode') f.db.rows('settings')[0].value = { mode: 'AUTONOMOUS', revision: 2 };
+      if (kind === 'confirmed') f.db.rows('sendSegment')[0].status = 'CONFIRMED';
+      if (kind === 'lease') f.db.rows('sendExecution')[0].leaseExpiresAt = new Date(Date.now() + 60000);
+      if (kind === 'permit') f.db.rows('sendSegment')[0].submitBefore = new Date(Date.now() + 60000);
+      if (kind === 'late') intent.status = 'RECONCILING';
+      await expect(f.submit()).rejects.toThrow();
+      expect(f.db.rows('post')[0].accountResolution).toBe('PRESELECTION_REQUIRED');
+      expect(f.db.rows('sendExecution')).toHaveLength(1);
+    });
+
+  it('requires confirmation before requeue when the mode changed after a legacy explicit Post', async () => {
+    const f = await uncertainPost();
+    f.db.rows('sendIntent')[0].context = { manualPostNow: true };
+    f.db.rows('sendExecution')[0].context = { manualPostNow: true };
+    f.db.rows('settings')[0].updatedAt = new Date();
+    await expect(f.service.postReview('org', 'user', f.execution.id, 'root')).resolves.toMatchObject({
+      reconfirmIntegrationId: 'account', canRetryUnconfirmed: true,
+    });
+    await expect(retry(f)).rejects.toThrow('SEND_BINDING_RECONFIRMATION_REQUIRED');
+    expect(f.db.rows('sendIntent')[0].status).toBe('RECONCILING');
+    await f.service.retryUnconfirmedPost('org', 'user', f.execution.id, 'root', {
+      ...request(), confirmDuplicateRisk: true, confirmedIntegrationId: 'account',
+    });
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({
+      status: 'QUEUED', context: { explicitAccountSelection: 'account', manualPostNow: true },
+    });
+    expect(f.db.rows('sendExecution')[0].status).toBe('RETRY_REQUESTED');
+  });
+});
+
 describe('single browser publication receipts', () => {
   it.each(['POST', 'REPLY'])('settles a %s with its verified link and no invented ID', async action => {
     const f = await uncertainPost();
@@ -91,6 +170,24 @@ describe('manual Post Now selects the current sending account', () => {
     await expect(f.service.rescheduleQueuedPost('org', 'root', 'current-user', new Date(), 0, 1, true,
       { integrationId: 'current-account', requestId: 'unreviewed', reviewedExecutionId }))
       .rejects.toThrow('SEND_DUPLICATE_RISK_CONFIRMATION_REQUIRED');
+    expect(f.db.rows('sendExecution')[0].status).toBe('RECONCILING');
+  });
+
+  it('cannot change accounts or edit to bypass a saved publication clue', async () => {
+    const f = await selectCurrentAccount();
+    const segment = f.db.rows('sendSegment')[0];
+    segment.result = { ...segment.result, url: 'https://x.com/alice/status/123' };
+    await expect(f.submit()).rejects.toThrow('SEND_PUBLICATION_REVIEW_REQUIRED');
+    const body = { requestId: 'edit-with-evidence', projectId: 'project', type: 'now', date: new Date().toISOString(),
+      posts: [{ integration: { id: 'current-account' }, providerIdentifier: 'x', publishMethod: 'extension',
+        expectedRouteRevision: 0, expectedContentRevision: 1, reviewedExecutionId: f.execution.id,
+        value: [{ id: 'root', content: 'changed', image: [] as unknown[] }] }] };
+    Object.assign(f.policies, { lockSystemInTransaction: f.policies.getSystem });
+    const write = vi.fn();
+    await expect(f.service.editUnsentPost('org', 'current-user', body as any, write))
+      .rejects.toThrow('SEND_PUBLICATION_REVIEW_REQUIRED');
+    expect(write).not.toHaveBeenCalled();
+    expect(f.db.rows('post')[0]).toMatchObject({ integrationId: 'account', content: 'hello' });
     expect(f.db.rows('sendExecution')[0].status).toBe('RECONCILING');
   });
 

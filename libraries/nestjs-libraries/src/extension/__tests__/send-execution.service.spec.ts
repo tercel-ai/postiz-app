@@ -823,6 +823,97 @@ describe('local video account occupancy and late receipts', () => {
     return { ...f, original, permit, scope: { executionId: original.executionId, videoId } };
   }
 
+  it('keeps a historical TikTok retry unclaimable until the original account is confirmed', async () => {
+    const f = await videoAttempt(true, 'tiktok');
+    const { executionId, leaseToken } = f.original;
+    await f.executions.outcome(auth, executionId, 0, leaseToken, { eventId: 'lost', status: 'unknown' });
+    vi.setSystemTime(+now + 180_000);
+    await f.service.retryUnconfirmedPost('org', 'user', executionId, 'root',
+      { requestId: 'old-client', expectedResolutionRevision: 0, confirmDuplicateRisk: true });
+    // Reproduce the older stored shape after the organization switched back to Controlled.
+    const intent = f.db.rows('sendIntent')[0];
+    intent.context = { manualPostNow: true };
+    delete f.db.rows('sendExecution')[0].context.explicitAccountSelection;
+    f.db.rows('settings')[0].updatedAt = new Date();
+    const session = f.db.rows('extensionNodeSession')[0];
+    session.verificationExpiresAt = new Date(Date.now() + 300_000);
+    const actor = { id: session.accountIdentity.id, idNamespace: session.accountIdentity.namespace };
+    f.bindings.resolveForEnqueueInTransaction.mockResolvedValue({
+      integrationId: 'account', providerIdentifier: 'tiktok', bindingSource: 'EXPLICIT',
+      bindingRevision: null, canonicalAccountKey: intent.canonicalAccountKey, targetAccount: actor,
+    });
+    const claim = (requestId: string) => f.executions.claim(auth, { ...native, rootPostId: 'root', requestId });
+    await expect(claim('first')).resolves.toMatchObject({ items: [], reason: 'SEND_BINDING_RECONFIRMATION_REQUIRED' });
+    await expect(f.service.postReview('org', 'user', executionId, 'root')).resolves.toMatchObject({
+      canRetryUnconfirmed: true, reconfirmIntegrationId: 'account',
+    });
+    await expect(claim('poll')).resolves.toMatchObject({ items: [], reason: 'SEND_BINDING_RECONFIRMATION_REQUIRED' });
+    expect(f.db.rows('sendExecution')).toHaveLength(1);
+    const submit = (requestId: string) => f.service.retryUnconfirmedPost('org', 'user', executionId, 'root', {
+      requestId, expectedResolutionRevision: 1, confirmedIntegrationId: 'account', confirmDuplicateRisk: true,
+    });
+    const results = await Promise.allSettled([submit('one'), submit('two')]);
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(f.db.rows('sendExecution')).toHaveLength(1);
+    expect(f.db.rows('sendSegment')[0].status).toBe('UNKNOWN');
+    await expect(claim('poll')).resolves.toMatchObject({ items: [] });
+    f.db.rows('extensionNodeSession')[0].accountIdentity = { id: '987654321', namespace: actor.idNamespace };
+    await expect(claim('wrong-actor')).resolves.toMatchObject({ items: [] });
+    f.db.rows('extensionNodeSession')[0].accountIdentity = { id: actor.id, namespace: actor.idNamespace };
+    f.db.rows('accountWriteState')[0].nextWriteNotBefore = new Date(Date.now() + 60_000);
+    await expect(claim('paced')).resolves.toMatchObject({ items: [] });
+    vi.advanceTimersByTime(60_000);
+    await expect(claim('ready')).resolves.toMatchObject({ items: [{ integrationId: 'account', sendIntentId: intent.id }] });
+    expect(f.db.rows('sendSegment')[1].authorizedAt).toBeFalsy();
+  });
+
+  it.each([
+    { url: 'https://www.tiktok.com/@alice/video/7717599013259906324' },
+    { evidence: 'Phase: SUBMITTING; code: TIKTOK_POST_ROW_UNVERIFIED.' },
+  ])('blocks a TikTok retry with an observed video after duplicate-risk confirmation (%j)', async clue => {
+    const f = await videoAttempt(true, 'tiktok');
+    const { executionId, leaseToken } = f.original;
+    await f.executions.outcome(auth, executionId, 0, leaseToken, { eventId: 'lost', status: 'unknown', ...clue });
+    await f.executions.outcome(auth, executionId, 0, leaseToken, { eventId: 'timeout', status: 'unknown' });
+    expect(f.db.rows('sendOutcomeEvent')).toHaveLength(2);
+    vi.setSystemTime(+now + 180_000);
+    expect(await f.service.postReview('org', 'user', executionId, 'root')).toMatchObject({
+      canRetryUnconfirmed: false, canReviewNotSent: false, retryBlockedReason: 'SEND_PUBLICATION_REVIEW_REQUIRED',
+    });
+    await expect(f.service.retryUnconfirmedPost('org', 'user', executionId, 'root', {
+      requestId: 'website-retry', expectedResolutionRevision: 0, confirmDuplicateRisk: true, type: 'now',
+    })).rejects.toThrow('SEND_PUBLICATION_REVIEW_REQUIRED');
+    await expect(f.service.reviewPostNotSent('org', 'user', executionId, 'root', {
+      eventId: 'absence', expectedResolutionRevision: 0, reviewedNotSent: true, draftsClosed: true,
+    })).rejects.toThrow('SEND_PUBLICATION_REVIEW_REQUIRED');
+    const savedSegment = f.db.rows('sendSegment')[0];
+    vi.setSystemTime(savedSegment.submitBefore);
+    await expect(f.executions.stop(auth, executionId, 0, leaseToken, {
+      eventId: 'stop', executorStoppedAt: new Date().toISOString(), lastPhase: 'CANCELLED_BEFORE_SUBMIT',
+      journalDigest: 'a'.repeat(64), permitHash: savedSegment.permitHash, noPendingSubmit: true,
+    })).rejects.toThrow('SEND_PUBLICATION_REVIEW_REQUIRED');
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'RECONCILING', activeExecutionId: executionId });
+    expect(f.db.rows('sendSegment')[0]).toMatchObject({ status: 'UNKNOWN', result: clue });
+    expect(f.db.rows('sendExecution')).toHaveLength(1);
+  });
+
+  it('keeps a previously queued TikTok retry with saved evidence unclaimable', async () => {
+    const f = await videoAttempt(true, 'tiktok');
+    const { executionId, leaseToken } = f.original;
+    await f.executions.outcome(auth, executionId, 0, leaseToken, { eventId: 'lost', status: 'unknown' });
+    vi.setSystemTime(+now + 180_000);
+    await f.service.retryUnconfirmedPost('org', 'user', executionId, 'root', {
+      requestId: 'previous-client', expectedResolutionRevision: 0, confirmDuplicateRisk: true,
+    });
+    const oldSegment = f.db.rows('sendSegment')[0];
+    oldSegment.result = { ...oldSegment.result, platformId: '7717599013259906324' };
+    f.db.rows('extensionNodeSession')[0].verificationExpiresAt = new Date(Date.now() + 300_000);
+    await expect(f.executions.claim(auth, { ...native, rootPostId: 'root', requestId: 'should-hold' }))
+      .resolves.toMatchObject({ items: [], reason: 'SEND_PUBLICATION_REVIEW_REQUIRED' });
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'QUEUED', activeExecutionId: null });
+    expect(f.db.rows('sendExecution')).toHaveLength(1);
+  });
+
   it('allows only an explicit TikTok retry after three minutes while the upload cap is still live', async () => {
     const f = await videoAttempt(true, 'tiktok');
     const { executionId, leaseToken } = f.original;
@@ -834,7 +925,7 @@ describe('local video account occupancy and late receipts', () => {
     await expect(review()).resolves.toMatchObject({ canRetryUnconfirmed: false, retryAvailableAt: new Date(+now + 180_000).toISOString() });
     await expect(retry(true)).rejects.toThrow('SEND_POST_REVIEW_NOT_SETTLED');
     vi.setSystemTime(+now + 180_000);
-    expect(Date.parse(f.permit!.submitBefore!)).toBeGreaterThan(Date.now());
+    expect(f.db.rows('sendSegment')[0].submitBefore.getTime()).toBeGreaterThan(Date.now());
     await expect(review()).resolves.toMatchObject({ canRetryUnconfirmed: true });
     await expect(retry()).rejects.toThrow('SEND_DUPLICATE_RISK_CONFIRMATION_REQUIRED');
     expect(f.db.rows('sendIntent')[0].status).toBe('RECONCILING');
@@ -911,6 +1002,35 @@ describe('local video account occupancy and late receipts', () => {
     return { ...proof, failureCode: 'TIKTOK_PRE_PUBLISH_STOPPED' as const,
       tiktokStop: { fencingVersion: f.original.fencingVersion } };
   }
+
+
+  it.each(['tiktok', 'youtube'] as const)('returns an old automatically queued %s stop to manual retry', async platform => {
+    const f = await videoAttempt(true, platform);
+    const proof = platform === 'tiktok' ? prePublishProof(f) : preSaveProof(f, 'verified_draft');
+    await f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, proof);
+    const retryAt = new Date(+now + 180_000);
+    const post = f.db.rows('post')[0];
+    const intent = f.db.rows('sendIntent')[0];
+    const event = f.db.rows('sendOutcomeEvent')[0];
+    const receipt = structuredClone(f.db.rows('sendSegment')[0].result);
+    // Old servers stored an automatic retry deadline in the outcome response and advanced the fence.
+    Object.assign(f.db.rows('sendExecution')[0], { status: 'RETRY_REQUESTED', resolutionRevision: 0 });
+    Object.assign(intent, { status: 'QUEUED', fencingVersion: intent.fencingVersion + 1 });
+    Object.assign(post, { state: 'QUEUE', error: null, publishDate: retryAt });
+    event.result.retryNotBefore = retryAt.toISOString();
+    vi.setSystemTime(retryAt);
+    const claim = (requestId: string) => f.executions.claim(auth, { ...native, rootPostId: 'root', requestId, youtubeDraftRetry: true });
+    await expect(claim('no-user-retry')).resolves.toMatchObject({ items: [], reason: 'SEND_DEFINITELY_NOT_SUBMITTED' });
+    expect(f.db.rows('sendExecution')).toHaveLength(1);
+    expect(f.db.rows('sendExecution')[0].status).toBe('FAILED_FINAL');
+    expect(f.db.rows('post')[0].state).toBe('ERROR');
+    expect(f.db.rows('sendSegment')[0].result).toEqual(receipt);
+    expect(f.db.rows('sendOutcomeEvent')[0].result.retryNotBefore).toBe(retryAt.toISOString());
+    await expect(f.service.retry('org', 'root', 'user')).resolves.toMatchObject({ status: 'QUEUED' });
+    const [replacement] = (await claim('after-user-retry')).items;
+    expect(replacement.segments[0].id).toBe('root');
+    expect(replacement.youtubeDraft).toEqual(platform === 'youtube' ? f.scope : undefined);
+  });
 
   it('requires manual retry of a stopped TikTok Post and rechecks account pacing at the three-minute deadline', async () => {
     const f = await videoAttempt(true, 'tiktok');

@@ -60,6 +60,28 @@ describe('durable browser write admission', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each([{ platformPostId: '123456789' }, { url: 'https://x.com/sender/status/123456789' }])(
+    'requires review of a saved autonomous publication candidate (%j)', async candidate => {
+      const { db, service } = setup();
+      for (const id of ['original', 'unrelated'])
+        db.seed('post', { id, organizationId: 'org', deletedAt: null, state: 'QUEUE',
+          providerIdentifier: 'x', sendIntentId: null, executionProtocol: null });
+      const body = { ...begin, postId: 'original' };
+      const original = await service.beginBrowserWrite('org', 'user', body);
+      await service.settleBrowserWrite('org', 'user', original.id, { ...owner, status: 'UNKNOWN', ...candidate });
+      await expect(service.beginBrowserWrite('org', 'user', { ...body, requestId: 'reviewed', reviewedWriteId: original.id }))
+        .rejects.toThrow('SEND_PUBLICATION_REVIEW_REQUIRED');
+      const receipt = db.rows('sendMutationReceipt').find(row => row.id === original.id)!;
+      expect(receipt.result.supersededBy).toBeUndefined();
+
+      // A receipt from an earlier backend may already have a supersession marker.
+      receipt.result.supersededBy = 'old-retry';
+      await expect(service.beginBrowserWrite('org', 'user', { ...body, requestId: 'old-queue' }))
+        .rejects.toThrow('SEND_PUBLICATION_REVIEW_REQUIRED');
+      await expect(service.beginBrowserWrite('org', 'user', { ...begin, requestId: 'fresh', postId: 'unrelated' }))
+        .resolves.toMatchObject({ admitted: true });
+    });
+
   it('rejects old YouTube reply writers before recording an autonomous effect', async () => {
     const { service, db } = setup();
     await expect(service.beginBrowserWrite('org', 'user', {

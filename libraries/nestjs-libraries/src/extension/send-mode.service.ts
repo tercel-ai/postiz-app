@@ -11,7 +11,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma/prisma.service';
-import { SEND_MODE_ORGANIZATION_PREFIX, organizationSendModeKey, canonicalSendAccount, lockSendSettingIn, sendHash, sendJson, sendTransaction } from './send-coordination.utils';
+import { SEND_MODE_ORGANIZATION_PREFIX, organizationSendModeKey, canonicalSendAccount, lockSendSettingIn, sendHash, sendJson, sendTransaction, hasPublicationEvidence } from './send-coordination.utils';
 import {
   BeginBrowserWriteDto,
   BrowserWriteOutcomeDto,
@@ -73,6 +73,14 @@ interface AutonomousEffectResult {
   quotaWriteKind?: 'WRITE' | 'REPLY';
   quotaUnits?: number;
 }
+function hasAutonomousPostPublicationEvidence(effect: AutonomousEffectResult): boolean {
+  if (effect.action !== 'POST' || effect.status !== 'UNKNOWN') return false;
+  const candidate = effect.result as { url?: string; postId?: string } | null;
+  return hasPublicationEvidence([{
+    status: effect.status, result: { status: 'unknown', url: candidate?.url, platformId: candidate?.postId },
+  }]);
+}
+
 export interface SendModeBlockers {
   legacyQueuedPosts: number;
   legacyReplyDrafts: number;
@@ -2123,6 +2131,8 @@ export class SendModeService {
             effect.browserUserId !== userId || effect.status !== 'UNKNOWN' || effect.supersededBy ||
             effect.postIds?.length !== 1 || effect.postIds[0] !== post.id || effect.platform !== platform)
           throw new ConflictException('AUTONOMOUS_EFFECT_RECONCILIATION_REQUIRED');
+        if (hasAutonomousPostPublicationEvidence(effect))
+          throw new ConflictException('SEND_PUBLICATION_REVIEW_REQUIRED');
         const retryAt = Date.parse(effect.unknownAt ?? original.createdAt.toISOString()) + 180_000;
         if (Date.now() < retryAt) throw new ConflictException('ACCOUNT_WRITE_INTERVAL');
         const changed = await tx.sendMutationReceipt.updateMany({ where: { id: original.id,
@@ -2225,7 +2235,12 @@ export class SendModeService {
         throw new ConflictException('HANDOVER_ACCOUNT_CHANGED');
       if (handoverTarget && body.handoverAccountVerification !== true)
         throw new ConflictException('HANDOVER_EXTENSION_UPGRADE_REQUIRED');
-      const records = (await this.autonomousRecordsIn(tx, organizationId)).filter(({ result }) =>
+      const savedRecords = await this.autonomousRecordsIn(tx, organizationId);
+      // A late receipt on a superseded attempt still protects this Post without holding other posts.
+      if (post && savedRecords.some(({ result }) =>
+          result.postIds?.includes(post.id) && hasAutonomousPostPublicationEvidence(result)))
+        throw new ConflictException('SEND_PUBLICATION_REVIEW_REQUIRED');
+      const records = savedRecords.filter(({ result }) =>
         !(result.status === 'UNKNOWN' && result.supersededBy));
       if (
         records.some(

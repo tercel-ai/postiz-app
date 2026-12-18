@@ -136,6 +136,7 @@ class YouTubeDraftRetryDto {
 }
 
 export class RetryUnconfirmedPostDto extends RetryUnconfirmedSendDto {
+  @IsOptional() @IsString() @Matches(/\S/) @MaxLength(128) confirmedIntegrationId?: string;
   @IsOptional() @IsBoolean() confirmDuplicateRisk?: boolean;
   @IsOptional() @ValidateNested() @Type(() => RetryRedditFlairDto) redditFlair?: RetryRedditFlairDto;
   @IsOptional() @ValidateNested() @Type(() => YouTubeDraftRetryDto) youtubeDraft?: YouTubeDraftRetryDto;

@@ -415,7 +415,12 @@ export class ExtensionNodeService {
     id: string | undefined,
     token: string | undefined,
     body: ExtensionSessionReportDto,
-    creation: { canCreateChannels?: boolean; maxChannels?: number | null; allowedProviderIds?: readonly string[] } = {}
+    creation: {
+      canCreateChannels?: boolean;
+      maxChannels?: number | null;
+      allowedProviderIds?: readonly string[];
+      creationEntitlementUnavailable?: true;
+    } = {}
   ) {
     if (!Number.isSafeInteger(body.reportSequence) || body.reportSequence! < 1)
       throw new BadRequestException('REPORT_SEQUENCE_REQUIRED');
@@ -562,10 +567,11 @@ export class ExtensionNodeService {
           )
         ) {
           const identityService = new SocialAccountIdentityService(this.db);
+          const provider = observationProvider(entry);
+          const providerAllowsCreation = creation.allowedProviderIds?.includes(provider) ?? true;
           const options = {
             source: 'EXTENSION' as const,
-            canCreate: creation.canCreateChannels === true &&
-              (creation.allowedProviderIds?.includes(observationProvider(entry)) ?? true),
+            canCreate: creation.canCreateChannels === true && providerAllowsCreation,
             maxChannels: creation.maxChannels,
             handle: entry.handle,
             name: entry.name,
@@ -619,7 +625,10 @@ export class ExtensionNodeService {
               }
             );
           }
-          registration = resolved;
+          registration = creation.creationEntitlementUnavailable && providerAllowsCreation &&
+            resolved.blockCode === 'ACCOUNT_CREATION_NOT_ALLOWED'
+            ? { ...resolved, blockCode: 'ACCOUNT_CHANNEL_ENTITLEMENT_UNAVAILABLE' }
+            : resolved;
           matched = resolved.account?.id ?? null;
         }
         const decision = sessionDecision(entry, prior, now, matched);

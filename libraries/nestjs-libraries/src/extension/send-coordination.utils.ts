@@ -234,6 +234,25 @@ export function recordedYouTubeDraft(execution: SendExecution, segment: Pick<Sen
   if (match) return { executionId: execution.id, videoId: match[1] };
 }
 
+/** An observed resource needs verification before another write of the same content. */
+export function hasPublicationEvidence(
+  segments: ReadonlyArray<{ status: SendSegment['status']; result: unknown }>,
+  youtubeDraft?: YouTubeDraftRetry
+): boolean {
+  return segments.some(segment => {
+    if (segment.status !== 'UNKNOWN') return false;
+    const result = segment.result as { status?: string; url?: string; platformId?: string; evidence?: string } | null;
+    if (result?.status !== 'unknown') return false;
+    if (typeof result.evidence === 'string' && result.evidence.endsWith('code: TIKTOK_POST_ROW_UNVERIFIED.')) return true;
+    const url = typeof result.url === 'string' ? result.url.trim() : '';
+    const platformId = typeof result.platformId === 'string' ? result.platformId.trim() : '';
+    // The existing YouTube protocol may resume this exact draft after validating its source.
+    if (youtubeDraft && url === `https://www.youtube.com/watch?v=${youtubeDraft.videoId}` &&
+        (!platformId || platformId === youtubeDraft.videoId)) return false;
+    return !!(url || platformId);
+  });
+}
+
 const MISSING_RESULT_AFTER_EXPIRY = 'The browser lease and submit permit expired before a result was reported. Phase: AUTHORIZED; code: SEND_RESULT_MISSING_AFTER_EXPIRY.';
 
 function readMissingResultAfterExpiry(segment: Pick<SendSegment, 'status' | 'result'>) {

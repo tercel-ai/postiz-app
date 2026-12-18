@@ -57,6 +57,7 @@ import {
   localOpfsVideo,
   readYouTubeDraftRetry,
   recordedYouTubeDraft,
+  hasPublicationEvidence,
   type YouTubeDraftRetry,
   type LocalVideoStopProof,
   X_THREAD_MIN_PERMIT_MS,
@@ -286,7 +287,12 @@ export class SendCoordinatorService {
       let nextSendNotBefore: Date | null = null;
       let blockingExecutionId: string | null = null;
       let reason: string | null = blockCode ?? (summary.paused ? 'ACCOUNT_BINDINGS_NOT_ENABLED' : null);
-      reason ??= accountBlock;
+      const reviewExecution = executions.find(execution => execution.id === intent?.activeExecutionId);
+      const reviewSegment = segments.find(segment => segment.executionId === reviewExecution?.id && segment.segmentIndex === 0);
+      const publicationReview = !summary.hasConfirmedSegments && hasPublicationEvidence(segments,
+        readYouTubeDraftRetry(intent?.context) ?? (reviewExecution && reviewSegment ? recordedYouTubeDraft(reviewExecution, reviewSegment) : undefined));
+      if (publicationReview) summary.allowedActions.retry = { allowed: false, reason: 'SEND_PUBLICATION_REVIEW_REQUIRED' };
+      reason ??= publicationReview ? 'SEND_PUBLICATION_REVIEW_REQUIRED' : accountBlock;
       if (!reason && intent && ['QUEUED', 'RESERVED'].includes(intent.status) && await this.legacyStopRequiredIn(tx, intent, serverNow))
         reason = 'SEND_RECONCILIATION_REQUIRED';
       const localVideo = localOpfsVideo(root.image);
@@ -306,7 +312,7 @@ export class SendCoordinatorService {
         summary.status = 'RECONCILING';
       }
       if (!reason && root.error === 'LOCAL_MEDIA_MISSING' && summary.status === 'FAILED_FINAL') reason = root.error;
-      if (!blockCode && summary.status === 'RECONCILING' && activeUpload) {
+      if (!blockCode && !publicationReview && summary.status === 'RECONCILING' && activeUpload) {
         const localSegment = segments.find(row => row.executionId === activeUpload.id && row.segmentIndex === 0);
         if (readYouTubeDraftRetry(intent?.context) || (localSegment && recordedYouTubeDraft(activeUpload, localSegment)))
           summary.allowedActions.retry.reason = 'YOUTUBE_DRAFT_RETRY_REQUIRED';
@@ -525,6 +531,18 @@ export class SendCoordinatorService {
     if (intent.routeRevision !== post.routeRevision || intent.contentRevision !== post.contentRevision) return 'SEND_INTENT_REVISION_MISMATCH';
     if (!['QUEUED', 'RESERVED'].includes(intent.status)) return 'SEND_INTENT_NOT_QUEUED';
     if (intent.hasConfirmedSegments) return 'SEND_INTENT_ALREADY_PARTIALLY_CONFIRMED';
+    if (await this.publicationReviewRequiredIn(tx, intent)) return 'SEND_PUBLICATION_REVIEW_REQUIRED';
+    const oldVideoRetry = await this.legacyAutomaticVideoRetryIn(tx, intent, post.image);
+    if (oldVideoRetry) {
+      if (intent.status === 'QUEUED' && !intent.activeExecutionId && !post.claimedAt && !post.releaseId && !post.releaseURL) {
+        // The former automatic retry never had a replacement writer. Restore its proven stop
+        // so the existing manual Retry can resume it while retaining the receipt and pacing.
+        await tx.sendExecution.update({ where: { id: oldVideoRetry.id }, data: { status: 'FAILED_FINAL' } });
+        await tx.sendIntent.update({ where: { id: intent.id }, data: { status: 'FAILED_FINAL', revision: { increment: 1 } } });
+        await tx.post.update({ where: { id: post.id }, data: { state: 'ERROR', error: 'SEND_DEFINITELY_NOT_SUBMITTED' } });
+      }
+      return 'SEND_DEFINITELY_NOT_SUBMITTED';
+    }
     if (await this.legacyStopRequiredIn(tx, intent, now)) return 'SEND_RECONCILIATION_REQUIRED';
     const planBlock = action === 'POST' && post.operationPlanId ? redditPlanScheduleBlock(post) : undefined;
     if (planBlock) return planBlock;
@@ -704,6 +722,7 @@ export class SendCoordinatorService {
           intent.routeRevision !== expectedRouteRevision || intent.contentRevision !== expectedContentRevision)
         reject('SEND_CONTENT_REVISION_CONFLICT');
       assertControlledLocalVideoPost(posts);
+      if (!recovering && await this.publicationReviewRequiredIn(tx, intent)) reject('SEND_PUBLICATION_REVIEW_REQUIRED');
       if (!selection && publishNow && await controlledAccountSelectionBlockIn(tx, intent, root) === 'SEND_BINDING_RECONFIRMATION_REQUIRED')
         reject('SEND_BINDING_RECONFIRMATION_REQUIRED');
       if (!selection && (await tx.sendExecution.count({ where: { organizationId: org, sendIntentId: intent.id,
@@ -1035,6 +1054,8 @@ export class SendCoordinatorService {
         : [];
       const recovering = body.type === 'now' && intent?.status === 'RECONCILING';
       if (readYouTubeDraftRetry(intent?.context)) reject('YOUTUBE_DRAFT_RETRY_REQUIRED');
+      if (intent && body.type !== 'draft' && !recovering && hasPublicationEvidence(segments))
+        reject('SEND_PUBLICATION_REVIEW_REQUIRED');
       if (intent && await controlledAccountSelectionBlockIn(tx, intent, root) === 'SEND_BINDING_RECONFIRMATION_REQUIRED')
         root.accountResolution = 'PRESELECTION_REQUIRED';
       const canEditBeforeSend = canChangePostAccount(root, intent, executions, segments);
@@ -2019,6 +2040,8 @@ export class SendCoordinatorService {
       },
     });
     if (prior) return prior;
+    if (kind === 'API' && await this.publicationReviewRequiredIn(tx, intent)) reject('SEND_PUBLICATION_REVIEW_REQUIRED');
+    if (await this.legacyAutomaticVideoRetryIn(tx, intent, root.image)) reject('SEND_DEFINITELY_NOT_SUBMITTED');
     if (kind === 'EXTENSION' && await this.legacyStopRequiredIn(tx, intent, now)) reject('STOP_CONFIRMATION_REQUIRED');
     const planBlock = intent.action === 'POST' && root.operationPlanId ? redditPlanScheduleBlock(root) : undefined;
     if (planBlock) reject(planBlock);
@@ -2257,6 +2280,8 @@ export class SendCoordinatorService {
       postSendHash(post) !== segment.contentHash
     )
       reject('SEND_CONTENT_CHANGED');
+    if (index === 0 && await this.publicationReviewRequiredIn(tx, intent)) reject('SEND_PUBLICATION_REVIEW_REQUIRED');
+    if (index === 0 && await this.legacyAutomaticVideoRetryIn(tx, intent, post.image)) reject('SEND_DEFINITELY_NOT_SUBMITTED');
     if (execution.kind === 'EXTENSION' && index === 0 && !intent.hasConfirmedSegments) {
       if (await this.legacyStopRequiredIn(tx, intent, now)) reject('STOP_CONFIRMATION_REQUIRED');
       if (execution.integrationId !== intent.integrationId) reject('SEND_TARGET_ACCOUNT_MISMATCH');
@@ -2642,8 +2667,8 @@ export class SendCoordinatorService {
     index: number,
     outcome: SendOutcome,
     now: Date,
-    { verifiedReply = false, verifiedXDraft = false, stoppedAt, videoStop }:
-      { verifiedReply?: boolean; verifiedXDraft?: boolean; stoppedAt?: Date;
+    { verifiedReply = false, verifiedXDraft = false, administratorReview = false, stoppedAt, videoStop }:
+      { verifiedReply?: boolean; verifiedXDraft?: boolean; administratorReview?: boolean; stoppedAt?: Date;
         videoStop?: LocalVideoStopProof & { stoppedAt: Date } } = {}
   ) {
     if (
@@ -2699,8 +2724,18 @@ export class SendCoordinatorService {
         },
       },
     });
+    // Keep an observed publication candidate when a subsequent uncertain report has fewer details.
+    // Each report is still recorded in the outcome ledger below.
+    const unknownResult = hasPublicationEvidence([segment]) &&
+      !hasPublicationEvidence([{ status: 'UNKNOWN', result: outcome }])
+      ? sendJson(segment.result) : sendJson(outcome);
     const stoppedYouTubeDraft = videoStop
       ? await this.assertLocalVideoStopIn(tx, execution, intent, segment, videoStop, now) : undefined;
+    // A generic stop report cannot overrule a publication candidate. Existing exact-draft
+    // proof and audited administrator reconciliation can settle the original execution.
+    if (outcome.status === 'definitely_not_submitted' && !administratorReview &&
+        hasPublicationEvidence([segment], stoppedYouTubeDraft))
+      reject('SEND_PUBLICATION_REVIEW_REQUIRED');
     const stopRetryFloor = new Date(Math.max(now.getTime(),
       (stoppedAt ?? videoStop?.stoppedAt ?? now).getTime() + SEND_RETRY_DELAY_MS));
     if (execution.platform === 'youtube' && isLongLocalVideoExecution(execution) && outcome.status === 'confirmed' &&
@@ -2816,7 +2851,7 @@ export class SendCoordinatorService {
       await tx.sendExecution.update({ where: { id: execution.id }, data: { gapMs: confirmationGapMs } });
     }
     if (conflict) {
-      if (unpermittedUnknown || (superseded && outcome.status === 'unknown' && segment.status !== 'CONFIRMED')) await tx.sendSegment.update({ where: { id: segment.id }, data: { status: 'UNKNOWN', result: sendJson(outcome) } });
+      if (unpermittedUnknown || (superseded && outcome.status === 'unknown' && segment.status !== 'CONFIRMED')) await tx.sendSegment.update({ where: { id: segment.id }, data: { status: 'UNKNOWN', result: unknownResult } });
       // Persist conflicting evidence and freeze the current owner; never roll this back by throwing inside the transaction.
       await tx.sendIntent.update({
         where: { id: intent.id },
@@ -2955,7 +2990,7 @@ export class SendCoordinatorService {
         if (unpermittedUnknown) await tx.accountWriteState.update({ where: { id: account.id }, data: { activeExecutionId: execution.id } });
         await tx.sendSegment.update({
           where: { id: segment.id },
-          data: { status: 'UNKNOWN', result: sendJson(outcome) },
+          data: { status: 'UNKNOWN', result: unknownResult },
         });
         await tx.sendExecution.update({
           where: { id: execution.id },
@@ -3234,8 +3269,10 @@ export class SendCoordinatorService {
           !['UNKNOWN', 'NOT_SUBMITTED'].includes(segment.status) ||
           (segment.submitBefore && segment.submitBefore > now))
         reject('SEND_REPLY_VERIFICATION_NOT_SETTLED');
-      if (body.status === 'definitely_not_submitted' && intent.hasConfirmedSegments)
-        reject('SEND_RETRY_UNSAFE');
+      if (body.status === 'definitely_not_submitted') {
+        if (intent.hasConfirmedSegments) reject('SEND_RETRY_UNSAFE');
+        if (await this.publicationReviewRequiredIn(tx, intent)) reject('SEND_PUBLICATION_REVIEW_REQUIRED');
+      }
       const result = await this.outcomeIn(tx, execution, 0, event, now, { verifiedReply: true });
       if (result.conflict) reject('SEND_OUTCOME_CONFLICT_REQUIRES_RECONCILIATION');
       const settled = await tx.sendIntent.findUniqueOrThrow({ where: { id: intent.id } });
@@ -3256,6 +3293,7 @@ export class SendCoordinatorService {
     const { execution, segments } = await this.sendReviewScope(tx, org, null, intent.activeExecutionId, rootId);
     if (readYouTubeDraftRetry(intent.context) || recordedYouTubeDraft(execution, segments[0]))
       reject('YOUTUBE_DRAFT_RETRY_REQUIRED');
+    if (await this.publicationReviewRequiredIn(tx, intent)) reject('SEND_PUBLICATION_REVIEW_REQUIRED');
     const account = await this.assertPostReviewStopped(tx, execution, intent, segments, now, false);
     if (account.activeExecutionId === execution.id &&
         (await releaseExpiredAccountWriterIn(tx, account, now)).activeExecutionId === execution.id)
@@ -3267,7 +3305,7 @@ export class SendCoordinatorService {
   }
 
   /** Resolve the exact frozen chain. A null user is reserved for the already authorized in-place Post Now. */
-  private async sendReviewScope(tx: Prisma.TransactionClient, org: string, user: string | null, executionId: string, rootPostId: string, action: 'POST' | 'REPLY' = 'POST') {
+  private async sendReviewScope(tx: Prisma.TransactionClient, org: string, user: string | null, executionId: string, rootPostId: string, action: 'POST' | 'REPLY' = 'POST', ownerRetry = false) {
     if (user !== null) await this.assertMember(tx, org, user);
     const execution = await this.execution(tx, org, executionId);
     const intent = await tx.sendIntent.findFirst({ where: { id: execution.sendIntentId, organizationId: org } });
@@ -3278,6 +3316,9 @@ export class SendCoordinatorService {
       if (owner !== user && node?.registeredByUserId !== user)
         throw new ForbiddenException('SEND_POST_REVIEW_PERMISSION_REQUIRED');
     }
+    // An accepted owner retry has already fenced the writer. Only the immediately
+    // superseded attempt may supply evidence for a held original, never a new write.
+    const queuedRetry = ownerRetry && action === 'POST' && execution.status === 'RETRY_REQUESTED';
     if (!intent || !post || execution.kind !== 'EXTENSION' || execution.action !== action || intent.action !== action ||
         intent.rootPostId !== rootPostId || post.sendIntentId !== intent.id || post.projectId !== execution.projectId ||
         intent.projectId !== execution.projectId || intent.platform !== execution.platform ||
@@ -3285,7 +3326,7 @@ export class SendCoordinatorService {
         post.integrationId !== execution.integrationId || intent.integrationId !== execution.integrationId ||
         post.routeRevision !== execution.routeRevision || post.contentRevision !== execution.contentRevision ||
         intent.routeRevision !== execution.routeRevision || intent.contentRevision !== execution.contentRevision ||
-        intent.fencingVersion !== execution.fencingVersion || post.releaseId || intent.hasConfirmedSegments)
+        intent.fencingVersion !== execution.fencingVersion + (queuedRetry ? 1 : 0) || post.releaseId || intent.hasConfirmedSegments)
       reject('SEND_POST_REVIEW_NOT_SETTLED');
     await this.projects.assertProjectAccess(org, execution.projectId);
     const payload = execution.payload as Array<{ id?: string; contentHash?: string }>;
@@ -3300,7 +3341,73 @@ export class SendCoordinatorService {
           row.contentRevision !== execution.contentRevision || row.releaseId || row.releaseURL || row.state === 'PUBLISHED') ||
         await tx.sendSegment.count({ where: { organizationId: org, status: 'CONFIRMED', execution: { sendIntentId: intent.id } } }))
       reject('SEND_POST_REVIEW_NOT_SETTLED');
-    return { execution, intent, posts, segments, segment: segments[0] };
+    const explicitManualPost = ownerRetry && action === 'POST' && intent.sendOrigin === 'MANUAL' &&
+      post.publishMethod === 'EXTENSION' && post.accountSelectionMode === 'EXPLICIT' && post.bindingSource === 'EXPLICIT';
+    // Modern attempts already carry the explicit selection. Keep ordinary
+    // retry and platform-specific stop recovery unchanged for those attempts.
+    const legacyAttempt = (execution.context as Prisma.JsonObject | null)?.explicitAccountSelection !== execution.integrationId;
+    const reconfirm = explicitManualPost && (queuedRetry || (legacyAttempt && segments.some(row => row.status === 'UNKNOWN'))) &&
+      await controlledAccountSelectionBlockIn(tx, intent, post) === 'SEND_BINDING_RECONFIRMATION_REQUIRED';
+    if (queuedRetry) {
+      const now = new Date();
+      if (!reconfirm || intent.status !== 'QUEUED' || intent.activeExecutionId ||
+          posts.some(row => row.state !== 'QUEUE' || row.claimedAt) ||
+          execution.leaseExpiresAt > now || !segments.some(row => row.status === 'UNKNOWN') ||
+          segments.some(row => row.status === 'AUTHORIZED' ||
+            (row.submitBefore && row.submitBefore > now && !isLongLocalVideoExecution(execution))) ||
+          !await tx.sendMutationReceipt.findFirst({ where: {
+            organizationId: org, operation: `owner-send-retry:${execution.id}`,
+            result: { path: ['sendIntentId'], equals: intent.id },
+          }, select: { id: true } })) reject('SEND_POST_REVIEW_NOT_SETTLED');
+    }
+    if (reconfirm) {
+      const route = await this.bindings.resolveForEnqueueInTransaction(tx, org, intent.projectId,
+        intent.platform, 'POST', execution.integrationId, false);
+      if (!route || route.integrationId !== execution.integrationId ||
+          route.canonicalAccountKey !== intent.canonicalAccountKey || route.canonicalAccountKey !== execution.canonicalAccountKey ||
+          !matchesSendActor(route.targetAccount, execution.target as unknown as SendActor) ||
+          !matchesSendActor(route.targetAccount, intent.target as unknown as SendActor))
+        reject('SEND_TARGET_ACCOUNT_MISMATCH');
+    }
+    return { execution, intent, posts, segments, segment: segments[0], queuedRetry, reconfirm };
+  }
+
+
+  private async legacyAutomaticVideoRetryIn(tx: Prisma.TransactionClient, intent: SendIntent, image: string | null) {
+    if (intent.action !== 'POST' || intent.fencingVersion < 2 || !['tiktok', 'youtube'].includes(intent.platform) ||
+        !localOpfsVideo(image)) return null;
+    const latest = await tx.sendExecution.findFirst({
+      where: { organizationId: intent.organizationId, sendIntentId: intent.id,
+        status: { in: ['RETRY_REQUESTED', 'FAILED_FINAL', 'SUCCEEDED', 'RECONCILING'] } },
+      orderBy: { fencingVersion: 'desc' },
+    });
+    if (latest?.status !== 'RETRY_REQUESTED' || latest.resolutionRevision !== 0 || !isLongLocalVideoExecution(latest))
+      return null;
+    const segment = await tx.sendSegment.findUnique({
+      where: { executionId_segmentIndex: { executionId: latest.id, segmentIndex: 0 } },
+    });
+    const stop = segment?.result as { eventId?: string; failureCode?: string } | null;
+    if (segment?.status !== 'NOT_SUBMITTED' || segment.postId !== intent.rootPostId || !stop?.eventId ||
+        stop.failureCode !== (intent.platform === 'tiktok' ? 'TIKTOK_PRE_PUBLISH_STOPPED' : 'YOUTUBE_PRE_SAVE_STOPPED')) return null;
+    // Only the former automatic stop response returned a retry deadline in the event ledger.
+    const event = await tx.sendOutcomeEvent.findUnique({ where: {
+      executionId_segmentIndex_eventId: { executionId: latest.id, segmentIndex: 0, eventId: stop.eventId },
+    } });
+    const response = event?.result as { status?: string; retryNotBefore?: string } | null;
+    return response?.status === 'definitely_not_submitted' && Number.isFinite(Date.parse(response.retryNotBefore ?? ''))
+      ? latest : null;
+  }
+
+  private async publicationReviewRequiredIn(tx: Prisma.TransactionClient, intent: SendIntent,
+    draft = readYouTubeDraftRetry(intent.context)) {
+    // The first execution has no history. Once fenced, inspect the original intent's
+    // receipts: queue, route, and display status can all change after a retry.
+    if (intent.fencingVersion === 0) return false;
+    const segments = await tx.sendSegment.findMany({
+      where: { organizationId: intent.organizationId, status: 'UNKNOWN', execution: { sendIntentId: intent.id } },
+      select: { status: true, result: true },
+    });
+    return hasPublicationEvidence(segments, draft);
   }
 
   private async assertPostReviewStopped(tx: Prisma.TransactionClient, execution: SendExecution, intent: SendIntent,
@@ -3364,8 +3471,14 @@ export class SendCoordinatorService {
 
   async postReview(org: string, user: string, executionId: string, rootPostId: string) {
     return sendTransaction(this.db, async tx => {
-      const { execution, intent, segments, segment } = await this.sendReviewScope(tx, org, user, executionId, rootPostId);
+      const { execution, intent, segments, segment, queuedRetry, reconfirm } =
+        await this.sendReviewScope(tx, org, user, executionId, rootPostId, 'POST', true);
       const now = new Date();
+      const existingDraft = readYouTubeDraftRetry(intent.context) ?? recordedYouTubeDraft(execution, segment);
+      if (await this.publicationReviewRequiredIn(tx, intent, existingDraft)) return {
+        canReviewNotSent: false, canRetryUnconfirmed: false, expectedResolutionRevision: execution.resolutionRevision,
+        retryBlockedReason: 'SEND_PUBLICATION_REVIEW_REQUIRED',
+      };
       if (execution.status === 'RECONCILING' && segments.some(s => s.status === 'UNKNOWN') &&
           (isLongLocalVideoExecution(execution) || execution.leaseExpiresAt <= now && segments.every(s => !s.submitBefore || s.submitBefore <= now))) {
         const deadline = Math.max(execution.lastProgressAt.getTime() + SEND_RETRY_DELAY_MS, execution.leaseExpiresAt.getTime());
@@ -3374,18 +3487,19 @@ export class SendCoordinatorService {
           retryAvailableAt: new Date(deadline).toISOString(), serverNow: now.toISOString(),
         };
       }
-      await this.assertPostReviewStopped(tx, execution, intent, segments, now, true, true);
+      if (!queuedRetry) await this.assertPostReviewStopped(tx, execution, intent, segments, now, true, true);
       const mode = await this.modes.stateIn(tx, org);
       const account = await tx.accountWriteState.findUnique({ where: { organizationId_canonicalAccountKey: {
         organizationId: org, canonicalAccountKey: execution.canonicalAccountKey,
       } } });
-      const canRetryUnconfirmed = mode.mode === 'CONTROLLED' && !!account?.rolloutReady &&
+      const canRetryUnconfirmed = mode.mode === 'CONTROLLED' && !!account?.rolloutReady && (!queuedRetry || !account.activeExecutionId) &&
         (execution.status !== 'FAILED_FINAL' || (intent.context as any)?.redditFlairSelectionExecutionId === execution.id) &&
         await this.claimProjectActive(org, execution.projectId);
       const target = execution.target as { id: string; idNamespace: string; handle?: string };
       const nativeYouTube = execution.platform === 'youtube' && isLongLocalVideoExecution(execution);
       const exactDraft = nativeYouTube && (readYouTubeDraftRetry(execution.context) || recordedYouTubeDraft(execution, segment));
-      return { canReviewNotSent: segments.length === 1 && !exactDraft, canRetryUnconfirmed, expectedResolutionRevision: execution.resolutionRevision,
+      return { canReviewNotSent: !queuedRetry && segments.length === 1 && !exactDraft, canRetryUnconfirmed, expectedResolutionRevision: execution.resolutionRevision,
+        ...(reconfirm ? { reconfirmIntegrationId: execution.integrationId } : {}),
         ...(nativeYouTube ? { supportsYouTubeDraftRetry: true as const } : {}),
         ...(execution.platform === 'reddit' ? { supportsRedditFlairRetry: true as const, supportsRedditFlairReplacement: true as const, supportsRedditFlairSelectionPersistence: true as const, supportsRedditFlairSelectionNotice: true as const } : {}),
         targetAccount: { id: target.id, idNamespace: target.idNamespace, ...(target.handle ? { handle: target.handle } : {}) } };
@@ -3394,7 +3508,7 @@ export class SendCoordinatorService {
 
   /** An explicit owner request supersedes uncertainty without claiming non-submission. */
   async retryUnconfirmedPost(org: string, user: string, executionId: string, rootPostId: string,
-    body: { requestId: string; expectedResolutionRevision: number; confirmDuplicateRisk?: boolean; type?: 'now' | 'youtube-draft'; redditFlair?: RedditFlairReview; youtubeDraft?: YouTubeDraftRetry }) {
+    body: { requestId: string; expectedResolutionRevision: number; confirmDuplicateRisk?: boolean; confirmedIntegrationId?: string; type?: 'now' | 'youtube-draft'; redditFlair?: RedditFlairReview; youtubeDraft?: YouTubeDraftRetry }) {
     if ((body.type === 'youtube-draft') !== !!body.youtubeDraft) reject('YOUTUBE_DRAFT_RETRY_REQUIRED');
     return this.requeueUnconfirmedSend(org, user, executionId, { rootPostId }, body, body.type === 'now');
   }
@@ -3407,7 +3521,7 @@ export class SendCoordinatorService {
 
   private async requeueUnconfirmedSend(org: string, user: string, executionId: string,
     scope: { rootPostId: string; sentReplyId?: never } | { sentReplyId: string; rootPostId?: never },
-    body: { requestId: string; expectedResolutionRevision: number; confirmDuplicateRisk?: boolean; redditFlair?: RedditFlairReview; youtubeDraft?: YouTubeDraftRetry }, publishNow = false) {
+    body: { requestId: string; expectedResolutionRevision: number; confirmDuplicateRisk?: boolean; confirmedIntegrationId?: string; redditFlair?: RedditFlairReview; youtubeDraft?: YouTubeDraftRetry }, publishNow = false) {
     if (!body.requestId?.trim() || body.requestId.length > 128 || !Number.isSafeInteger(body.expectedResolutionRevision) || body.expectedResolutionRevision < 0)
       throw new BadRequestException('INVALID_SEND_RETRY_REQUEST');
     await this.enabled(org);
@@ -3438,6 +3552,7 @@ export class SendCoordinatorService {
       const key = { organizationId: org, userId: user, operation: `owner-send-retry:${executionId}`, requestId: body.requestId };
       const requestHash = sendHash({ rootPostId, expectedResolutionRevision: body.expectedResolutionRevision,
         ...(publishNow ? { type: 'now' } : {}),
+        ...(body.confirmedIntegrationId !== undefined ? { confirmedIntegrationId: body.confirmedIntegrationId, confirmDuplicateRisk: body.confirmDuplicateRisk === true } : {}),
         ...(body.redditFlair ? { redditFlair: body.redditFlair } : {}),
         ...(body.youtubeDraft ? { type: 'youtube-draft', youtubeDraft: body.youtubeDraft } : {}),
         ...(reply ? { sentReplyId: reply.id, confirmDuplicateRisk: body.confirmDuplicateRisk === true } : {}) });
@@ -3459,13 +3574,46 @@ export class SendCoordinatorService {
       if (account.activeExecutionId === executionId && (recoveringReply || original.status === 'RECONCILING') && !body.redditFlair)
         account = await releaseExpiredAccountWriterIn(tx, account, new Date());
       if (recoveringReply && account.activeExecutionId === executionId) return { status: 'waiting' as const };
-      const { execution, intent, posts, segments, segment } = await this.sendReviewScope(tx, org, user, executionId, rootPostId, reply ? 'REPLY' : 'POST');
+      const { execution, intent, posts, segments, segment, queuedRetry, reconfirm } =
+        await this.sendReviewScope(tx, org, user, executionId, rootPostId, reply ? 'REPLY' : 'POST', !reply);
       if (execution.resolutionRevision !== body.expectedResolutionRevision) reject('SEND_RESOLUTION_REVISION_CONFLICT');
+      if (await this.publicationReviewRequiredIn(tx, intent,
+        readYouTubeDraftRetry(intent.context) ?? recordedYouTubeDraft(execution, segment)))
+        reject('SEND_PUBLICATION_REVIEW_REQUIRED');
       const now = new Date();
       if (reply && (segment.submitBefore && segment.submitBefore > now ||
           (execution.lastProgressAt && execution.lastProgressAt.getTime() + SEND_RETRY_DELAY_MS > now.getTime()) ||
           account.activeExecutionId && account.activeExecutionId !== executionId))
         return { status: 'waiting' as const };
+      if (reconfirm || body.confirmedIntegrationId !== undefined) {
+        if (!reconfirm || body.confirmedIntegrationId !== execution.integrationId)
+          reject('SEND_BINDING_RECONFIRMATION_REQUIRED');
+        if (body.confirmDuplicateRisk !== true) reject('SEND_DUPLICATE_RISK_CONFIRMATION_REQUIRED');
+      }
+      const retryContext = { ...(intent.context as Prisma.JsonObject | null),
+        ...(reconfirm ? { explicitAccountSelection: execution.integrationId } : {}) };
+      const result = { sendIntentId: intent.id, status: 'QUEUED' as const,
+        ...(reconfirm ? { confirmedIntegrationId: execution.integrationId } : {}) };
+      if (queuedRetry) {
+        // The original retry already accounted for the send. Preserve its date,
+        // fence, quota, payload, and UNKNOWN evidence. Only confirm the same actor.
+        if (account.activeExecutionId || publishNow || body.redditFlair || body.youtubeDraft)
+          reject('SEND_POST_REVIEW_NOT_SETTLED');
+        await this.assertControlledIn(tx, org);
+        assertControlledLocalVideoPost(posts);
+        const saved = await tx.sendIntent.updateMany({ where: {
+          id: intent.id, organizationId: org, status: 'QUEUED', activeExecutionId: null,
+          revision: intent.revision, fencingVersion: intent.fencingVersion, hasConfirmedSegments: false,
+        }, data: { context: sendJson(retryContext), revision: { increment: 1 } } });
+        if (saved.count !== 1) reject('SEND_INTENT_CHANGED');
+        const confirmed = await tx.post.updateMany({ where: { organizationId: org, sendIntentId: intent.id,
+          id: { in: posts.map(post => post.id) }, routeRevision: intent.routeRevision, contentRevision: intent.contentRevision,
+          state: 'QUEUE', integrationId: execution.integrationId, deletedAt: null, releaseId: null, releaseURL: null, claimedAt: null },
+          data: { accountResolution: 'RESOLVED' } });
+        if (confirmed.count !== posts.length) reject('SEND_POST_REVIEW_NOT_SETTLED');
+        await tx.sendMutationReceipt.create({ data: { ...key, requestHash, result } });
+        return result;
+      }
       await this.assertPostReviewStopped(tx, execution, intent, segments, now, true, body.redditFlair?.selectionRequired === true);
       const savedYouTubeDraft = readYouTubeDraftRetry(execution.context);
       const observedYouTubeDraft = recordedYouTubeDraft(execution, segment);
@@ -3569,14 +3717,15 @@ export class SendCoordinatorService {
         status: 'QUEUED', activeExecutionId: null, fencingVersion: { increment: 1 }, revision: { increment: 1 },
         ...(redditSettings !== undefined ? { contentRevision: { increment: 1 } } : {}),
         context: youtubeDraft
-          ? sendJson({ ...(intent.context as Record<string, unknown> | null), ...(publishNow ? { manualPostNow: true } : {}), youtubeDraft })
+          ? sendJson({ ...retryContext, ...(publishNow ? { manualPostNow: true } : {}), youtubeDraft })
           : body.redditFlair && (intent.context as any)?.redditFlairSelectionExecutionId === executionId
-          ? sendJson(Object.fromEntries(Object.entries({ ...(intent.context as Record<string, unknown> | null), ...(publishNow ? { manualPostNow: true } : {}) }).filter(([key]) => key !== 'redditFlairSelectionExecutionId')))
-          : publishNow ? sendJson({ ...(intent.context as Record<string, unknown> | null), manualPostNow: true })
-          : this.manualReplyRetryContext(intent),
+          ? sendJson(Object.fromEntries(Object.entries({ ...retryContext, ...(publishNow ? { manualPostNow: true } : {}) }).filter(([key]) => key !== 'redditFlairSelectionExecutionId')))
+          : publishNow ? sendJson({ ...retryContext, manualPostNow: true })
+          : reconfirm ? sendJson(retryContext) : this.manualReplyRetryContext(intent),
       } });
       await tx.accountWriteState.updateMany({ where: { id: account.id, activeExecutionId: executionId }, data: { activeExecutionId: null } });
       const queued = { state: 'QUEUE' as const, error: null as null, publishDate: now,
+        ...(reconfirm ? { accountResolution: 'RESOLVED' } : {}),
         ...(redditSettings !== undefined ? { settings: redditSettings, contentRevision: { increment: 1 } } : {}) };
       if (publishNow) {
         for (const post of posts) await tx.post.updateMany({
@@ -3586,7 +3735,6 @@ export class SendCoordinatorService {
       } else {
         await tx.post.updateMany({ where: { organizationId: org, sendIntentId: intent.id }, data: queued });
       }
-      const result = { sendIntentId: intent.id, status: 'QUEUED' as const };
       await tx.sendMutationReceipt.create({ data: { ...key, requestHash, result } });
       return result;
     }, { backoffOnConflict: true }).then(result => {
@@ -3631,6 +3779,7 @@ export class SendCoordinatorService {
       }
       if (!Number.isSafeInteger(body.expectedResolutionRevision) || body.expectedResolutionRevision !== execution.resolutionRevision)
         reject('SEND_RESOLUTION_REVISION_CONFLICT');
+      if (await this.publicationReviewRequiredIn(tx, intent)) reject('SEND_PUBLICATION_REVIEW_REQUIRED');
       await this.assertPostReviewStopped(tx, execution, intent, segments, new Date());
       const result = await this.outcomeIn(tx, execution, 0, event, new Date());
       if (result.conflict) reject('SEND_OUTCOME_CONFLICT_REQUIRES_RECONCILIATION');
@@ -3755,7 +3904,7 @@ export class SendCoordinatorService {
         index,
         event,
         now,
-        { verifiedXDraft }
+        { verifiedXDraft, administratorReview: true }
       );
       if (!prior)
         await tx.sendExecution.update({
@@ -3799,6 +3948,7 @@ export class SendCoordinatorService {
       const segments = executions.length ? await tx.sendSegment.findMany({
         where: { organizationId: org, executionId: { in: executions.map(e => e.id) } },
       }) : [];
+      if (hasPublicationEvidence(segments, readYouTubeDraftRetry(intent.context))) reject('SEND_PUBLICATION_REVIEW_REQUIRED');
       if (!sendBusinessSummary(post!, intent, executions, segments, null, true).allowedActions.retry.allowed)
         reject('SEND_RETRY_UNSAFE');
       const posts = await tx.post.findMany({ where: { organizationId: org, sendIntentId: intent.id } });

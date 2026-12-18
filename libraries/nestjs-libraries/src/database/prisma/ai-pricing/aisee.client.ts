@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { sign } from 'jsonwebtoken';
 import { randomBytes } from 'crypto';
 
@@ -410,30 +410,40 @@ export class AiseeClient {
   // GET /user-credit-package/uid/{userId}
   // -------------------------------------------------------------------------
 
-  async getUserCreditPackage(userId: string): Promise<AiseeUserCreditPackage | null> {
+  async getUserCreditPackage(userId: string, options?: { failOnUnavailable?: boolean }): Promise<AiseeUserCreditPackage | null> {
     if (!this.enabled) {
       this.logger.warn('Not configured, skipping credit package query');
       return null;
     }
 
+    let httpStatus: number | undefined;
     try {
       const url = `${this.baseUrl}/user-credit-package/uid/${encodeURIComponent(userId)}`;
-      const response = await fetch(url, { headers: this.authHeaders });
+      // A slow billing response must let node reports fall back to existing-account sync.
+      const signal = options?.failOnUnavailable ? AbortSignal.timeout(4_000) : undefined;
+      const response = await fetch(url, { headers: this.authHeaders, signal });
 
-      if (!response.ok) {
-        this.logger.error(`getUserCreditPackage failed: ${response.status} for user=${userId}`);
-        return null;
-      }
+      httpStatus = response.status;
+      if (!response.ok) throw new Error('Package lookup was rejected');
 
       const data = await response.json();
+      if (options?.failOnUnavailable && (!data || typeof data !== 'object' || Array.isArray(data) ||
+          data.success === false || (Object.keys(data).length && !('credit_package' in data))))
+        throw new Error('Package lookup returned an invalid response');
       const pkg = data?.credit_package;
+      if (options?.failOnUnavailable && pkg != null &&
+          (typeof pkg !== 'object' || Array.isArray(pkg) || typeof data.status !== 'string' || !data.status.trim()))
+        throw new Error('Package lookup returned an invalid package');
       if (!pkg) {
         return null;
       }
 
+      const rawChannelLimit = pkg.post_channel_limit;
+      const numericChannelLimit = typeof rawChannelLimit === 'number' ||
+        (typeof rawChannelLimit === 'string' && rawChannelLimit.trim().length > 0);
       return {
         postSendLimit: Number(pkg.post_send_limit),
-        postChannelLimit: Number(pkg.post_channel_limit),
+        postChannelLimit: !options?.failOnUnavailable || numericChannelLimit ? Number(rawChannelLimit) : NaN,
         interval: pkg.interval,
         periodStart: data.period_start,
         periodEnd: data.period_end,
@@ -442,7 +452,10 @@ export class AiseeClient {
         plan: typeof data?.data?.plan === 'string' ? data.data.plan : undefined,
       };
     } catch (error) {
-      this.logger.error(`getUserCreditPackage error for user=${userId}:`, error);
+      const errorType = error instanceof SyntaxError ? 'invalid JSON' : 'lookup failed';
+      this.logger.warn(`Credit package ${errorType} for user=${userId} (HTTP ${httpStatus ?? 'unavailable'})`);
+      if (options?.failOnUnavailable)
+        throw new ServiceUnavailableException('ACCOUNT_CHANNEL_ENTITLEMENT_UNAVAILABLE');
       return null;
     }
   }

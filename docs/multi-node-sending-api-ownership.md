@@ -46,6 +46,18 @@ existing report contract and can still synchronize handles. The optional flag
 is compatible with older servers. The account keeps its ID and bindings, and
 `sending-context` returns the stored fields through its existing contract.
 
+Node reports, including Controlled drain reports during Autonomous mode, use
+the same channel entitlement and count non-deleted channels when creating or
+restoring one. A failed package lookup returns the per-platform
+`ACCOUNT_CHANNEL_ENTITLEMENT_UNAVAILABLE` code if the provider allows new
+connections. A successful lookup at capacity returns `ACCOUNT_CHANNEL_LIMIT`. Node reports
+bound the strict package read, including its response body, to four seconds.
+Malformed package data or an unusable effective channel limit receives the
+unavailable code. A recognized plan can still supply missing raw limits.
+A verified existing channel still accepts a session observation in either case.
+The no-node reporting path and send admission keep their existing rules. TikTok
+does not register through the extension's no-node reporting path.
+
 ## Controlled account selection at claim and start
 
 This rule supersedes first-available-browser selection for OPTIONAL work.
@@ -189,6 +201,27 @@ any outcome report. Replies and partial threads retain administrator resolution.
 
 ## Explicit owner-requested retry of an uncertain post
 
+For a manual Controlled extension Post with an explicit frozen account and an
+UNKNOWN segment, the scoped review can return `reconfirmIntegrationId` when
+the original choice needs confirmation. The owner must review the original
+account and duplicate risk. Send `confirmedIntegrationId` with that exact
+ID, `confirmDuplicateRisk: true`, the reviewed resolution revision and a
+fresh request ID to the same execution retry endpoint. The successful response
+echoes the confirmed ID. An omitted or changed account cannot clear the hold.
+A confirmed choice is recorded on the existing intent. Session sync, defaults,
+mode changes and ordinary retry receipts cannot supply this confirmation.
+
+For a previously accepted owner retry with no replacement, the original
+execution remains RETRY_REQUESTED and the intent remains QUEUED. Only its
+immediately preceding fence and matching owner retry receipt qualify.
+The scoped review checks the original chain, account, prior authority and
+absence of any confirmed segments. It never offers absence attestation for
+that superseded execution. The confirmation transaction preserves the existing
+queue date, priority, revisions of content and route, quota and outcome evidence.
+General edit, account change and retry permissions remain frozen.
+Deploy all backend instances before the extension. Earlier clients cannot
+clear the hold. No schema change, backfill or automatic retry is needed.
+
 The extension can offer **Retry** for an uncertain original Post
 attempt, including a thread with zero confirmed segments. The scoped `GET /sending/executions/:id/posts/:rootPostId/review` adds
 `canRetryUnconfirmed` alongside `expectedResolutionRevision`. This admission flag
@@ -210,6 +243,34 @@ only without authorization or result evidence; at least one stopped uncertain or
 exposed segment must remain. Reply retry and legacy absence review remain
 single-segment operations. The old absence-review response reports
 `canReviewNotSent:false` for threads, without blocking `canRetryUnconfirmed`.
+
+A saved unverified platform URL or item ID, including the TikTok journal marker
+for an observed video ID, requires publication review. The review reports
+`retryBlockedReason: SEND_PUBLICATION_REVIEW_REQUIRED`, with both retry and
+generic absence review disabled. The same reason appears in the Post's
+`allowedActions.retry` and timing. Ordinary Retry, Post Now, changing the account
+and editing before sending all check the saved original evidence in their
+mutation transactions. Claim and initial write authorization also check earlier
+attempts on the same intent, including retries already queued by older clients.
+This recheck covers the gap between a website preview and submission, when
+another browser may report a new result. A platform event that has not reached
+the server can still be protected by the original browser's journal. The server
+has no basis to infer that event from a timeout or the end of occupancy.
+
+The client can inspect the platform in the authenticated browser and report a
+supported result through the original reconciliation path. A later generic
+UNKNOWN or stop report cannot erase a saved candidate. Existing privileged,
+revision-checked reconciliation remains available for cases without a supported
+browser lookup. Duplicate-risk confirmation cannot clear this hold. An UNKNOWN without
+a publication clue keeps the original recovery rules. YouTube exact-draft resume
+keeps its existing source and identity checks. Deploy all backend replicas
+before the website and extension. No migration or history replay is needed.
+
+Earlier servers could automatically queue a local video after a structured
+pre-submit stop. Claim and initial authorization recognize the outstanding old
+automatic retry from its original execution and deadline-bearing outcome event.
+At claim, an untouched queue returns to the existing stopped state and ordinary
+manual Retry. The stop receipt, pacing and any exact YouTube draft are retained.
 
 `POST /sending/executions/:id/posts/:rootPostId/retry` accepts a stable
 `requestId` and `expectedResolutionRevision`, with optional `type: "now"` for

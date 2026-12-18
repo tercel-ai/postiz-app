@@ -60,6 +60,9 @@ function fixture(controlled = false) {
     saveProviderPage: vi.fn(),
   };
   const nodes = { report: vi.fn(async () => ({ results: [] })) };
+  const permissions = { check: vi.fn(async () => ({ can: () => true })), channelCreationLimit: vi.fn(async () => 5) };
+  const modes = { isControlled: async () => controlled,
+    get: async () => ({ systemEnabled: true, controlledDrain: { remainingCount: 1 } }) };
   const settings = { get: vi.fn(async (): Promise<string[]> => []) };
   const controller = new IntegrationsController(
     {
@@ -71,19 +74,31 @@ function fixture(controlled = false) {
     { startRefreshWorkflow: vi.fn(async () => undefined) } as never,
     { syncAccountMetricsById: vi.fn(async () => undefined) } as never,
     { syncIntegration: vi.fn(async () => undefined) } as never,
-    { check: async () => ({ can: () => true }), channelCreationLimit: async () => 5 } as never,
+    permissions as never,
     nodes as never,
-    { isControlled: async () => controlled } as never,
+    modes as never,
     settings as never
   );
   const start = (refresh?: string) =>
     controller.getIntegrationUrl(request(), org, 'x', refresh!, undefined!, undefined!, user);
   const connect = (refresh?: string, organization = org) =>
     controller.connectSocialMedia(organization, 'x', { ...body, refresh }, user);
-  return { controller, provider, integrations, nodes, settings, start, connect };
+  return { controller, provider, integrations, nodes, settings, permissions, start, connect };
 }
 
 describe('provider catalog at connection boundaries', () => {
+  it.each([true, false])('uses the same fail-closed lookup for node reporting (Controlled=%s)', async controlled => {
+    const f = fixture(controlled);
+    f.settings.get.mockResolvedValue(['tiktok']);
+    f.permissions.channelCreationLimit.mockRejectedValueOnce(new Error('Unavailable'));
+    const report = { reportSequence: 1, platforms: [{ platform: 'tiktok', loggedIn: true }] } as any;
+    await f.controller.reportExtensionSession(org, user, report, 'node', 'token', 'ACCOUNT_BOUND_V1');
+    expect(f.permissions.channelCreationLimit).toHaveBeenCalledWith(org.id, user.id, { failOnUnavailable: true });
+    expect(f.nodes.report).toHaveBeenCalledWith(org.id, user.id, 'node', 'token', report, {
+      canCreateChannels: false, maxChannels: undefined, creationEntitlementUnavailable: true, allowedProviderIds: ['tiktok'],
+    });
+    expect(f.permissions.check).not.toHaveBeenCalled();
+  });
   it('rejects new OAuth starts and does not grant a refresh exception for an unverified target', async () => {
     const f = fixture();
     await expect(f.start()).rejects.toMatchObject({ status: 403 });

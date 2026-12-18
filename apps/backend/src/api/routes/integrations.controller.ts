@@ -302,11 +302,15 @@ export class IntegrationsController {
       if ((!controlled && !(state?.systemEnabled && state.controlledDrain?.remainingCount)) || !this._extensionNodes) throw new ServiceUnavailableException('EXTENSION_NODES_NOT_ENABLED');
       if (protocolVersion && protocolVersion !== 'ACCOUNT_BOUND_V1') throw new HttpException('EXTENSION_PROTOCOL_UNSUPPORTED', 400);
       let maxChannels: number | null | undefined;
-      try { maxChannels = await this._permissionsService.channelCreationLimit(org.id, user.id); }
-      catch { /* Existing actors still report when creation entitlement is unavailable. */ }
+      try {
+        maxChannels = await this._permissionsService.channelCreationLimit(org.id, user.id, { failOnUnavailable: true });
+      } catch {
+        // Missing entitlement blocks new connections while existing actors can report.
+      }
       const result = await this._extensionNodes.report(org.id, user.id, nodeId, nodeToken, body, {
         canCreateChannels: maxChannels !== undefined, maxChannels,
-        allowedProviderIds: maxChannels !== undefined ? await this.extensionCreationPlatforms() : [],
+        ...(maxChannels === undefined ? { creationEntitlementUnavailable: true } : {}),
+        allowedProviderIds: await this.extensionCreationPlatforms(),
       });
       const results = result && typeof result === 'object' && !Array.isArray(result) && 'results' in result && Array.isArray(result.results)
         ? result.results : [];

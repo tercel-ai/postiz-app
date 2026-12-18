@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { UsersService } from '../users.service';
+import { AiseeClient } from '../../ai-pricing/aisee.client';
 
 function build(opts: {
   enabled?: boolean;
@@ -37,6 +38,74 @@ describe('UsersService.getUserLimits', () => {
     const { service, postPlanLimits } = build({ enabled: false });
     expect(await service.getUserLimits('u1')).toBeNull();
     expect(postPlanLimits.applyOverrides).not.toHaveBeenCalled();
+  });
+
+  it.each(['network', 'http', 'invalid JSON', 'unexpected object', 'missing status', 'missing period', 'bad cap', 'no subscription', 'active subscription'])(
+    'distinguishes an unavailable channel entitlement from a successful package lookup (%s)', async scenario => {
+      vi.stubEnv('AISEE_ORCHESTRATOR_URL', 'https://core.test');
+      vi.stubEnv('JWT_SECRET', 'test-secret');
+      const fetch = vi.fn(async () => {
+        if (scenario === 'network') throw new TypeError('fetch failed');
+        if (scenario === 'http') return new Response('{}', { status: 503 });
+        if (scenario === 'invalid JSON') return new Response('invalid JSON');
+        if (scenario === 'unexpected object') return Response.json({ success: false });
+        if (scenario === 'missing status') return Response.json({ credit_package: {} });
+        if (scenario === 'missing period') return Response.json({ status: 'active', credit_package: {} });
+        if (scenario === 'bad cap') return Response.json({ status: 'active', period_end: ACTIVE_PKG.periodEnd,
+          credit_package: { post_channel_limit: true } });
+        if (scenario === 'active subscription') return Response.json({
+          name: ACTIVE_PKG.name, status: ACTIVE_PKG.status, period_start: ACTIVE_PKG.periodStart,
+          period_end: ACTIVE_PKG.periodEnd,
+          credit_package: { post_send_limit: 100, post_channel_limit: 7, interval: 'month' },
+        });
+        return Response.json({});
+      });
+      vi.stubGlobal('fetch', fetch);
+      const plans = { applyOverrides: vi.fn(async pkg => scenario === 'bad cap' ? pkg : { ...pkg, postChannelLimit: null }) };
+      const service = new UsersService({} as any, {} as any, new AiseeClient(), plans as any);
+      try {
+        const limits = service.getUserLimits('u1', { failOnUnavailable: true });
+        if (scenario === 'no subscription')
+          await expect(limits).resolves.toMatchObject({ postChannelLimit: 0, blockedReason: 'no_package' });
+        else if (scenario === 'active subscription')
+          await expect(limits).resolves.toMatchObject({ postChannelLimit: null });
+        else
+          await expect(limits).rejects.toMatchObject({ message: 'ACCOUNT_CHANNEL_ENTITLEMENT_UNAVAILABLE', status: 503 });
+        expect(fetch).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
+  it.each(['headers', 'body'])('bounds a strict package lookup stalled before %s', async stage => {
+    vi.stubEnv('AISEE_ORCHESTRATOR_URL', 'https://core.test');
+    vi.stubEnv('JWT_SECRET', 'test-secret');
+    const controller = new AbortController();
+    const deadline = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    const response = vi.fn(async (_url: string, { signal }: RequestInit) => {
+      function stall() {
+        return new Promise<never>((_resolve, reject) => {
+          signal!.addEventListener('abort', () => reject(signal!.reason), { once: true });
+        });
+      }
+      return stage === 'headers' ? stall() : { ok: true, status: 200, json: stall };
+    });
+    vi.stubGlobal('fetch', response);
+    try {
+      const result = new AiseeClient().getUserCreditPackage('u1', { failOnUnavailable: true });
+      const rejected = expect(result).rejects.toThrow('ACCOUNT_CHANNEL_ENTITLEMENT_UNAVAILABLE');
+      await Promise.resolve();
+      controller.abort();
+      await rejected;
+      expect(deadline).toHaveBeenCalledWith(4_000);
+      expect(response.mock.calls[0][1].signal).toBe(controller.signal);
+    } finally {
+      deadline.mockRestore();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('returns the marked sentinel when there is no package — never overridable', async () => {

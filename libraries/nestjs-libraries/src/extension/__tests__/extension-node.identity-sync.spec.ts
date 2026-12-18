@@ -564,6 +564,34 @@ describe('terminal identity synchronization', () => {
       expect(f.db.rows('extensionNodeSession')).toHaveLength(1);
     }
   );
+  it('verifies an existing TikTok channel at capacity and retries new registration without a mode switch', async () => {
+    const f = fixture();
+    const actor = { platform: 'tiktok', id: '1234567890123456789', identityNamespace: 'tiktok.user_id',
+      evidenceKind: 'LIVE_PAGE_ACTOR' };
+    const blocked = { canCreateChannels: true, maxChannels: 0 };
+    expect((await f.report('node-a', actor, blocked)).results[0]).toMatchObject({
+      integrationId: null, blockCode: 'ACCOUNT_CHANNEL_LIMIT',
+    });
+    expect(f.db.rows('integration')).toHaveLength(0);
+    const unavailable = { canCreateChannels: false, creationEntitlementUnavailable: true } as const;
+    expect((await f.report('node-a', actor, unavailable)).results[0]).toMatchObject({
+      integrationId: null, blockCode: 'ACCOUNT_CHANNEL_ENTITLEMENT_UNAVAILABLE',
+    });
+    expect((await f.report('node-a', actor, { ...unavailable, allowedProviderIds: [] })).results[0]).toMatchObject({
+      integrationId: null, blockCode: 'ACCOUNT_CREATION_NOT_ALLOWED',
+    });
+    expect(f.db.rows('integration')).toHaveLength(0);
+    const created = (await f.report('node-a', actor, { canCreateChannels: true, maxChannels: 1 })).results[0];
+    expect(created).toMatchObject({ registrationStatus: 'CREATED', verificationStatus: 'VERIFIED' });
+    expect((await f.report('node-a', actor, blocked)).results[0]).toMatchObject({
+      integrationId: created.integrationId, registrationStatus: 'EXISTING', verificationStatus: 'VERIFIED',
+    });
+    expect((await f.report('node-a', actor, unavailable)).results[0]).toMatchObject({
+      integrationId: created.integrationId, registrationStatus: 'EXISTING', verificationStatus: 'VERIFIED',
+    });
+    expect(f.db.rows('integration')).toHaveLength(1);
+  });
+
   it('preserves an unresolved observation and a stable report receipt when the account cap is reached', async () => {
     const f = fixture();
     const result: any = await f.report(

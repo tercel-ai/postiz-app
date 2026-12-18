@@ -38,8 +38,8 @@ export class PermissionsService {
     };
   }
 
-  async channelCreationLimit(orgId: string, userId: string): Promise<number | null> {
-    const limits = await this._usersService.getUserLimits(userId);
+  async channelCreationLimit(orgId: string, userId: string, lookup?: { failOnUnavailable?: boolean }): Promise<number | null> {
+    const limits = await this._usersService.getUserLimits(userId, lookup);
     if (limits && (limits.postChannelLimit !== null || 'periodEnd' in limits))
       return limits.postChannelLimit;
     if (!process.env.STRIPE_PUBLISHABLE_KEY) return null;
