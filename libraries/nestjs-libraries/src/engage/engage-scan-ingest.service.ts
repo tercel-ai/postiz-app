@@ -697,7 +697,20 @@ export class EngageScanIngestService {
                 ? (post.rawData as Prisma.InputJsonValue)
                 : Prisma.DbNull,
           };
+          // Older YouTube scanners sent the channel ID, or the byline when
+          // there was no ID. Never overwrite a handle with either fallback.
+          const youtubeChannelId = post.platform === 'youtube' &&
+            post.channelId && /^UC[\w-]{22}$/.test(post.channelId)
+              ? post.channelId
+              : undefined;
+          const hasYouTubeHandle =
+            post.platform === 'youtube' &&
+            /^[\p{L}\p{M}\p{N}_.·-]{1,30}$/u.test(post.authorUsername) &&
+            !/^UC[\w-]{22}$/.test(post.authorUsername) &&
+            (!!youtubeChannelId || post.authorUsername !== post.authorDisplayName);
           const update = {
+            ...(hasYouTubeHandle ? { authorUsername: post.authorUsername } : {}),
+            ...(hasYouTubeHandle && youtubeChannelId ? { channelId: youtubeChannelId } : {}),
             // Store the canonical URL, and refresh the channel audience size so
             // authority tracks growth.
             externalPostUrl: post.externalPostUrl,

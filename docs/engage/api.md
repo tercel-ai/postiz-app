@@ -2908,3 +2908,35 @@ as other keyword scans. This scan path only collects public video results. A
 failed YouTube search does not submit a completion or advance the cursor. Its
 lease expires normally while the extension continues claiming other due work
 within the same bounded run.
+
+For YouTube, `authorUsername` carries the publishing channel's handle without
+`@` when available. `channelId` carries its stable YouTube ID and
+`authorDisplayName` retains the public byline, including collaboration credits.
+An accepted re-scan can refresh the handle and supply a missing channel ID
+on the existing opportunity. Older clients and cards without a handle may
+send the channel ID or display byline as the username. These fallbacks do
+not replace a previously stored handle. Normal scans leave rows outside
+the seven-day window unchanged.
+
+#### Repairing historical YouTube usernames
+
+Run from the backend repository after verifying the intended Postiz database.
+The opportunity is shared across organizations. Preview a single video first,
+then preview all candidates. Only the final command writes.
+
+```sh
+pnpm exec ts-node --project scripts/tsconfig.json scripts/refresh-youtube-author-handles.ts --database-verified --video rSD2smHw_R8
+pnpm exec ts-node --project scripts/tsconfig.json scripts/refresh-youtube-author-handles.ts --database-verified --scan
+pnpm exec ts-node --project scripts/tsconfig.json scripts/refresh-youtube-author-handles.ts --database-verified --scan --execute
+```
+
+The script selects non-deleted YouTube rows published more than seven days
+ago whose username still equals the channel ID or, without a channel ID, the
+display byline. Add `--limit N` to check at most N candidates. It looks up each
+video's public oEmbed `author_url` and accepts only a YouTube handle link.
+This resolves the publisher's current handle even for collaborations. Each
+run queries YouTube again. Inaccessible videos and unchanged names are skipped.
+A rate limit or network failure stops the run. Completed updates are retained
+and the command can be rerun. The write rechecks the original identity and
+only sets `authorUsername`. It never re-ingests content, reopens expired
+opportunities, or changes project state.

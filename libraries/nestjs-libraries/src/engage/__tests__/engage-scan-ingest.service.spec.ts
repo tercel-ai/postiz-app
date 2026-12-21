@@ -175,6 +175,34 @@ describe('EngageScanIngestService.persistOpportunities', () => {
     expect(oppUpsert.mock.calls[0][0].update).not.toHaveProperty('postContent');
   });
 
+  it('repairs YouTube handles by video ID and URL on re-scan', async () => {
+    const { svc, oppUpsert, oppFindFirst, oppUpdate } = build();
+    const post = {
+      ...makeScoredPost(1), platform: 'youtube', externalPostId: 'rSD2smHw_R8',
+      externalPostUrl: 'https://www.youtube.com/watch?v=rSD2smHw_R8',
+      authorUsername: 'tech.mayankagg', authorDisplayName: 'Mayank Aggarwal',
+      channelId: 'UCcYKjf55fmOsJW_on8UIs9w',
+    };
+    await svc.persistOpportunities('org1', null, [post]);
+    const { authorUsername, channelId } = post;
+    expect(oppUpsert.mock.calls[0][0].update).toMatchObject({ authorUsername, channelId });
+    oppFindFirst.mockResolvedValueOnce({ id: 'saved' } as any);
+    await svc.persistOpportunities('org1', null, [post]);
+    expect(oppUpdate.mock.calls[0][0].data).toMatchObject({ authorUsername, channelId });
+  });
+
+  it.each([
+    ['youtube', 'UCcYKjf55fmOsJW_on8UIs9w', 'UCcYKjf55fmOsJW_on8UIs9w'],
+    ['youtube', 'Channel', undefined],
+    ['x', 'newname', undefined],
+  ])('preserves saved handles on %s re-scan with %s', async (platform, authorUsername, channelId) => {
+    const { svc, oppUpsert } = build();
+    await svc.persistOpportunities('org1', null, [{
+      ...makeScoredPost(1), platform, authorUsername, channelId, authorDisplayName: 'Channel',
+    }]);
+    expect(oppUpsert.mock.calls[0][0].update).not.toHaveProperty('authorUsername');
+  });
+
   it('refreshes authorFollowers on re-scan when the scanner reports it', async () => {
     // On X there is no channel, so authorFollowers IS scoreAuthority. Leaving it
     // out of the update branch is why a row that landed null stayed null through
