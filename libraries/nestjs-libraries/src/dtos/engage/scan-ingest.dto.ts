@@ -9,6 +9,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   Max,
   Min,
   ValidateNested,
@@ -204,6 +205,12 @@ export class ManualOpportunityImportDto extends ScanIngestPostDto {
   @IsOptional() @IsString() projectId?: string;
 }
 
+export class EngageScanResumeDto {
+  @IsString()
+  @Matches(/^[0-9a-f]{48}$/)
+  taskId: string;
+}
+
 export class ScanUnitSelectorDto {
   @IsIn(SCANNABLE_PLATFORMS)
   platform: ScanTaskPlatform;
@@ -214,7 +221,7 @@ export class ScanUnitSelectorDto {
 /**
  * Request body for POST /engage/scan-tasks/ingest. `completed` is the unit just
  * scanned (absent on the first/bootstrap call); `want` caps how many next units
- * to claim back. The server always claims + returns the next batch.
+ * to claim back. An empty `selectedUnits` list only submits the completion.
  */
 export class EngageScanSyncDto {
   @IsOptional()

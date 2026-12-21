@@ -5,6 +5,7 @@ import {
   buildRedditChannelKeywordQuery,
   ingestDropReason,
 } from '../engage-scan-tasks.service';
+import type { ClaimArgs } from '../engage-scan-lease.service';
 import { DEFAULT_SCAN_PACING } from '../engage-scan-config.service';
 import { markEngageScanWork } from '../engage-scan-hint';
 
@@ -32,6 +33,7 @@ function build(opts: {
   claimResults?: any[];
   pacing?: any;
   scanPlatforms?: any[];
+  attempts?: { platform: string; scanType: string; scanKey: string; lastScanStartedAt: Date | null; lastScannedAt: Date | null }[];
 } = {}) {
   let claimCall = 0;
   // The scan loop enumerates units across EVERY enabled project-scoped config
@@ -46,7 +48,8 @@ function build(opts: {
     getOrgContextsForUnit: vi.fn(async () => opts.subscribers ?? []),
   };
   const lease = {
-    claim: vi.fn(async () => (opts.claimResults ?? [])[claimCall++] ?? null),
+    readAttemptTimes: vi.fn(async () => opts.attempts ?? []),
+    claim: vi.fn(async (_args: ClaimArgs) => (opts.claimResults ?? [])[claimCall++] ?? null),
     completeByToken: vi.fn(async () => true),
     releaseByToken: vi.fn(async () => true),
   };
@@ -131,6 +134,36 @@ describe('EngageScanTasksService.sync — claim (bootstrap)', () => {
     const result = await svc.sync('org1', { [capability]: true, want: 2 });
     expect(result.nextTasks).toMatchObject([{ platform, scanType: 'keyword', scanKey: 'ai agent' }]);
     expect(lease.claim).toHaveBeenCalledTimes(1);
+  });
+
+  it('claims a new keyword before old and repeatedly attempted units, then checks the oldest attempt first', async () => {
+    const unit = (scanKey: string) => ({ platform: 'youtube', scanType: 'keyword', scanKey });
+    const old = new Date('2026-12-18T00:00:00Z');
+    const recent = new Date('2026-12-20T00:00:00Z');
+    const { svc, lease } = build({
+      orgContext: {
+        keywords: ['failed', 'reset', 'old', 'new'].map((keyword) => ({ keyword, enabled: true })),
+        monitoredChannels: [],
+        trackedAccounts: [],
+      },
+      scanPlatforms: ['youtube'],
+      attempts: [
+        { ...unit('failed'), lastScanStartedAt: recent, lastScannedAt: null },
+        { ...unit('reset'), lastScanStartedAt: null, lastScannedAt: recent },
+        { ...unit('old'), lastScanStartedAt: old, lastScannedAt: old },
+      ],
+      claimResults: [snap(unit('new'))],
+    });
+
+    const result = await svc.sync('org1', { want: 1, youtubeSearch: true });
+    expect(result.nextTasks.map((task) => task.scanKey)).toEqual(['new']);
+    expect(lease.claim.mock.calls.map(([args]) => args.scanKey)).toEqual(['new']);
+
+    // Once `new` is already leased, the existing claim gate skips it and the
+    // oldest attempt gets the next chance before recently attempted rows.
+    lease.claim.mockClear();
+    await svc.sync('org1', { want: 1, youtubeSearch: true });
+    expect(lease.claim.mock.calls.map(([args]) => args.scanKey)).toEqual(['new', 'old', 'failed', 'reset']);
   });
 
   it('returns [] when the org has no enabled config', async () => {
@@ -531,6 +564,26 @@ describe('EngageScanTasksService — fast-lane hint', () => {
       selectedUnits: [{ platform: 'reddit', scanType: 'keyword', scanKey: 'gone' }],
     });
     expect(res.nextTasks).toHaveLength(0);
+    expect(await svc.hasPendingWork(org)).toBe(true);
+  });
+
+  it('completes an ingest-only request without claiming or clearing the work hint', async () => {
+    await markEngageScanWork(org);
+    const unit = snap();
+    const { svc, engageRepo, lease } = build({
+      unitByToken: unit,
+      claimResults: [snap({ scanKey: 'another keyword' })],
+    });
+
+    const result = await svc.sync(org, {
+      completed: { taskId: unit.leaseToken, posts: [] },
+      selectedUnits: [],
+    });
+
+    expect(result.nextTasks).toEqual([]);
+    expect(lease.completeByToken).toHaveBeenCalledOnce();
+    expect(engageRepo.getEnabledConfigsForOrg).not.toHaveBeenCalled();
+    expect(lease.claim).not.toHaveBeenCalled();
     expect(await svc.hasPendingWork(org)).toBe(true);
   });
 });

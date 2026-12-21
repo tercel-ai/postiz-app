@@ -10,6 +10,9 @@ import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/pris
  */
 export const SCAN_LEASE_TTL_MS = 5 * 60 * 1000;
 
+// Self-hosted organizations can have unlimited keywords and accounts.
+const SCAN_ATTEMPT_LOOKUP_BATCH_SIZE = 4_000;
+
 /**
  * Canonical form of a keyword used as the GLOBAL scan-unit key
  * (`EngageScanCursor.scanKey` for scanType='keyword'). Normalising is what makes
@@ -168,6 +171,42 @@ export class EngageScanLeaseService {
     private readonly _scanCursor: PrismaRepository<'engageScanCursor'>
   ) {}
 
+  /** Read only scheduling timestamps for the caller's candidate units. */
+  async readAttemptTimes(
+    units: Pick<ClaimArgs, 'platform' | 'scanType' | 'scanKey'>[]
+  ) {
+    const attempts = [];
+    for (let offset = 0; offset < units.length; offset += SCAN_ATTEMPT_LOOKUP_BATCH_SIZE) {
+      const batch = units.slice(offset, offset + SCAN_ATTEMPT_LOOKUP_BATCH_SIZE);
+      const groups = new Map<string, { platform: string; scanType: string; scanKeys: string[] }>();
+      for (const { platform, scanType, scanKey } of batch) {
+        const key = `${platform}:${scanType}`;
+        const group = groups.get(key) ?? { platform, scanType, scanKeys: [] };
+        group.scanKeys.push(scanKey);
+        groups.set(key, group);
+      }
+
+      const rows = await this._scanCursor.model.engageScanCursor.findMany({
+        where: {
+          OR: [...groups.values()].map(({ platform, scanType, scanKeys }) => ({
+            platform,
+            scanType,
+            scanKey: { in: scanKeys },
+          })),
+        },
+        select: {
+          platform: true,
+          scanType: true,
+          scanKey: true,
+          lastScanStartedAt: true,
+          lastScannedAt: true,
+        },
+      });
+      attempts.push(...rows);
+    }
+    return attempts;
+  }
+
   /**
    * Try to claim the unit. Returns the cursor snapshot (with the incremental
    * cursor to resume from) on success, or null when it is not due, cooling down,
@@ -200,8 +239,7 @@ export class EngageScanLeaseService {
       isScanning &&
       (!row.lastScanStartedAt || row.lastScanStartedAt <= staleCutoff);
 
-    // Actively leased (fresh) by another worker/browser → skip.
-    if (isScanning && !isStale) return null;
+    if (row.status !== 'IDLE' && !isStale) return null;
     // Backing off after a rate-limit.
     if (row.cooldownUntil && row.cooldownUntil > now) return null;
     // Cadence gate — but a stale-SCANNING reclaim retries immediately (its prior
@@ -222,16 +260,18 @@ export class EngageScanLeaseService {
     // Fresh per-claim secret — rotates the lease so any prior token is dead.
     const leaseToken = randomBytes(24).toString('hex');
 
-    // Atomic CAS: claim only if STILL idle, or still a stale SCANNING. Any racing
-    // claimant flips status first; the loser's updateMany matches 0 rows.
+    // Claim the exact lease state used for the scheduling decision. If a
+    // stale holder resumes and completes after the lookup, the new IDLE
+    // state must go through the cadence gate on the next claim.
     const claimed = await this._scanCursor.model.engageScanCursor.updateMany({
       where: {
         id: row.id,
-        OR: [
-          { status: 'IDLE' },
-          { status: 'SCANNING', lastScanStartedAt: { lte: staleCutoff } },
-          { status: 'SCANNING', lastScanStartedAt: null },
-        ],
+        status: row.status,
+        leaseToken: row.leaseToken,
+        claimedByOrgId: row.claimedByOrgId,
+        lastScanStartedAt: row.lastScanStartedAt,
+        cooldownUntil: row.cooldownUntil,
+        lastSeenAt: row.lastSeenAt,
       },
       data: {
         status: 'SCANNING',
@@ -254,6 +294,31 @@ export class EngageScanLeaseService {
       lastSeenAt: row.lastSeenAt,
       leaseToken,
     };
+  }
+
+  /**
+   * Renew a browser lease immediately before a platform read. An old lease
+   * can resume if its current token still owns the row. A reclaim that wins
+   * first rotates the token, and a resume that wins first resets the age
+   * checked by the reclaim. The last completed scan and cursor stay intact.
+   */
+  async resumeByToken(leaseToken: string, orgId: string): Promise<number> {
+    const now = new Date();
+    const result = await this._scanCursor.model.engageScanCursor.updateMany({
+      where: {
+        leaseToken,
+        status: 'SCANNING',
+        claimedByOrgId: orgId,
+        // An older request must not shorten a lease already renewed by a
+        // more recent request for this token.
+        lastScanStartedAt: { lte: now },
+      },
+      data: { lastScanStartedAt: now },
+    });
+    if (result.count !== 1) return 0;
+
+    const elapsedMs = Math.max(0, Date.now() - now.getTime());
+    return Math.max(0, SCAN_LEASE_TTL_MS - elapsedMs);
   }
 
   /**

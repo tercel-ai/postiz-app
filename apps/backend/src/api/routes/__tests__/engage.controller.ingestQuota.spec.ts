@@ -7,6 +7,7 @@ const ORG = { id: 'org1' } as any;
 function build(quotaThrows = false) {
   const scanTasksService = {
     sync: vi.fn(async () => ({ accepted: 0, nextTasks: [] })),
+    resumeTask: vi.fn(async () => 0),
     ingestCollectedPosts: vi.fn(async () => ({ accepted: 0 })),
     ingestManualPost: vi.fn(async () => 'opp_manual_1'),
   };
@@ -26,7 +27,8 @@ function build(quotaThrows = false) {
     scanTasksService as any,
     {} as any,
     {} as any,
-    ingestQuota as any
+    ingestQuota as any,
+    {} as any,
   );
   return { controller, scanTasksService, ingestQuota };
 }
@@ -62,6 +64,17 @@ describe('EngageController ingest quota gate', () => {
     await controller.scanTasksIngest(ORG, { want: 1 }, 'true');
     expect(scanTasksService.sync).toHaveBeenNthCalledWith(1, 'org1', expect.objectContaining({ youtubeSearch: false }));
     expect(scanTasksService.sync).toHaveBeenNthCalledWith(2, 'org1', expect.objectContaining({ youtubeSearch: true }));
+  });
+
+  it('scopes lease resume to the authenticated organization without charging for ingestion', async () => {
+    const { controller, scanTasksService, ingestQuota } = build();
+    const taskId = 'a'.repeat(48);
+    scanTasksService.resumeTask.mockResolvedValueOnce(123_456);
+    await expect(controller.scanTasksResume(ORG, { taskId })).resolves.toEqual({ validForMs: 123_456 });
+    await expect(controller.scanTasksResume(ORG, { taskId })).resolves.toEqual({ validForMs: 0 });
+    expect(scanTasksService.resumeTask).toHaveBeenCalledWith('org1', taskId);
+    expect(ingestQuota.assertWithinQuota).not.toHaveBeenCalled();
+    expect(scanTasksService.sync).not.toHaveBeenCalled();
   });
 
   it('does not reach the service when the quota rejects', async () => {

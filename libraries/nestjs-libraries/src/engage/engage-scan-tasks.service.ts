@@ -304,6 +304,11 @@ export class EngageScanTasksService {
     return this._ingest.attributeExisting(ctx as any, opportunities as any);
   }
 
+  /** Resume the browser's currently held lease before opening a platform page. */
+  async resumeTask(orgId: string, taskId: string): Promise<number> {
+    return this._lease.resumeByToken(taskId, orgId);
+  }
+
   /**
    * Release a held lease by token WITHOUT advancing the cursor,
    * so the unit can be immediately re-claimed by selecting it in the extension.
@@ -546,10 +551,10 @@ export class EngageScanTasksService {
     want: number,
     opts: { force?: boolean; selectedUnits?: ScanUnitSelector[]; youtubeSearch?: boolean; tiktokSearch?: boolean } = {}
   ): Promise<EngageScanTask[]> {
-    // ALL enabled configs — the legacy null-project row plus every project-scoped
-    // one. A keyword/channel/tracked account activated on a project's config
-    // (e.g. from a committed operation plan) must be scanned too, not only the
-    // org-level ones. Scan units are global, so we merge across configs and dedup.
+    // The extension can complete the last unit without taking another lease.
+    if (opts.selectedUnits?.length === 0) return [];
+
+    // Merge enabled project configs and deduplicate by global unit identity.
     const allCtxs = await this._engageRepo.getEnabledConfigsForOrg(orgId);
     // Deactivated projects (aisee-core `Product.is_active = false`) drop out
     // BEFORE unit enumeration — otherwise their keywords/channels/tracked
@@ -583,6 +588,23 @@ export class EngageScanTasksService {
       ? [...unitByKey.values()].filter((u) => selectedUnitSet.has(this._selectorKey(u)))
       : [...unitByKey.values()];
 
+    if (!selectedUnitSet && units.length > 1) {
+      // Rank by attempt, including failed attempts whose leases became stale.
+      // Some callers reset the start on release, so retain any known completion.
+      const attempts = await this._lease.readAttemptTimes(units);
+      const lastAttemptByUnit = new Map(
+        attempts.map((row) => [
+          this._selectorKey(row),
+          (row.lastScanStartedAt ?? row.lastScannedAt)?.getTime() ?? 0,
+        ])
+      );
+      units.sort(
+        (a, b) =>
+          (lastAttemptByUnit.get(this._selectorKey(a)) ?? 0) -
+          (lastAttemptByUnit.get(this._selectorKey(b)) ?? 0)
+      );
+    }
+
     // Active normalised keywords across ALL enabled configs (deduped) — used to
     // build combined tracked+keyword and Reddit-channel queries.
     const activeKeywords = [
@@ -614,7 +636,7 @@ export class EngageScanTasksService {
     return tasks;
   }
 
-  private _selectorKey(u: ScanUnitSelector): string {
+  private _selectorKey(u: Pick<ScanCursorSnapshot, 'platform' | 'scanType' | 'scanKey'>): string {
     return `${u.platform}:${u.scanType}:${u.scanKey}`;
   }
 

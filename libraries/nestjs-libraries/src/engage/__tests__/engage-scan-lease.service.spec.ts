@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   EngageScanLeaseService,
   normalizeKeyword,
@@ -11,6 +11,7 @@ function build(row: any, mutateCount = 1) {
   const engageScanCursor = {
     upsert: vi.fn(async () => row),
     findUnique: vi.fn(async () => row),
+    findMany: vi.fn(async (_where: unknown) => [row]),
     updateMany: vi.fn(async () => ({ count: mutateCount })),
     update: vi.fn(async () => ({})),
   };
@@ -82,6 +83,30 @@ describe('isValidUsername (from: query-injection guard)', () => {
   });
 });
 
+describe('EngageScanLeaseService.readAttemptTimes', () => {
+  it('looks up the exact candidate keys in bounded batches for an uncapped organization', async () => {
+    const { svc, engageScanCursor } = build(base);
+    const keywords = Array.from({ length: 4_000 }, (_, index) => `keyword-${index}`);
+    const units = [
+      ...keywords.map((scanKey) => ({ platform: 'youtube', scanType: 'keyword', scanKey })),
+      { platform: 'reddit', scanType: 'channel', scanKey: 'ai' },
+      { platform: 'reddit', scanType: 'keyword', scanKey: 'ai' },
+    ];
+
+    await svc.readAttemptTimes(units);
+    expect(engageScanCursor.findMany).toHaveBeenCalledTimes(2);
+    expect(engageScanCursor.findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      where: { OR: [{ platform: 'youtube', scanType: 'keyword', scanKey: { in: keywords } }] },
+    }));
+    expect(engageScanCursor.findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      where: { OR: [
+        { platform: 'reddit', scanType: 'channel', scanKey: { in: ['ai'] } },
+        { platform: 'reddit', scanType: 'keyword', scanKey: { in: ['ai'] } },
+      ] },
+    }));
+  });
+});
+
 describe('EngageScanLeaseService.claim', () => {
   beforeEach(() => vi.clearAllMocks());
 
@@ -150,6 +175,141 @@ describe('EngageScanLeaseService.claim', () => {
   });
 });
 
+
+describe('EngageScanLeaseService.resumeByToken', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function buildTwoBrowsers() {
+    const row = {
+      ...base,
+      lastScanStartedAt: null as Date | null,
+      cooldownUntil: null as Date | null,
+      lastSeenExternalId: 'previous-post' as string | null,
+      lastSeenAt: NOW as Date | null,
+      leaseToken: null as string | null,
+      claimedByOrgId: null as string | null,
+    };
+    type ExactConditions = Pick<typeof row, 'id' | 'status' | 'leaseToken' | 'claimedByOrgId' | 'cooldownUntil' | 'lastSeenAt'>;
+    type Conditions = Partial<ExactConditions> & {
+      lastScanStartedAt?: Date | { lte: Date } | null;
+      OR?: Conditions[];
+    };
+
+    function matches({ lastScanStartedAt, OR, ...exact }: Conditions): boolean {
+      for (const [key, value] of Object.entries(exact)) {
+        const current = row[key as keyof ExactConditions];
+        if (value instanceof Date) {
+          if (!(current instanceof Date) || current.getTime() !== value.getTime()) return false;
+        } else if (current !== value) {
+          return false;
+        }
+      }
+      if (lastScanStartedAt === null && row.lastScanStartedAt !== null) return false;
+      if (lastScanStartedAt instanceof Date && lastScanStartedAt.getTime() !== row.lastScanStartedAt?.getTime()) return false;
+      if (lastScanStartedAt && 'lte' in lastScanStartedAt &&
+          (!row.lastScanStartedAt || row.lastScanStartedAt > lastScanStartedAt.lte)) return false;
+      return !OR || OR.some(matches);
+    }
+
+    async function commit({ where, data }: { where: Conditions; data: Partial<typeof row> }) {
+      if (!matches(where)) return { count: 0 };
+      Object.assign(row, data);
+      return { count: 1 };
+    }
+
+    const updateMany = vi.fn(commit);
+    const repo = { model: { engageScanCursor: { upsert: async () => ({ ...row }), updateMany } } };
+    return {
+      a: new EngageScanLeaseService(repo as any),
+      b: new EngageScanLeaseService(repo as any),
+      row,
+      updateMany,
+      commit,
+    };
+  }
+
+  const sameOrg = 'test-org';
+  const claimNow = { ...claimArgs, now: undefined, claimedByOrgId: sameOrg };
+
+  it('denies the first browser after another browser reclaims the unit at five minutes', async () => {
+    const { a, b, row } = buildTwoBrowsers();
+    const first = (await a.claim(claimNow))!;
+    vi.setSystemTime(NOW.getTime() + SCAN_LEASE_TTL_MS - 1);
+    await expect(b.claim(claimNow)).resolves.toBeNull();
+
+    vi.setSystemTime(NOW.getTime() + SCAN_LEASE_TTL_MS);
+    const second = (await b.claim(claimNow))!;
+    expect(second.leaseToken).not.toBe(first.leaseToken);
+    vi.setSystemTime(Date.now() + 2_000);
+    const startedBeforeResume = row.lastScanStartedAt;
+    await expect(a.resumeByToken(first.leaseToken, sameOrg)).resolves.toBe(0);
+    await expect(a.resumeByToken(second.leaseToken, 'different-org')).resolves.toBe(0);
+    expect(row.lastScanStartedAt).toBe(startedBeforeResume);
+
+    await expect(b.resumeByToken(second.leaseToken, sameOrg)).resolves.toBe(SCAN_LEASE_TTL_MS);
+    expect(row).toMatchObject({
+      leaseToken: second.leaseToken,
+      lastScanStartedAt: new Date(),
+      lastSeenExternalId: 'previous-post',
+      lastSeenAt: NOW,
+    });
+    await expect(b.completeByToken(second.leaseToken, sameOrg, { lastSeenExternalId: 'next-post' })).resolves.toBe(true);
+    expect(row).toMatchObject({ status: 'IDLE', leaseToken: null, lastSeenExternalId: 'next-post' });
+  });
+
+  it('reports the remaining duration after the conditional database update', async () => {
+    const { a, updateMany, commit } = buildTwoBrowsers();
+    const first = (await a.claim(claimNow))!;
+    updateMany.mockImplementationOnce(async (renewal) => {
+      vi.setSystemTime(Date.now() + 250);
+      return commit(renewal);
+    });
+    await expect(a.resumeByToken(first.leaseToken, sameOrg)).resolves.toBe(SCAN_LEASE_TTL_MS - 250);
+  });
+
+  it('lets the current browser resume a lease past five minutes before a racing reclaim commits', async () => {
+    const { a, b, row, updateMany, commit } = buildTwoBrowsers();
+    const first = (await a.claim(claimNow))!;
+    vi.setSystemTime(NOW.getTime() + SCAN_LEASE_TTL_MS + 1);
+
+    updateMany.mockImplementationOnce(async (reclaim) => {
+      // Browser B already saw a stale lease during lookup. Browser A wins
+      // the atomic resume before B's conditional update reaches the row.
+      await expect(a.resumeByToken(first.leaseToken, sameOrg)).resolves.toBe(SCAN_LEASE_TTL_MS);
+      return commit(reclaim);
+    });
+    await expect(b.claim(claimNow)).resolves.toBeNull();
+    expect(row).toMatchObject({ leaseToken: first.leaseToken, lastScanStartedAt: new Date() });
+  });
+
+  it('denies a stale reclaim if the original browser resumes and completes after lookup', async () => {
+    const { a, b, row, updateMany, commit } = buildTwoBrowsers();
+    const first = (await a.claim(claimNow))!;
+    vi.setSystemTime(NOW.getTime() + SCAN_LEASE_TTL_MS + 1);
+
+    updateMany.mockImplementationOnce(async (reclaim) => {
+      // B observed SCANNING and skipped the cadence gate. A renewed and
+      // completed the scan before B could write its claim.
+      await expect(a.resumeByToken(first.leaseToken, sameOrg)).resolves.toBe(SCAN_LEASE_TTL_MS);
+      await expect(a.completeByToken(first.leaseToken, sameOrg, {
+        lastSeenExternalId: 'completed-by-a',
+        lastSeenAt: new Date(),
+      })).resolves.toBe(true);
+      return commit(reclaim);
+    });
+
+    await expect(b.claim(claimNow)).resolves.toBeNull();
+    expect(row).toMatchObject({ status: 'IDLE', leaseToken: null, lastSeenExternalId: 'completed-by-a' });
+    // A subsequent claim must see the completed attempt and apply cadence.
+    await expect(b.claim(claimNow)).resolves.toBeNull();
+  });
+});
 
 describe('EngageScanLeaseService id-based lifecycle (workflow path)', () => {
   beforeEach(() => vi.clearAllMocks());

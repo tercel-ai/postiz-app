@@ -82,6 +82,14 @@ bootstrap (no completed) → claim next batch
 continuation (completed) → token-validate + persist + advance cursor, then claim next batch
 nextTasks empty           → nothing due; extension idles
 ```
+- Automatic claims consider never-attempted units first, then units whose
+  last attempt is oldest. The global cursor's `lastScanStartedAt` includes
+  unsuccessful attempts. When a release cleared that value, the last completed
+  scan is the fallback. The lease, cooldown, and cadence checks still decide
+  whether any candidate can be claimed.
+- The extension finishes a capped run by submitting the last result with
+  `selectedUnits: []`. This completes the current lease without claiming a
+  new task or clearing the organization-wide work hint.
 - Debug claims can request specific `selectedUnits`. The same scan platform
   list validates selectors and defines scanner capability. Toutiao is available
   for keyword units when enabled for scanning. `want` caps returned claims at
@@ -112,11 +120,24 @@ nextTasks empty           → nothing due; extension idles
 - **Global scan units** keyed `(platform, scanType, scanKey)` on `EngageScanCursor`
   (org-independent). keyword → normalised keyword; channel → subreddit; tracked → username.
   One fetch fans out to **every subscribing org** (cross-org dedup).
-- **Lease (CAS + stale-reclaim)**: claim is one atomic compare-and-swap; a unit
-  stuck `SCANNING` past the 5-min TTL is reclaimable (the async browser may vanish).
+- **Lease (CAS + stale-reclaim)**: claim compares against the observed lease and
+  scheduling fields in one atomic update. A unit stuck `SCANNING` past the
+  5-min TTL is reclaimable. If its holder renews and completes after a stale
+  lookup, a fresh claim reevaluates cadence against the completed attempt.
 - **Session-bound `leaseToken` = the client's `taskId`**: backend-generated, rotates
   each claim, cleared on complete. The client never sees the cursor id; a
   stale/forged/rotated token completes nothing.
+- **Resume after browser pacing**: before the initial platform read and after a
+  pagination wait, the extension calls `POST /engage/scan-tasks/resume` with
+  `{ taskId }`. The server conditionally renews the current organization's
+  `SCANNING` lease using the same token and returns `{ validForMs }`, the
+  remaining milliseconds of the renewed five-minute lease. A token that is
+  still current can resume even after it became reclaimable. If another
+  browser claimed the unit first, the original token returns zero and the
+  extension abandons that scan before issuing another platform request.
+  Renewal only updates the attempt timestamp and leaves the scan cursor
+  unchanged. This endpoint requires no schema migration. Deploy it before
+  the updated extension, which requires a confirmed resume to scan.
 - **Server-derived cursor**: the resume point is computed from the returned posts'
   newest publish time, never trusting a client-sent cursor (can't skip real data).
 - **channel/tracked** are fetched as a keyword-free "scope firehose"; keyword
@@ -154,6 +175,7 @@ cursor.
 | `POST /posts/metrics/due` | due posts for the viewed ids |
 | `POST /posts/metrics/backfill` | extension writes back metrics |
 | `POST /engage/scan-tasks/ingest` | extension scan loop (ingest + claim next) |
+| `POST /engage/scan-tasks/resume` | confirm and renew the browser's current scan-task lease |
 
 > Both ingest endpoints sit behind a per-org records/hour ceiling
 > (`engage_ingest_quota`). The pacing on this page is what the backend ASKS the

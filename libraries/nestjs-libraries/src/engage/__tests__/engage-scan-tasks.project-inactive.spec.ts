@@ -38,6 +38,7 @@ function build(opts: {
     getOrgContextsForUnit: vi.fn(async () => opts.subscribers ?? []),
   };
   const lease = {
+    readAttemptTimes: vi.fn(async () => []),
     claim: vi.fn(async () => (opts.claimResults ?? [])[claimCall++] ?? null),
     completeByToken: vi.fn(async () => true),
     releaseByToken: vi.fn(async () => true),
