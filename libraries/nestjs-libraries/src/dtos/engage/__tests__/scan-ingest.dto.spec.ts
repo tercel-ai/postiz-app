@@ -4,6 +4,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import {
   EngageScanIngestDto,
+  EngageScanResumeDto,
   EngageScanSyncDto,
   INGEST_MAX_MEDIA_URLS,
   ScanUnitSelectorDto,
@@ -32,6 +33,23 @@ const validPost = {
   metricScore: -3, // Reddit score may be negative — allowed
   metricComments: 5,
 };
+
+describe('EngageScanResumeDto', () => {
+  it('accepts a lease token issued by the claim path', async () => {
+    const dto = plainToInstance(EngageScanResumeDto, { taskId: 'a'.repeat(48) });
+    expect(await validate(dto)).toEqual([]);
+  });
+
+  it.each([undefined, null, 123, 'cursor-id', 'a'.repeat(49)])(
+    'rejects a malformed task token (%s)',
+    async (taskId) => {
+      const dto = plainToInstance(EngageScanResumeDto, { taskId });
+      expect(await validate(dto)).toEqual([
+        expect.objectContaining({ property: 'taskId' }),
+      ]);
+    }
+  );
+});
 
 describe('EngageScanIngestDto', () => {
   it('accepts a minimal valid payload', async () => {

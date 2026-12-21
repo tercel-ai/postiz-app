@@ -46,6 +46,7 @@ import { RedditTargetResolutionService } from '@gitroom/nestjs-libraries/engage/
 import { RedditTargetResolveDto } from '@gitroom/nestjs-libraries/dtos/engage/reddit-target-resolve.dto';
 import {
   EngageScanSyncDto,
+  EngageScanResumeDto,
   scanIngestPostToRawPost,
   EngageScanPostsIngestDto,
   ManualOpportunityImportDto,
@@ -196,6 +197,18 @@ export class EngageController {
   @Get('/scan-tasks/hint')
   async scanTasksHint(@GetOrgFromRequest() org: Organization) {
     return { work: await this._scanTasksService.hasPendingWork(org.id) };
+  }
+
+  @ApiOperation({
+    summary: 'Resume the current organization scan-task lease before a platform read.',
+  })
+  @Post('/scan-tasks/resume')
+  async scanTasksResume(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: EngageScanResumeDto
+  ) {
+    const validForMs = await this._scanTasksService.resumeTask(org.id, body.taskId);
+    return { validForMs };
   }
 
   @ApiOperation({
