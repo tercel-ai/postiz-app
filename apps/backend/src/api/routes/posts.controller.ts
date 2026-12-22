@@ -566,7 +566,7 @@ export class PostsController {
   @UseGuards(ExtensionExecutionReadyGuard)
   async getDuePublish(
     @GetOrgFromRequest() org: Organization,
-    @Body() body: { limit?: number; requestId?: string; authorizationMode?: 'NATIVE_FLOW_V1'; youtubeDraftRetry?: true },
+    @Body() body: { limit?: number; requestId?: string; authorizationMode?: 'NATIVE_FLOW_V1'; youtubeDraftRetry?: true; tiktokPhotoPost?: true },
     @GetUserFromRequest() user?: User,
     @Headers() headers?: Record<string, string>
   ) {
@@ -578,6 +578,7 @@ export class PostsController {
           { requestId: body?.requestId!, action: 'POST',
             ...(body?.authorizationMode !== undefined ? { authorizationMode: body.authorizationMode } : {}),
             ...(body?.youtubeDraftRetry === true ? { youtubeDraftRetry: true } : {}),
+            ...(body?.tiktokPhotoPost === true ? { tiktokPhotoPost: true } : {}),
           }
         ),
         this._platformPacing.getPlatformPacing(),

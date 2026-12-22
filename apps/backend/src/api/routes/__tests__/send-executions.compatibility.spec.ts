@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PostsController } from '../posts.controller';
 import { EngageController } from '../engage.controller';
 import { ExtensionExecutionReadyGuard } from '@gitroom/nestjs-libraries/extension/extension-execution.guard';
+import { SendExecutionService } from '@gitroom/nestjs-libraries/extension/send-execution.service';
+import { setupSend, sendNow } from '@gitroom/nestjs-libraries/extension/__tests__/support/send-fixture';
 const org = { id: 'org' } as any;
 const user = { id: 'user' } as any;
 const headers = {
@@ -13,7 +15,7 @@ const headers = {
   'x-extension-node-token': 'node-token',
   'x-extension-protocol-version': 'ACCOUNT_BOUND_V1',
 };
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 describe('compatible due endpoint routing', () => {
   it('forwards the exact YouTube draft retry capability through controlled post polling', async () => {
     const claim = vi.fn().mockResolvedValue({ items: [] });
@@ -25,6 +27,55 @@ describe('compatible due endpoint routing', () => {
       { org: 'org', user: 'user', nodeId: 'node', token: 'node-token' },
       { requestId: 'request', action: 'POST', authorizationMode: 'NATIVE_FLOW_V1', youtubeDraftRetry: true }
     );
+  });
+
+  it('skips due TikTok photos for an older extension and claims them after photo support is advertised', async () => {
+    vi.stubEnv('ACCOUNT_BOUND_SENDING_ENABLED', 'true');
+    vi.stubEnv('SEND_EXECUTION_CREDENTIAL_KEY', 'photo-poll-fixture-key-at-least-32-characters');
+    vi.useFakeTimers();
+    vi.setSystemTime(sendNow);
+    const { create, db, service } = setupSend();
+    await create('root', 'EXTENSION');
+    const actor = { id: '1234567890123456789', idNamespace: 'tiktok.user_id', handle: 'alice' };
+    const photos = ['https://example.com/cover.jpg', 'https://example.com/second.webp'];
+    Object.assign(db.rows('post')[0], {
+      providerIdentifier: 'tiktok', image: JSON.stringify(photos.map(path => ({ path }))),
+      settings: JSON.stringify({ privacy_level: 'SELF_ONLY' }),
+    });
+    Object.assign(db.rows('sendIntent')[0], { platform: 'tiktok', target: actor });
+    Object.assign(db.rows('integration')[0], {
+      providerIdentifier: 'tiktok', internalId: actor.id, identityNamespace: actor.idNamespace,
+    });
+    const node = {
+      id: 'node', nodeId: 'node', organizationId: org.id, credentialVersion: 1,
+      capabilities: { tiktok: { post: true, strictAccountVerification: true } },
+    };
+    db.seed('extensionNode', node);
+    db.seed('extensionNodeSession', {
+      extensionNodeId: node.id, organizationId: org.id, platform: 'tiktok', integrationId: 'account',
+      verificationStatus: 'VERIFIED', sessionRevision: 1,
+      accountIdentity: { id: actor.id, namespace: actor.idNamespace },
+    });
+    const executions = new SendExecutionService(db as any, { authenticateIn: vi.fn().mockResolvedValue(node) } as any, service);
+    const controller = Object.create(PostsController.prototype) as PostsController;
+    Object.assign(controller, {
+      _sendExecutions: executions,
+      _platformPacing: { getPlatformPacing: vi.fn().mockResolvedValue({}) },
+    });
+    const native = { authorizationMode: 'NATIVE_FLOW_V1' as const };
+    const capable = { ...native, requestId: 'photo-capable-poll', tiktokPhotoPost: true as const };
+
+    await expect(controller.getDuePublish(org, { ...native, requestId: 'legacy-poll' }, user, headers))
+      .resolves.toMatchObject({ due: [], reason: 'TIKTOK_PHOTO_EXTENSION_REQUIRED' });
+    expect(db.rows('sendExecution')).toHaveLength(0);
+    expect(db.rows('post')[0].state).toBe('QUEUE');
+
+    const claimed = await controller.getDuePublish(org, capable, user, headers);
+    expect(claimed).toMatchObject({
+      due: [{ platform: 'tiktok', segments: [{ mediaUrls: photos }] }],
+    });
+    await expect(controller.getDuePublish(org, capable, user, headers)).resolves.toEqual(claimed);
+    expect(db.rows('sendExecution')).toHaveLength(1);
   });
 
   it('keeps old post due responses on the existing legacy service', async () => {

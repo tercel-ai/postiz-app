@@ -1331,8 +1331,9 @@ Controlled Post Now and Schedule accept a single root segment with 1–35
 ordered remote JPG, PNG or WebP media items in `image`. The reservation
 freezes that list as `mediaUrls`. The `tiktokPhotoPost` protocol capability
 allows the extension to include `tiktokPhotoPost: true` on the existing
-targeted and scheduled Post claim requests. Clients without this flag
-skip photo posts. The original TikTok session, actor and quota checks
+targeted `POST /extension/send-attempts/claim` request and the scheduled
+`POST /posts/publish-due` poll. Both routes forward the flag to the same
+claim service. Clients without this flag skip photo posts. The original TikTok session, actor and quota checks
 still apply. Photos share the native upload permit, renewable lease and
 fenced pre-Post stop with TikTok video. Media remains in the existing
 uploaded media store and has no owner-node requirement.

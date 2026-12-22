@@ -2,7 +2,7 @@ import { controlledAccountSelectionBlockIn } from './send-binding.service';
 import { readLocalVideoPostsIn, releaseUnreferencedLocalVideosIn } from './local-video-release';
 import { claimControlledSend } from './send-claim';
 import { hashSecret, sessionActorKey } from './extension-node.protocol';
-import { StartSendDto, StopSendDto } from './send-execution.dto';
+import { type ClaimSendDto, StartSendDto, StopSendDto } from './send-execution.dto';
 import {
   BadRequestException,
   ConflictException,
@@ -51,7 +51,7 @@ export class SendExecutionService {
 
   async claim(
     auth: NodeAuthentication,
-    body: { requestId: string; action: 'POST' | 'REPLY'; rootPostId?: string; authorizationMode?: 'NATIVE_FLOW_V1'; youtubeDraftRetry?: true }
+    body: ClaimSendDto
   ) {
     return claimControlledSend(this.db, this.nodes, this.sends, auth, body,
       (execution, nodeId) => this.claimResponse(execution, nodeId));
