@@ -1098,7 +1098,11 @@ YouTube supports top-level video comments. Multi requires the existing verified 
 
 ## TikTok browser and OAuth routes
 
-CONTROLLED TikTok video Posts require OPFS media and a verified browser actor.
+CONTROLLED TikTok Posts require a verified browser actor. Video uses
+owner-node OPFS media. Photos use the existing uploaded media store and a
+photo-capable extension. AUTONOMOUS TikTok photos use the existing OAuth
+Content Posting API and its media requirements. When TikTok returns a published
+item ID for an album, its confirmation URL uses the photo route.
 An existing OAuth credential on the same integration retains its app-scoped ID
 and is available through the OAuth path in AUTONOMOUS. A TikTok channel
 registered by the extension alone has no OAuth credential, so an AUTONOMOUS

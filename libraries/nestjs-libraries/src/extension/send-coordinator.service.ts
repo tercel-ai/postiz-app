@@ -53,11 +53,13 @@ import {
   cooldownBeforeLocalVideoExpiry,
   sendRetryFloor,
   isLongLocalVideoExecution,
+  isLongNativeMediaExecution,
   isYouTubePreSaveStopped,
   localOpfsVideo,
   readYouTubeDraftRetry,
   recordedYouTubeDraft,
   hasPublicationEvidence,
+  hasTikTokPhotoMedia,
   type YouTubeDraftRetry,
   type LocalVideoStopProof,
   X_THREAD_MIN_PERMIT_MS,
@@ -114,18 +116,19 @@ const reject = (message: string): never => {
   throw new ConflictException(message);
 };
 
-function parseTikTokVideoSettings(value: string | null | undefined) {
+function parseTikTokPostSettings(value: string | null | undefined) {
   try {
     const settings = JSON.parse(value ?? '{}') as { privacy_level?: string };
     return ['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'SELF_ONLY'].includes(settings?.privacy_level ?? '') ? settings : null;
   } catch { return null; }
 }
 
-function assertControlledLocalVideoPost(posts: Pick<Post, 'providerIdentifier' | 'image' | 'settings'>[]) {
+function assertControlledNativeMediaPost(posts: Pick<Post, 'providerIdentifier' | 'image' | 'settings'>[]) {
   const root = posts[0];
   if (root?.providerIdentifier === 'tiktok') {
-    if (posts.length !== 1 || !localOpfsVideo(root.image)) throw new BadRequestException('TIKTOK_LOCAL_VIDEO_REQUIRED');
-    const settings = parseTikTokVideoSettings(root.settings);
+    if (posts.length !== 1 || (!localOpfsVideo(root.image) && !hasTikTokPhotoMedia(root.image)))
+      throw new BadRequestException('TIKTOK_POST_MEDIA_REQUIRED');
+    const settings = parseTikTokPostSettings(root.settings);
     if (!settings) throw new BadRequestException('TIKTOK_VIDEO_SETTINGS_REQUIRED');
     return;
   }
@@ -304,8 +307,8 @@ export class SendCoordinatorService {
         });
         if (!owner) reason = 'LOCAL_VIDEO_OWNER_OFFLINE';
       }
-      const activeUpload = localVideo && intent?.activeExecutionId
-        ? executions.find(execution => execution.id === intent.activeExecutionId && isLongLocalVideoExecution(execution))
+      const activeUpload = intent?.activeExecutionId
+        ? executions.find(execution => execution.id === intent.activeExecutionId && isLongNativeMediaExecution(execution))
         : undefined;
       if (!reason && activeUpload?.status === 'SENDING' && activeUpload.leaseExpiresAt <= serverNow &&
           segments.some(segment => segment.executionId === activeUpload.id && segment.status === 'AUTHORIZED')) {
@@ -721,7 +724,7 @@ export class SendCoordinatorService {
           root.routeRevision !== expectedRouteRevision || root.contentRevision !== expectedContentRevision ||
           intent.routeRevision !== expectedRouteRevision || intent.contentRevision !== expectedContentRevision)
         reject('SEND_CONTENT_REVISION_CONFLICT');
-      assertControlledLocalVideoPost(posts);
+      assertControlledNativeMediaPost(posts);
       if (!recovering && await this.publicationReviewRequiredIn(tx, intent)) reject('SEND_PUBLICATION_REVIEW_REQUIRED');
       if (!selection && publishNow && await controlledAccountSelectionBlockIn(tx, intent, root) === 'SEND_BINDING_RECONFIRMATION_REQUIRED')
         reject('SEND_BINDING_RECONFIRMATION_REQUIRED');
@@ -1197,7 +1200,7 @@ export class SendCoordinatorService {
       const written = await write(tx, root);
       if (!written.length || written[0].id !== rootId)
         reject('INVALID_SEND_CHAIN');
-      if (body.type !== 'draft') assertControlledLocalVideoPost(written);
+      if (body.type !== 'draft') assertControlledNativeMediaPost(written);
       if (recovering && (written.length !== posts.length || written.some((post, index) => post.id !== posts[index].id)))
         reject('SEND_EDIT_SEGMENT_SCOPE_MISMATCH');
       const removed = posts.filter((p) => !written.some((w) => w.id === p.id));
@@ -1547,7 +1550,7 @@ export class SendCoordinatorService {
         throw new BadRequestException('SEND_BINDING_RECONFIRMATION_REQUIRED');
       if (!((reply ? CONTROLLED_REPLY_PLATFORMS : CONTROLLED_SEND_PLATFORMS) as readonly string[]).includes(canonicalControlledPlatform(first.providerIdentifier!)))
         throw new BadRequestException('CONTROLLED_PLATFORM_UNSUPPORTED');
-      if (action === 'POST') assertControlledLocalVideoPost(posts);
+      if (action === 'POST') assertControlledNativeMediaPost(posts);
       if (posts.length > 1 && ['medium', 'quora', 'devto', 'toutiao'].includes(canonicalControlledPlatform(first.providerIdentifier!)))
         throw new BadRequestException('CONTROLLED_PLATFORM_THREAD_UNSUPPORTED');
       const policy = await this.policies.snapshotInTransaction(
@@ -2155,7 +2158,7 @@ export class SendCoordinatorService {
     localVideoDraftResume = false
   ) {
     const nativeFlow = authorizationMode === 'NATIVE_FLOW_V1';
-    const localVideo = nativeFlow && isLongLocalVideoExecution(execution);
+    const localVideo = nativeFlow && isLongNativeMediaExecution(execution);
     const youtubeDraft = readYouTubeDraftRetry(execution.context);
     if (nativeFlow && execution.kind !== 'EXTENSION') reject('INVALID_SEND_AUTHORIZATION_MODE');
     if (localVideoDraftResume && (execution.platform !== 'youtube' || !localVideo || index !== 0)) reject('INVALID_LOCAL_VIDEO_DRAFT_RESUME');
@@ -2566,7 +2569,7 @@ export class SendCoordinatorService {
     intent: SendIntent, segment: SendSegment,
     proof: LocalVideoStopProof,
     now: Date): Promise<YouTubeDraftRetry | undefined> {
-    if (!isLongLocalVideoExecution(execution) || execution.id !== intent.activeExecutionId ||
+    if (!isLongNativeMediaExecution(execution) || execution.id !== intent.activeExecutionId ||
         proof.fencingVersion !== execution.fencingVersion || execution.fencingVersion !== intent.fencingVersion ||
         intent.hasConfirmedSegments || segment.segmentIndex !== 0 || segment.postId !== intent.rootPostId ||
         !['RESERVED', 'SENDING', 'RECONCILING'].includes(execution.status) ||
@@ -2741,11 +2744,12 @@ export class SendCoordinatorService {
     if (execution.platform === 'youtube' && isLongLocalVideoExecution(execution) && outcome.status === 'confirmed' &&
         (!/^[A-Za-z0-9_-]{11}$/.test(outcome.platformId ?? '') || outcome.url !== `https://www.youtube.com/watch?v=${outcome.platformId}`))
       throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
-    if (execution.platform === 'tiktok' && isLongLocalVideoExecution(execution) && outcome.status === 'confirmed') {
+    if (execution.platform === 'tiktok' && isLongNativeMediaExecution(execution) && outcome.status === 'confirmed') {
       const target = execution.target as { handle?: string } | null;
       const handle = target?.handle?.replace(/^@/, '').toLowerCase();
+      const mediaKind = isLongLocalVideoExecution(execution) ? 'video' : 'photo';
       if (!handle || !/^[a-z\d_.]{1,24}$/.test(handle) || !/^\d{18,20}$/.test(outcome.platformId ?? '') ||
-          outcome.url !== `https://www.tiktok.com/@${handle}/video/${outcome.platformId}`)
+          outcome.url !== `https://www.tiktok.com/@${handle}/${mediaKind}/${outcome.platformId}`)
         throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
     }
     if (execution.platform === 'tiktok' && execution.action === 'REPLY' && outcome.status === 'confirmed') {
@@ -3354,7 +3358,7 @@ export class SendCoordinatorService {
           posts.some(row => row.state !== 'QUEUE' || row.claimedAt) ||
           execution.leaseExpiresAt > now || !segments.some(row => row.status === 'UNKNOWN') ||
           segments.some(row => row.status === 'AUTHORIZED' ||
-            (row.submitBefore && row.submitBefore > now && !isLongLocalVideoExecution(execution))) ||
+            (row.submitBefore && row.submitBefore > now && !isLongNativeMediaExecution(execution))) ||
           !await tx.sendMutationReceipt.findFirst({ where: {
             organizationId: org, operation: `owner-send-retry:${execution.id}`,
             result: { path: ['sendIntentId'], equals: intent.id },
@@ -3416,7 +3420,7 @@ export class SendCoordinatorService {
       organizationId: execution.organizationId, canonicalAccountKey: execution.canonicalAccountKey,
     } } });
     // A local upload requires BOTH a permit and a renewable lease. RECONCILING cannot renew.
-    const video = isLongLocalVideoExecution(execution);
+    const video = isLongNativeMediaExecution(execution);
     let uncertain = false;
     for (const segment of segments) {
       const result = segment.result as { status?: string; stopped?: boolean } | null;
@@ -3480,7 +3484,7 @@ export class SendCoordinatorService {
         retryBlockedReason: 'SEND_PUBLICATION_REVIEW_REQUIRED',
       };
       if (execution.status === 'RECONCILING' && segments.some(s => s.status === 'UNKNOWN') &&
-          (isLongLocalVideoExecution(execution) || execution.leaseExpiresAt <= now && segments.every(s => !s.submitBefore || s.submitBefore <= now))) {
+          (isLongNativeMediaExecution(execution) || execution.leaseExpiresAt <= now && segments.every(s => !s.submitBefore || s.submitBefore <= now))) {
         const deadline = Math.max(execution.lastProgressAt.getTime() + SEND_RETRY_DELAY_MS, execution.leaseExpiresAt.getTime());
         if (deadline > now.getTime()) return {
           canReviewNotSent: false, canRetryUnconfirmed: false, expectedResolutionRevision: execution.resolutionRevision,
@@ -3600,7 +3604,7 @@ export class SendCoordinatorService {
         if (account.activeExecutionId || publishNow || body.redditFlair || body.youtubeDraft)
           reject('SEND_POST_REVIEW_NOT_SETTLED');
         await this.assertControlledIn(tx, org);
-        assertControlledLocalVideoPost(posts);
+        assertControlledNativeMediaPost(posts);
         const saved = await tx.sendIntent.updateMany({ where: {
           id: intent.id, organizationId: org, status: 'QUEUED', activeExecutionId: null,
           revision: intent.revision, fencingVersion: intent.fencingVersion, hasConfirmedSegments: false,
@@ -3705,7 +3709,7 @@ export class SendCoordinatorService {
         return { status: 'review-required' as const, reason: 'The previous attempt may already have posted this reply. Retrying could create a duplicate.' };
       // Read-only retry decisions do not need to update the shared sending mode rows.
       await this.assertControlledIn(tx, org);
-      if (execution.action === 'POST') assertControlledLocalVideoPost(posts);
+      if (execution.action === 'POST') assertControlledNativeMediaPost(posts);
       if (body.redditFlair && account.activeExecutionId === executionId && original.status === 'RECONCILING')
         account = await releaseExpiredAccountWriterIn(tx, account, now);
       const locked = await tx.accountWriteState.updateMany({ where: { id: account.id, revision: account.revision }, data: { revision: { increment: 1 } } });
@@ -3953,7 +3957,7 @@ export class SendCoordinatorService {
         reject('SEND_RETRY_UNSAFE');
       const posts = await tx.post.findMany({ where: { organizationId: org, sendIntentId: intent.id } });
       if (intent.action === 'POST')
-        assertControlledLocalVideoPost([post!, ...posts.filter(item => item.id !== rootId && !item.deletedAt)]);
+        assertControlledNativeMediaPost([post!, ...posts.filter(item => item.id !== rootId && !item.deletedAt)]);
       await tx.sendIntent.update({
         where: { id: intent.id },
         data: { status: 'QUEUED', revision: { increment: 1 }, context: publishNow && intent.action === 'POST' ? sendJson({ ...(intent.context as Record<string, unknown> | null), manualPostNow: true }) : this.manualReplyRetryContext(intent) },

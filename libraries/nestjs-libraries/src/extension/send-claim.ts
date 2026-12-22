@@ -9,9 +9,9 @@ import type { NodeAuthentication } from './send-execution.service';
 import { controlledAccountSelectionBlockIn, effectiveSendBindingIn, requireControlledAccountSelectionIn } from './send-binding.service';
 import { canonicalControlledPlatform } from './controlled-platforms';
 import { hashSecret } from './extension-node.protocol';
-import { localOpfsVideo, readYouTubeDraftRetry, sendHash, sendLease, sendTransaction } from './send-coordination.utils';
+import { hasTikTokPhotoMedia, localOpfsVideo, readYouTubeDraftRetry, sendHash, sendLease, sendTransaction } from './send-coordination.utils';
 
-type Claim = { requestId: string; action: 'POST' | 'REPLY'; rootPostId?: string; authorizationMode?: 'NATIVE_FLOW_V1'; youtubeDraftRetry?: true };
+type Claim = { requestId: string; action: 'POST' | 'REPLY'; rootPostId?: string; authorizationMode?: 'NATIVE_FLOW_V1'; youtubeDraftRetry?: true; tiktokPhotoPost?: true };
 type Position = { publishDate: Date; id: string };
 const PAGE_SIZE = 25;
 const SCAN_LIMIT = 100;
@@ -214,8 +214,15 @@ export async function claimControlledSend<T>(
           if (!post) return null;
           if ((post.providerIdentifier === 'youtube' || post.providerIdentifier === 'tiktok') && body.action === 'POST') {
             const video = localOpfsVideo(post.image);
-            if (!video || body.authorizationMode !== 'NATIVE_FLOW_V1') return null;
-            if (video.ownerNodeId !== currentNode.nodeId) {
+            if (body.authorizationMode !== 'NATIVE_FLOW_V1') return null;
+            if (!video) {
+              if (post.providerIdentifier !== 'tiktok' || !hasTikTokPhotoMedia(post.image)) return null;
+              if (body.tiktokPhotoPost !== true) {
+                reason = 'TIKTOK_PHOTO_EXTENSION_REQUIRED';
+                return null;
+              }
+            }
+            if (video && video.ownerNodeId !== currentNode.nodeId) {
               reason = 'LOCAL_VIDEO_WRONG_NODE';
               return null;
             }

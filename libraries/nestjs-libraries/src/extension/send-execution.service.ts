@@ -26,6 +26,7 @@ import {
   LOCAL_VIDEO_OCCUPANCY_MS,
   canSettleTikTokPrePublishStop,
   isLongLocalVideoExecution,
+  isLongNativeMediaExecution,
   readYouTubeDraftRetry,
   pacedXThreadContinuation,
   untouchedXThreadSuffix,
@@ -237,7 +238,7 @@ export class SendExecutionService {
       const account = await tx.accountWriteState.findUnique({ where: { organizationId_canonicalAccountKey: {
         organizationId: auth.org, canonicalAccountKey: execution.canonicalAccountKey,
       } } });
-      if (isLongLocalVideoExecution(execution) && execution.status === 'SENDING') {
+      if (isLongNativeMediaExecution(execution) && execution.status === 'SENDING') {
         const segment = await tx.sendSegment.findUnique({ where: { executionId_segmentIndex: {
           executionId: id, segmentIndex: 0,
         } } });
@@ -511,7 +512,7 @@ export class SendExecutionService {
       });
       const videoStop = youtubeStop ?? (tiktokStop && { ...tiktokStop, kind: 'publish_not_dispatched' as const });
       if (videoStop && (node.status !== 'ACTIVE' || execution.platform !== (youtubeStop ? 'youtube' : 'tiktok') ||
-          !isLongLocalVideoExecution(execution) || index !== 0 || videoStop.fencingVersion !== execution.fencingVersion ||
+          !isLongNativeMediaExecution(execution) || index !== 0 || videoStop.fencingVersion !== execution.fencingVersion ||
           body.lastPhase !== (segment.permitHash ? 'CANCELLED_BEFORE_SUBMIT' : 'PREPARED')))
         throw new ConflictException('STOP_CONFIRMATION_REQUIRED');
       if (youtubeStop && (youtubeStop.kind === 'verified_draft' ? !/^[A-Za-z0-9_-]{11}$/.test(youtubeStop.videoId ?? '')

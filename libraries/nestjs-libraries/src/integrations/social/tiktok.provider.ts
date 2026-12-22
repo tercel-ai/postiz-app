@@ -367,11 +367,12 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
-  private async uploadedVideoSuccess(
+  private async uploadedPostSuccess(
     id: string,
     publishId: string,
-    accessToken: string
-  ): Promise<{ url: string; id: number }> {
+    accessToken: string,
+    mediaKind: 'photo' | 'video'
+  ): Promise<{ url: string; id: string | number }> {
     // eslint-disable-next-line no-constant-condition
     while (true) {
       const post = await (
@@ -403,14 +404,10 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
       }
 
       if (status === 'PUBLISH_COMPLETE') {
+        const publicId = publicaly_available_post_id?.[0];
         return {
-          url: !publicaly_available_post_id
-            ? `https://www.tiktok.com/@${id}`
-            : `https://www.tiktok.com/@${id}/video/` +
-              publicaly_available_post_id,
-          id: !publicaly_available_post_id
-            ? publishId
-            : publicaly_available_post_id?.[0],
+          url: publicId ? `https://www.tiktok.com/@${id}/${mediaKind}/${publicId}` : `https://www.tiktok.com/@${id}`,
+          id: publicId ?? publishId,
         };
       }
 
@@ -448,15 +445,13 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     integration: Integration
   ): Promise<PostResponse[]> {
     const [firstPost] = postDetails;
-    const isPhoto = (firstPost?.media?.[0]?.path?.indexOf('mp4') || -1) === -1;
+    const isPhoto = (firstPost?.media?.[0]?.path?.indexOf('mp4') ?? -1) < 0;
+    const method = firstPost.settings.content_posting_method ?? 'DIRECT_POST';
     const {
       data: { publish_id },
     } = await (
       await this.fetch(
-        `https://open.tiktokapis.com/v2/post/publish${this.postingMethod(
-          firstPost.settings.content_posting_method,
-          (firstPost?.media?.[0]?.path?.indexOf('mp4') || -1) === -1
-        )}`,
+        `https://open.tiktokapis.com/v2/post/publish${this.postingMethod(method, isPhoto)}`,
         {
           method: 'POST',
           headers: {
@@ -464,8 +459,7 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
             Authorization: `Bearer ${accessToken}`,
           },
           body: JSON.stringify({
-            ...((firstPost?.settings?.content_posting_method ||
-              'DIRECT_POST') === 'DIRECT_POST'
+            ...(method === 'DIRECT_POST'
               ? {
                   post_info: {
                     ...((firstPost?.settings?.title && isPhoto) ||
@@ -487,8 +481,7 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
                       firstPost.settings.brand_content_toggle || false,
                     brand_organic_toggle:
                       firstPost.settings.brand_organic_toggle || false,
-                    ...((firstPost?.media?.[0]?.path?.indexOf('mp4') || -1) ===
-                    -1
+                    ...(isPhoto
                       ? {
                           auto_add_music:
                             firstPost.settings.autoAddMusic === 'yes',
@@ -497,7 +490,7 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
                   },
                 }
               : {}),
-            ...((firstPost?.media?.[0]?.path?.indexOf('mp4') || -1) > -1
+            ...(!isPhoto
               ? {
                   source_info: {
                     source: 'PULL_FROM_URL',
@@ -516,11 +509,7 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
                     photo_cover_index: 0,
                     photo_images: firstPost.media?.map((p) => p.path),
                   },
-                  post_mode:
-                    firstPost?.settings?.content_posting_method ===
-                    'DIRECT_POST'
-                      ? 'DIRECT_POST'
-                      : 'MEDIA_UPLOAD',
+                  post_mode: method === 'DIRECT_POST' ? 'DIRECT_POST' : 'MEDIA_UPLOAD',
                   media_type: 'PHOTO',
                 }),
           }),
@@ -528,17 +517,18 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
       )
     ).json();
 
-    const { url, id: videoId } = await this.uploadedVideoSuccess(
+    const { url, id: postId } = await this.uploadedPostSuccess(
       integration.profile!,
       publish_id,
-      accessToken
+      accessToken,
+      isPhoto ? 'photo' : 'video'
     );
 
     return [
       {
         id: firstPost.id,
         releaseURL: url,
-        postId: String(videoId),
+        postId: String(postId),
         status: 'success',
       },
     ];

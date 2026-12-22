@@ -282,6 +282,7 @@ export class SendProtocolController {
       cachedActorPreflight: true, sessionBoundActors: true,
       sessionBoundPlatforms: CONTROLLED_SEND_PLATFORMS.filter(platform => platform !== 'youtube' && platform !== 'tiktok'),
       tiktokLocalVideo: controlled,
+      tiktokPhotoPost: controlled,
       localVideoPublishing: controlled,
       youtubePreSaveStop: true,
       tiktokPrePublishStop: true,

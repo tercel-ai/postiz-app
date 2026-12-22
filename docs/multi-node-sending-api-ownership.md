@@ -1325,6 +1325,26 @@ The new `tiktokLocalVideo` compatibility bit leaves the list understood by
 old extensions unchanged. Unconfirmed uploads retain their asset and audit
 history. This needs no database migration.
 
+### TikTok photo Post contract
+
+Controlled Post Now and Schedule accept a single root segment with 1–35
+ordered remote JPG, PNG or WebP media items in `image`. The reservation
+freezes that list as `mediaUrls`. The `tiktokPhotoPost` protocol capability
+allows the extension to include `tiktokPhotoPost: true` on the existing
+targeted and scheduled Post claim requests. Clients without this flag
+skip photo posts. The original TikTok session, actor and quota checks
+still apply. Photos share the native upload permit, renewable lease and
+fenced pre-Post stop with TikTok video. Media remains in the existing
+uploaded media store and has no owner-node requirement.
+
+A confirmed outcome for a photo execution must provide the numeric native
+item ID and canonical `https://www.tiktok.com/@handle/photo/id` for the
+frozen account. Publish Activity derives its review and retry decisions
+from the original execution. A saved photo link blocks duplicate-risk
+retry, and an expired occupancy does not prove the photos were never posted.
+The same status and late reconciliation endpoints accept the original
+photo receipt. No migration is required.
+
 Controlled replies require a canonical TikTok video target and a native
 comment receipt on that video. Autonomous browser-write admission requires
 the updated reply client with `tiktokReply: true`. The existing

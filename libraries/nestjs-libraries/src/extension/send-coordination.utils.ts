@@ -200,12 +200,31 @@ export function localOpfsVideo(image: string | null | undefined): LocalOpfsVideo
   return item as LocalOpfsVideo;
 }
 
+export function hasTikTokPhotoMedia(image: string | null | undefined): boolean {
+  const media = storedPostMedia(image);
+  return media.length >= 1 && media.length <= 35 && media.every(item => {
+    const path = item?.path ?? item?.url;
+    return item && item.storageType !== 'local_opfs' && typeof path === 'string' && !!path.trim() &&
+      (typeof item.mimeType === 'string' ? /^image\/(?:jpeg|jpg|png|webp)$/i.test(item.mimeType)
+        : /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(path)) &&
+      (item.fileSize == null || (Number.isSafeInteger(item.fileSize) && item.fileSize > 0 && item.fileSize <= 50 * 1024 * 1024));
+  });
+}
+
 export function isLongLocalVideoExecution(execution: SendExecution): boolean {
   if (execution.kind !== 'EXTENSION' || !['youtube', 'tiktok'].includes(execution.platform) || execution.action !== 'POST' ||
       (execution.context as { authorizationMode?: string } | null)?.authorizationMode !== 'NATIVE_FLOW_V1' ||
       !Array.isArray(execution.payload) || execution.payload.length !== 1) return false;
   const { image } = execution.payload[0] as { image?: string };
   return !!localOpfsVideo(image);
+}
+
+export function isLongNativeMediaExecution(execution: SendExecution): boolean {
+  if (isLongLocalVideoExecution(execution)) return true;
+  return execution.kind === 'EXTENSION' && execution.platform === 'tiktok' && execution.action === 'POST' &&
+    (execution.context as { authorizationMode?: string } | null)?.authorizationMode === 'NATIVE_FLOW_V1' &&
+    Array.isArray(execution.payload) && execution.payload.length === 1 &&
+    hasTikTokPhotoMedia((execution.payload[0] as { image?: string }).image);
 }
 
 export type YouTubeDraftRetry = { executionId: string; videoId: string };
@@ -388,7 +407,7 @@ export async function uncertainWriterExpiredIn(
     organizationId: execution.organizationId, executionId: execution.id,
   } });
   return !!expiredXDraftBoundary(execution, segments, now) || expiredUnexposedPartialThread(execution, segments, now) ||
-    (isLongLocalVideoExecution(execution) ? localVideoOccupancySegments(segments, now, execution) : expiredPermitSegments(segments, now))
+    (isLongNativeMediaExecution(execution) ? localVideoOccupancySegments(segments, now, execution) : expiredPermitSegments(segments, now))
       .some(segment => segment.status === 'UNKNOWN');
 }
 
@@ -411,7 +430,7 @@ export async function releaseExpiredAccountWriterIn(
     where: { organizationId: account.organizationId, executionId: execution.id },
   });
   const draftBoundary = expiredXDraftBoundary(execution, segments, now);
-  const localVideo = isLongLocalVideoExecution(execution);
+  const localVideo = isLongNativeMediaExecution(execution);
   const permits = localVideo ? localVideoOccupancySegments(segments, now, execution) : draftBoundary
     ? segments.filter(segment => ['AUTHORIZED', 'UNKNOWN'].includes(segment.status) && segment.submitBefore)
     : expiredPermitSegments(segments, now);

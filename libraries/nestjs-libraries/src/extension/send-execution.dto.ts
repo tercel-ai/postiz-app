@@ -20,6 +20,7 @@ export class ClaimSendDto {
   @IsIn(['POST', 'REPLY']) action: 'POST' | 'REPLY';
   @IsOptional() @IsString() @Matches(/\S/) @MaxLength(128) rootPostId?: string;
   @IsOptional() @IsIn([true]) youtubeDraftRetry?: true;
+  @IsOptional() @IsIn([true]) tiktokPhotoPost?: true;
 }
 export class ReleaseLocalVideosDto {
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(32) @IsUUID('4', { each: true })

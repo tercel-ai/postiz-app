@@ -793,13 +793,13 @@ describe('local video account occupancy and late receipts', () => {
   const videoUrl = `https://www.youtube.com/watch?v=${videoId}`;
   const native = { action: 'POST' as const, authorizationMode: 'NATIVE_FLOW_V1' as const };
 
-  async function videoAttempt(authorized = true, platform: 'youtube' | 'tiktok' = 'youtube') {
+  async function videoAttempt(authorized = true, platform: 'youtube' | 'tiktok' = 'youtube', photos?: string[]) {
     const actor = platform === 'youtube' ? youtubeActor : {
       platform, id: '1234567890123456789', namespace: 'tiktok.user_id', evidence: 'LIVE_PAGE_ACTOR',
     };
     const f = fixture();
     await f.create('root', 'EXTENSION');
-    const image = JSON.stringify([{
+    const image = JSON.stringify(photos ? photos.map(path => ({ path })) : [{
       storageType: 'local_opfs', localAssetId: 'b5e59cb0-2914-4fd0-b091-32e9e49289a3',
       ownerNodeId: 'node', fileSize: 4096, fileName: 'video.mp4', mimeType: 'video/mp4',
     }]);
@@ -807,14 +807,20 @@ describe('local video account occupancy and late receipts', () => {
       settings: JSON.stringify(platform === 'youtube'
         ? { title: 'Local video', type: 'unlisted', selfDeclaredMadeForKids: 'no' }
         : { privacy_level: 'SELF_ONLY' }) });
-    Object.assign(f.db.rows('sendIntent')[0], { platform, target: { id: actor.id, idNamespace: actor.namespace } });
+    Object.assign(f.db.rows('sendIntent')[0], { platform, target: { id: actor.id, idNamespace: actor.namespace, ...(photos ? { handle: 'alice' } : {}) } });
     Object.assign(f.db.rows('integration')[0], { providerIdentifier: platform, internalId: actor.id, identityNamespace: actor.namespace });
     Object.assign(f.db.rows('extensionNodeSession')[0], { platform,
       accountIdentity: { id: actor.id, namespace: actor.namespace } });
     Object.assign(f.db.rows('extensionNode')[0], { registeredByUserId: 'user', capabilities: {
       [platform]: { post: true, strictAccountVerification: true },
     } });
-    const [original] = (await f.executions.claim(auth, { ...native, requestId: 'original' })).items;
+    if (photos) {
+      const previousClient = await f.executions.claim(auth, { ...native, requestId: 'old-photo-client' });
+      expect(previousClient).toMatchObject({ items: [], reason: 'TIKTOK_PHOTO_EXTENSION_REQUIRED' });
+    }
+    const [original] = (await f.executions.claim(auth, {
+      ...native, requestId: 'original', ...(photos ? { tiktokPhotoPost: true } : {}),
+    })).items;
     let permit: Awaited<ReturnType<typeof f.executions.start>> | undefined;
     if (authorized) {
       await f.proof(original, actor);
@@ -822,6 +828,23 @@ describe('local video account occupancy and late receipts', () => {
     }
     return { ...f, original, permit, scope: { executionId: original.executionId, videoId } };
   }
+
+  it.each([1, 2])('claims a TikTok post with %s photos and accepts only the photo receipt', async count => {
+    const photos = ['https://example.com/cover.jpg', 'https://example.com/second.webp'].slice(0, count);
+    const f = await videoAttempt(true, 'tiktok', photos);
+    const { executionId, leaseToken, segments } = f.original;
+    expect(segments).toEqual([expect.objectContaining({ mediaUrls: photos })]);
+    expect(f.permit).toMatchObject({ granted: true, occupancyLeaseExpiresAt: expect.any(String) });
+    const platformId = '7717599013259906324';
+    const outcome = { eventId: 'photo-receipt', status: 'confirmed' as const, platformId };
+    await expect(f.executions.outcome(auth, executionId, 0, leaseToken,
+      { ...outcome, url: `https://www.tiktok.com/@alice/video/${platformId}` })).rejects.toThrow('PLATFORM_RESULT_REQUIRED');
+    const url = `https://www.tiktok.com/@alice/photo/${platformId}`;
+    await f.executions.outcome(auth, executionId, 0, leaseToken, { ...outcome, url });
+    await f.executions.outcome(auth, executionId, 0, leaseToken, { ...outcome, url });
+    expect(f.db.rows('post')[0]).toMatchObject({ state: 'PUBLISHED', releaseURL: url });
+    expect(f.db.rows('sendOutcomeEvent').filter(event => event.eventId === outcome.eventId)).toHaveLength(1);
+  });
 
   it('keeps a historical TikTok retry unclaimable until the original account is confirmed', async () => {
     const f = await videoAttempt(true, 'tiktok');
