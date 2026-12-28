@@ -52,6 +52,7 @@ import {
   canSettleTikTokPrePublishStop,
   cooldownBeforeLocalVideoExpiry,
   sendRetryFloor,
+  hasLocalOpfsMedia,
   isLongLocalVideoExecution,
   isLongNativeMediaExecution,
   isYouTubePreSaveStopped,
@@ -125,6 +126,10 @@ function parseTikTokPostSettings(value: string | null | undefined) {
 
 function assertControlledNativeMediaPost(posts: Pick<Post, 'providerIdentifier' | 'image' | 'settings'>[]) {
   const root = posts[0];
+  if (root?.providerIdentifier === 'x' && posts.some(post => hasLocalOpfsMedia(post.image))) {
+    if (posts.length !== 1 || !localOpfsVideo(root.image)?.mimeType.startsWith('video/'))
+      throw new BadRequestException('INVALID_LOCAL_VIDEO_REFERENCE');
+  }
   if (root?.providerIdentifier === 'tiktok') {
     if (posts.length !== 1 || (!localOpfsVideo(root.image) && !hasTikTokPhotoMedia(root.image)))
       throw new BadRequestException('TIKTOK_POST_MEDIA_REQUIRED');

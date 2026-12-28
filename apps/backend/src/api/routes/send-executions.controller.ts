@@ -283,6 +283,7 @@ export class SendProtocolController {
       sessionBoundPlatforms: CONTROLLED_SEND_PLATFORMS.filter(platform => platform !== 'youtube' && platform !== 'tiktok'),
       tiktokLocalVideo: controlled,
       tiktokPhotoPost: controlled,
+      xLocalVideo: controlled,
       localVideoPublishing: controlled,
       youtubePreSaveStop: true,
       tiktokPrePublishStop: true,

@@ -1112,3 +1112,5 @@ AUTONOMOUS browser comments continue to use the current session and settle
 through their original confirmed browser-write receipt.
 
 Attended UNKNOWN recovery requires the original execution ID on edited or account-selected Post Now requests. Autonomous browser recovery binds the reviewed receipt to its owner and content. A new receipt supersedes that attempt while preserving its UNKNOWN evidence.
+
+The existing local video handover restriction also covers X. A queued or reserved local X post requires its owning browser in Controlled mode. Autonomous posts use the existing remote media path.

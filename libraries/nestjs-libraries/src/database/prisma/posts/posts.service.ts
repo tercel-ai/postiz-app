@@ -2028,9 +2028,10 @@ export class PostsService {
       if (!post.value.some(value => value.image?.some(media => media.storageType === 'local_opfs'))) continue;
       if (!controlledMode) throw new BadRequestException('LOCAL_VIDEO_CONTROLLED_REQUIRED');
       if (body.source === 'engage' || post.publishMethod === 'api' ||
-          !['youtube', 'tiktok'].includes(post.providerIdentifier || post.settings.__type) || post.value.length !== 1)
+          !['youtube', 'tiktok', 'x'].includes(post.providerIdentifier || post.settings.__type) || post.value.length !== 1)
         throw new BadRequestException('LOCAL_VIDEO_YOUTUBE_POST_REQUIRED');
-      if (!localOpfsVideo(JSON.stringify(post.value[0].image)))
+      const video = localOpfsVideo(JSON.stringify(post.value[0].image));
+      if (!video || ((post.providerIdentifier || post.settings.__type) === 'x' && !video.mimeType.startsWith('video/')))
         throw new BadRequestException('INVALID_LOCAL_VIDEO_REFERENCE');
     }
     if (coordinated && (!this._sendCoordinator || !userId)) throw new BadRequestException('SEND_POLICY_OWNER_REQUIRED');

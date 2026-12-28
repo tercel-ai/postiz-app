@@ -1369,3 +1369,7 @@ Viewer opinions supply discussion context without becoming facts about the
 video. A request without fresh context uses the saved opportunity.
 
 Attended UNKNOWN recovery requires the original execution ID on edited or account-selected Post Now requests. Autonomous browser recovery binds the reviewed receipt to its owner and content. A new receipt supersedes that attempt while preserving its UNKNOWN evidence.
+
+## Local X video
+
+Controlled Post creation and editing accept one local_opfs video in a single X post. The protocol advertises xLocalVideo. Both targeted and due claims require xLocalVideo=true, NATIVE_FLOW_V1 and the owning node for these posts. The frozen segment carries the reference with empty mediaUrls. X uses the regular native permit and account lock, including the existing unknown outcome and retry rules. Release checks include X posts and outstanding executions. Deploy the backend before the extension and editor. No schema migration is required.

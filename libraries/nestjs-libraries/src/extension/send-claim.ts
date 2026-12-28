@@ -9,9 +9,9 @@ import type { NodeAuthentication } from './send-execution.service';
 import { controlledAccountSelectionBlockIn, effectiveSendBindingIn, requireControlledAccountSelectionIn } from './send-binding.service';
 import { canonicalControlledPlatform } from './controlled-platforms';
 import { hashSecret } from './extension-node.protocol';
-import { hasTikTokPhotoMedia, localOpfsVideo, readYouTubeDraftRetry, sendHash, sendLease, sendTransaction } from './send-coordination.utils';
+import { hasLocalOpfsMedia, hasTikTokPhotoMedia, localOpfsVideo, readYouTubeDraftRetry, sendHash, sendLease, sendTransaction } from './send-coordination.utils';
 
-type Claim = { requestId: string; action: 'POST' | 'REPLY'; rootPostId?: string; authorizationMode?: 'NATIVE_FLOW_V1'; youtubeDraftRetry?: true; tiktokPhotoPost?: true };
+type Claim = { requestId: string; action: 'POST' | 'REPLY'; rootPostId?: string; authorizationMode?: 'NATIVE_FLOW_V1'; youtubeDraftRetry?: true; tiktokPhotoPost?: true; xLocalVideo?: true };
 type Position = { publishDate: Date; id: string };
 const PAGE_SIZE = 25;
 const SCAN_LIMIT = 100;
@@ -212,6 +212,15 @@ export async function claimControlledSend<T>(
           await sends.verifyPolicyIn(tx);
           const post = await tx.post.findFirst({ where: { ...cycleWhere(lane), id: candidate.id, projectId: candidate.projectId } });
           if (!post) return null;
+          if (post.providerIdentifier === 'x' && hasLocalOpfsMedia(post.image)) {
+            const video = localOpfsVideo(post.image);
+            if (!video || body.action !== 'POST' || body.authorizationMode !== 'NATIVE_FLOW_V1' || !body.xLocalVideo)
+              return null;
+            if (video.ownerNodeId !== currentNode.nodeId) {
+              reason = 'LOCAL_VIDEO_WRONG_NODE';
+              return null;
+            }
+          }
           if ((post.providerIdentifier === 'youtube' || post.providerIdentifier === 'tiktok') && body.action === 'POST') {
             const video = localOpfsVideo(post.image);
             if (body.authorizationMode !== 'NATIVE_FLOW_V1') return null;

@@ -829,6 +829,22 @@ describe('local video account occupancy and late receipts', () => {
     return { ...f, original, permit, scope: { executionId: original.executionId, videoId } };
   }
 
+  it('only claims local X video for the owning browser with explicit support', async () => {
+    const f = fixture();
+    await f.create('root', 'EXTENSION');
+    const post = f.db.rows('post')[0];
+    const video = { storageType: 'local_opfs', localAssetId: 'b5e59cb0-2914-4fd0-b091-32e9e49289a3',
+      ownerNodeId: 'node', fileSize: 53221562, fileName: 'video.mp4', mimeType: 'video/mp4' };
+    post.image = JSON.stringify([video]);
+    await expect(f.executions.claim(auth, { ...native, requestId: 'old-client' })).resolves.toMatchObject({ items: [] });
+    const claim = { ...native, xLocalVideo: true as const };
+    post.image = JSON.stringify([{ ...video, ownerNodeId: 'other' }]);
+    await expect(f.executions.claim(auth, { ...claim, requestId: 'foreign' })).resolves.toMatchObject({ items: [] });
+    post.image = JSON.stringify([video]);
+    const { items } = await f.executions.claim(auth, { ...claim, requestId: 'owner' });
+    expect(items[0].segments[0]).toMatchObject({ image: post.image, mediaUrls: [] });
+  });
+
   it.each([1, 2])('claims a TikTok post with %s photos and accepts only the photo receipt', async count => {
     const photos = ['https://example.com/cover.jpg', 'https://example.com/second.webp'].slice(0, count);
     const f = await videoAttempt(true, 'tiktok', photos);

@@ -21,6 +21,7 @@ export class ClaimSendDto {
   @IsOptional() @IsString() @Matches(/\S/) @MaxLength(128) rootPostId?: string;
   @IsOptional() @IsIn([true]) youtubeDraftRetry?: true;
   @IsOptional() @IsIn([true]) tiktokPhotoPost?: true;
+  @IsOptional() @IsIn([true]) xLocalVideo?: true;
 }
 export class ReleaseLocalVideosDto {
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(32) @IsUUID('4', { each: true })
