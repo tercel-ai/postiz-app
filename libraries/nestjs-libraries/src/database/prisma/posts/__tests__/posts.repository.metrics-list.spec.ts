@@ -39,6 +39,7 @@ describe('PostsRepository.getPostsList metrics gate fields', () => {
 
     await repo.getPostsList('org-1', LIST_QUERY);
 
+    expect(findMany.mock.calls[0][0].select.sendIntent).toEqual({ select: { status: true } });
     expect(findMany.mock.calls[0][0].select.lastMetricsFetchAt).toBe(true);
     expect(findMany.mock.calls[0][0].select.analytics).toBe(true);
   });

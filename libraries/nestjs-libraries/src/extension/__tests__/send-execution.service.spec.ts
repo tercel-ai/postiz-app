@@ -843,6 +843,13 @@ describe('local video account occupancy and late receipts', () => {
     post.image = JSON.stringify([video]);
     const { items } = await f.executions.claim(auth, { ...claim, requestId: 'owner' });
     expect(items[0].segments[0]).toMatchObject({ image: post.image, mediaUrls: [] });
+    const item = items[0];
+    const stop = { eventId: 'missing-file', journalDigest: sendHash('missing'), permitHash: '',
+      lastPhase: 'PREPARED' as const, noPendingSubmit: true as const, executorStoppedAt: now.toISOString(),
+      failureCode: 'LOCAL_MEDIA_MISSING' as const };
+    await expect(f.executions.stop(auth, item.executionId, 0, item.leaseToken, stop))
+      .resolves.toMatchObject({ status: 'definitely_not_submitted' });
+    expect(f.db.rows('post')[0].error).toBe('LOCAL_MEDIA_MISSING');
   });
 
   it.each([1, 2])('claims a TikTok post with %s photos and accepts only the photo receipt', async count => {

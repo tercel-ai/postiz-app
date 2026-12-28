@@ -260,9 +260,17 @@ export class PostsController {
   })
   async getPostsList(
     @GetOrgFromRequest() org: Organization,
-    @Query() query: GetPostsListDto
+    @Query() query: GetPostsListDto,
+    @GetUserFromRequest() user?: User
   ) {
-    return this._postsService.getPostsList(org.id, query);
+    const page = await this._postsService.getPostsList(org.id, query);
+    // List rows disclose only progress. Keep actor-specific permissions and
+    // execution history on the scoped detail endpoint.
+    const results = page.results.map(({ sendIntent, ...row }) => {
+      if (!user || !sendIntent || !['SENDING', 'RECONCILING'].includes(sendIntent.status)) return row;
+      return { ...row, sending: { status: sendIntent.status } };
+    });
+    return { ...page, results };
   }
 
   @Get('/list/locate')

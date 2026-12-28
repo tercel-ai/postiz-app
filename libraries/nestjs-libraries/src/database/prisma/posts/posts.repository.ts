@@ -481,6 +481,7 @@ export class PostsRepository {
           sourcePostId: true,
           operationPlanId: true,
           providerIdentifier: true,
+          sendIntent: { select: { status: true } },
           // See the same pair in getPosts' select: `source` separates an engage
           // reply from a calendar post, `referenceOpportunityId` marks a
           // reference-post under the rule referencePostWhere filters on.

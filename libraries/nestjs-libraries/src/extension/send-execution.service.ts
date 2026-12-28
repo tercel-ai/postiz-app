@@ -25,7 +25,7 @@ import {
   SEND_PREPARATION_LIMIT_MS,
   LOCAL_VIDEO_OCCUPANCY_MS,
   canSettleTikTokPrePublishStop,
-  isLongLocalVideoExecution,
+  isNativeLocalVideoExecution,
   isLongNativeMediaExecution,
   readYouTubeDraftRetry,
   pacedXThreadContinuation,
@@ -524,7 +524,7 @@ export class SendExecutionService {
         const redditFlairStop = body.failureCode === 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' &&
           execution.kind === 'EXTENSION' && execution.platform === 'reddit' && execution.action === 'POST' &&
           index === 0 && Array.isArray(execution.payload) && execution.payload.length === 1;
-        const localVideoStop = body.failureCode === 'LOCAL_MEDIA_MISSING' && isLongLocalVideoExecution(execution);
+        const localVideoStop = body.failureCode === 'LOCAL_MEDIA_MISSING' && index === 0 && isNativeLocalVideoExecution(execution);
         if ((!redditFlairStop && !localVideoStop) || body.lastPhase !== 'PREPARED' || segment.permitHash ||
             (redditFlairStop && (segment.authorizedAt || segment.submitBefore)))
           throw new ConflictException('STOP_CONFIRMATION_REQUIRED');

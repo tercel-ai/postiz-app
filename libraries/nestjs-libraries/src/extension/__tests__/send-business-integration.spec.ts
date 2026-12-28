@@ -538,6 +538,14 @@ describe('ordinary user sending summary', () => {
       status: 'UNKNOWN', unconfirmedPhase: 'SUBMITTING', unconfirmedCode: 'SEND_RESULT_RESOURCE_UNVERIFIED',
     });
 
+    for (const code of ['X_VIDEO_COMPOSER_MISSING', 'X_VIDEO_INPUT_NOT_READY', 'X_VIDEO_RECEIVER_UNCONFIRMED', 'X_VIDEO_HANDOFF_UNCONFIRMED']) {
+      const summary = sendBusinessSummary(post, intent, [execution], [{
+        executionId: 'exec', segmentIndex: 0, postId: 'root', status: 'UNKNOWN',
+        result: { evidence: `Private data. Phase: SUBMITTING; code: ${code}.` },
+      }]);
+      expect(summary.segments[0].unconfirmedCode).toBe(code);
+      expect(JSON.stringify(summary)).not.toContain('Private data');
+    }
     const upgradeRequired = sendBusinessSummary(post, intent, [execution], [{
       executionId: 'exec', segmentIndex: 0, postId: 'root', status: 'UNKNOWN',
       result: { evidence: 'Phase: AUTHORIZED; code: SEND_UPGRADE_REQUIRED.' },

@@ -284,6 +284,7 @@ export class SendProtocolController {
       tiktokLocalVideo: controlled,
       tiktokPhotoPost: controlled,
       xLocalVideo: controlled,
+      xLocalVideoMissingStop: controlled,
       localVideoPublishing: controlled,
       youtubePreSaveStop: true,
       tiktokPrePublishStop: true,

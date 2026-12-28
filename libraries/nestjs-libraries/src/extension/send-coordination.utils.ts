@@ -212,7 +212,11 @@ export function hasTikTokPhotoMedia(image: string | null | undefined): boolean {
 }
 
 export function isLongLocalVideoExecution(execution: SendExecution): boolean {
-  if (execution.kind !== 'EXTENSION' || !['youtube', 'tiktok'].includes(execution.platform) || execution.action !== 'POST' ||
+  return execution.platform !== 'x' && isNativeLocalVideoExecution(execution);
+}
+
+export function isNativeLocalVideoExecution(execution: SendExecution): boolean {
+  if (execution.kind !== 'EXTENSION' || !['youtube', 'tiktok', 'x'].includes(execution.platform) || execution.action !== 'POST' ||
       (execution.context as { authorizationMode?: string } | null)?.authorizationMode !== 'NATIVE_FLOW_V1' ||
       !Array.isArray(execution.payload) || execution.payload.length !== 1) return false;
   const { image } = execution.payload[0] as { image?: string };

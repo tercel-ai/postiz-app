@@ -1373,3 +1373,9 @@ Attended UNKNOWN recovery requires the original execution ID on edited or accoun
 ## Local X video
 
 Controlled Post creation and editing accept one local_opfs video in a single X post. The protocol advertises xLocalVideo. Both targeted and due claims require xLocalVideo=true, NATIVE_FLOW_V1 and the owning node for these posts. The frozen segment carries the reference with empty mediaUrls. X uses the regular native permit and account lock, including the existing unknown outcome and retry rules. Release checks include X posts and outstanding executions. Deploy the backend before the extension and editor. No schema migration is required.
+
+### Reconciling Post list rows
+
+Authenticated GET /posts/list reads include only sending.status for SENDING and RECONCILING intents, including during mode handover. Filters and counts still use Post.state. The read grants no submission permission. Existing clients can ignore sending. No migration or replay is needed.
+
+The authenticated detail endpoint owns allowedActions and diagnostic codes. List progress never grants a retry. A missing local X file can report LOCAL_MEDIA_MISSING only before authorization on the original native single-video Post. This keeps the standard X permit and occupancy unchanged. Clients send this proof only when xLocalVideoMissingStop is advertised. Upgrade all server replicas before updating clients. No schema migration is required.

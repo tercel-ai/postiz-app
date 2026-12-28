@@ -54,6 +54,7 @@ import {
   sendRetryFloor,
   hasLocalOpfsMedia,
   isLongLocalVideoExecution,
+  isNativeLocalVideoExecution,
   isLongNativeMediaExecution,
   isYouTubePreSaveStopped,
   localOpfsVideo,
@@ -2992,7 +2993,7 @@ export class SendCoordinatorService {
         await tx.post.updateMany({
           where: { organizationId: org, id: segment.postId, releaseId: null, releaseURL: null },
           data: { state: 'ERROR', error: redditFlairStop ? 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED'
-            : isLongLocalVideoExecution(execution) && segment.status === 'PENDING' && outcome.failureCode === 'LOCAL_MEDIA_MISSING'
+            : isNativeLocalVideoExecution(execution) && segment.status === 'PENDING' && outcome.failureCode === 'LOCAL_MEDIA_MISSING'
               ? 'LOCAL_MEDIA_MISSING' : 'SEND_DEFINITELY_NOT_SUBMITTED' },
         });
       } else if (outcome.status === 'unknown') {
