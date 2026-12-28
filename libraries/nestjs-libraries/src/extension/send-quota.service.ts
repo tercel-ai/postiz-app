@@ -52,6 +52,7 @@ export interface SendBudget {
   keyword?: string;
 }
 export interface SendQuotaPlan {
+  pacingWindow?: ReturnType<typeof resolvePacingWindow>;
   gapMs: number;
   budgets: SendBudget[];
 }
@@ -305,7 +306,7 @@ export class SendQuotaService {
       const postGapMinutes = resolveMinGapMinutes(values.get('extension_publish.min_gap'), intent.platform);
       gapMs = Math.max(gapMs, postGapMinutes * 60_000);
     }
-    return { gapMs: Math.min(43_200_000, Math.ceil(gapMs)), budgets };
+    return { gapMs: Math.min(43_200_000, Math.ceil(gapMs)), budgets, ...(window ? { pacingWindow: window } : {}) };
   }
 
   private async baseline(

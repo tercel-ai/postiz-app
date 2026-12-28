@@ -818,6 +818,10 @@ the account and enters reconciliation. An expired permit still enters the
 original UNKNOWN recovery path. AUTONOMOUS current-session sending, Engage
 Reply, and older clients without native opt-in keep their existing paths.
 
+### Attended review after upload lease expiry
+
+When an authorized renewable upload loses its account lease, recovery retains the original UNKNOWN segment. After the cooldown, the review endpoint and attended confirmation recheck the same account, evidence, execution and lease conditions. A later upload deadline alone cannot block this confirmation. A verified absence records NOT_SUBMITTED on the original segment and FAILED_FINAL on the intent and execution. It never queues a retry. Fixed grants, ordinary stop receipts, autonomous sends and replies keep their existing checks.
+
 ### Attended continuation of an older X thread
 
 The original browser can offer **Resume remaining parts** after the original

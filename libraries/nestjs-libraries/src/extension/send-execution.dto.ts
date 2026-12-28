@@ -34,6 +34,7 @@ export class ReleaseSelectedLocalVideosDto extends ReleaseLocalVideosDto {
 export class StartSendDto {
   @IsOptional() @IsIn(['NATIVE_FLOW_V1']) authorizationMode?: 'NATIVE_FLOW_V1';
   @IsOptional() @IsBoolean() localVideoDraftResume?: boolean;
+  @IsOptional() @IsBoolean() xLocalVideoRenewal?: boolean;
 }
 export class SendOutcomeDto {
   @IsString() @MaxLength(200) eventId: string;

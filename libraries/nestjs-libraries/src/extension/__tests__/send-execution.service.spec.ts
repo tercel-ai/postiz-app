@@ -829,6 +829,117 @@ describe('local video account occupancy and late receipts', () => {
     return { ...f, original, permit, scope: { executionId: original.executionId, videoId } };
   }
 
+  it.each([
+    { video: true, optIn: true, minutes: 120 },
+    { video: true, optIn: true, minutes: 15, quota: true },
+    { video: true, optIn: true, minutes: 30, windowEnd: '12:30', timezone: 'UTC' },
+    { video: true, optIn: true, minutes: 45, windowEnd: '00:45', timezone: 'Pacific/Fiji' },
+    { video: true, optIn: false, minutes: 10 },
+    { video: true, optIn: false, minutes: 5, windowEnd: '12:05', timezone: 'UTC' },
+    { video: false, optIn: true, minutes: 10 },
+  ])('limits X permits by payload, client and window ($video, $optIn, $minutes)', async ({ video, optIn, minutes, windowEnd, timezone, quota }) => {
+    const f = fixture();
+    await f.create('root', 'EXTENSION');
+    if (quota) {
+      const plan = await f.quotas.resolve(f.db as any, f.db.rows('sendIntent')[0], f.db.rows('accountWriteState')[0], 0, now);
+      f.quotas.resolve.mockResolvedValue({ ...plan, budgets: plan.budgets.map(b => ({
+        ...b, windowEnd: new Date(now.getTime() + 15 * 60_000 + 1000),
+      })) });
+    }
+    if (windowEnd) {
+      f.quotas.resolve.mockRestore();
+      f.db.seed('settings', { key: 'platform_pacing', value: { platforms: {
+        x: { window: { windowStart: timezone === 'UTC' ? '11:00' : '23:00', windowEnd, timezone } },
+      } } });
+    }
+    if (video) f.db.rows('post')[0].image = JSON.stringify([{ storageType: 'local_opfs',
+      localAssetId: 'b5e59cb0-2914-4fd0-b091-32e9e49289a3', ownerNodeId: 'node',
+      fileSize: 53221562, fileName: 'video.mp4', mimeType: 'video/mp4' }]);
+    const [item] = (await f.executions.claim(auth, { ...native, xLocalVideo: true, requestId: 'x-duration' })).items;
+    await f.proof(item);
+    const permit = await f.executions.start(auth, item.executionId, 0, item.leaseToken,
+      { ...native, ...(optIn ? { xLocalVideoRenewal: true } : {}) });
+    const deadline = new Date(now.getTime() + minutes * 60_000);
+    expect(permit).toMatchObject({ granted: true, submitBefore: deadline.toISOString() });
+    const lease = video && optIn ? new Date(now.getTime() + 120_000) : deadline;
+    expect(permit).toMatchObject(video && optIn ? { occupancyLeaseExpiresAt: lease.toISOString() } : {});
+    if (!video || !optIn) expect(permit).not.toHaveProperty('occupancyLeaseExpiresAt');
+    expect(f.db.rows('sendExecution')[0].leaseExpiresAt).toEqual(lease);
+    if (video && !optIn) {
+      vi.setSystemTime(new Date(+now + 120_001));
+      await expect(f.executions.renew(auth, item.executionId, item.leaseToken)).rejects.toThrow('SEND_LEASE_NOT_RENEWABLE');
+      const account = f.db.rows('accountWriteState')[0];
+      expect((await releaseExpiredAccountWriterIn(f.db as any, account, new Date())).activeExecutionId).toBe(item.executionId);
+    }
+  });
+
+  async function abandonedXUpload() {
+    const f = fixture();
+    await f.create('root', 'EXTENSION');
+    f.db.rows('post')[0].image = JSON.stringify([{ storageType: 'local_opfs',
+      localAssetId: 'b5e59cb0-2914-4fd0-b091-32e9e49289a3', ownerNodeId: 'node',
+      fileSize: 53221562, fileName: 'video.mp4', mimeType: 'video/mp4' }]);
+    const claim = { ...native, xLocalVideo: true as const, requestId: 'upload' };
+    const [item] = (await f.executions.claim(auth, claim)).items;
+    await f.proof(item);
+    const { executionId, leaseToken } = item;
+    await f.executions.start(auth, executionId, 0, leaseToken, { ...native, xLocalVideoRenewal: true });
+    const renew = () => f.executions.renew(auth, executionId, leaseToken);
+    vi.setSystemTime(new Date(+now + 30_000));
+    expect(await renew()).toMatchObject({ leaseExpiresAt: new Date(+now + 150_000).toISOString() });
+    expect(f.db.rows('sendSegment')[0].submitBefore).toEqual(new Date(+now + 7_200_000));
+    const account = f.db.rows('accountWriteState')[0];
+    vi.setSystemTime(new Date(+now + 120_001));
+    expect((await releaseExpiredAccountWriterIn(f.db as any, account, new Date())).activeExecutionId).toBe(executionId);
+    vi.setSystemTime(new Date(+now + 150_001));
+    await expect(renew()).rejects.toThrow('SEND_LEASE_NOT_RENEWABLE');
+    expect((await releaseExpiredAccountWriterIn(f.db as any, account, new Date())).activeExecutionId).toBeNull();
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'RECONCILING', activeExecutionId: executionId });
+    expect(f.db.rows('sendSegment')[0].status).toBe('UNKNOWN');
+    return { f, executionId, leaseToken, claim };
+  }
+
+  it('settles attended X absence after lease and cooldown, without accepting a generic stop or replaying the upload', async () => {
+    const { f, executionId } = await abandonedXUpload();
+    f.db.rows('extensionNode')[0].registeredByUserId = 'user';
+    const preview = () => f.service.postReview('org', 'user', executionId, 'root');
+    const review = (revision = 0) => f.service.reviewPostNotSent('org', 'user', executionId, 'root', {
+      eventId: 'review', expectedResolutionRevision: revision, reviewedNotSent: true, draftsClosed: true,
+    });
+    expect(await preview()).toMatchObject({ canReviewNotSent: false, canRetryUnconfirmed: false });
+    await expect(review()).rejects.toThrow('SEND_POST_REVIEW_NOT_SETTLED');
+    vi.setSystemTime(new Date(+now + 360_000));
+    expect(await preview()).toMatchObject({ canReviewNotSent: true, expectedResolutionRevision: 0 });
+    await expect(review(1)).rejects.toThrow('SEND_RESOLUTION_REVISION_CONFLICT');
+    const execution = f.db.rows('sendExecution')[0];
+    await expect(f.service.outcomeIn(f.db as any, execution, 0, {
+      eventId: 'generic', status: 'definitely_not_submitted', stopped: true, evidence: 'Browser stopped',
+    }, new Date())).rejects.toThrow('STOP_CONFIRMATION_REQUIRED');
+    f.db.rows('accountWriteState')[0].activeExecutionId = 'different-writer';
+    await expect(review()).rejects.toThrow('SEND_POST_REVIEW_NOT_SETTLED');
+    f.db.rows('accountWriteState')[0].activeExecutionId = null;
+    expect(await review()).toEqual({ status: 'retryable' });
+    expect(await review()).toEqual({ status: 'retryable' });
+    expect(f.db.rows('sendSegment')[0].status).toBe('NOT_SUBMITTED');
+    expect(f.db.rows('sendIntent')[0]).toMatchObject({ status: 'FAILED_FINAL', activeExecutionId: null });
+    expect(f.db.rows('sendOutcomeEvent')).toHaveLength(1);
+    expect(f.db.rows('sendExecution')).toHaveLength(1);
+  });
+
+  it('fences an abandoned X upload and accepts a late receipt once without replay or displacing another writer', async () => {
+    const { f, executionId, leaseToken, claim } = await abandonedXUpload();
+    vi.setSystemTime(new Date(+now + 360_000));
+    await expect(f.executions.claim(auth, { ...claim, requestId: 'no-replay' })).resolves.toMatchObject({ items: [] });
+    f.db.rows('accountWriteState')[0].activeExecutionId = 'later-writer';
+    expect(f.db.rows('accountWriteState')[0].activeExecutionId).toBe('later-writer');
+    const receipt = { status: 'confirmed' as const, eventId: 'x-late', platformId: '321', url: 'https://x.com/alice/status/321' };
+    await f.executions.outcome(auth, executionId, 0, leaseToken, receipt);
+    await f.executions.outcome(auth, executionId, 0, leaseToken, receipt);
+    expect(f.db.rows('post')[0]).toMatchObject({ state: 'PUBLISHED', releaseId: '321' });
+    expect(f.db.rows('accountWriteState')[0].activeExecutionId).toBe('later-writer');
+    expect(f.db.rows('sendOutcomeEvent')).toHaveLength(1);
+  });
+
   it('only claims local X video for the owning browser with explicit support', async () => {
     const f = fixture();
     await f.create('root', 'EXTENSION');

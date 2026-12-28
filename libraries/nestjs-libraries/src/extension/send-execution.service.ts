@@ -444,7 +444,8 @@ export class SendExecutionService {
         { id: identity.id!, idNamespace: identity.namespace! },
         now,
         body.authorizationMode,
-        body.localVideoDraftResume === true
+        body.localVideoDraftResume === true,
+        body.xLocalVideoRenewal === true
       );
     });
   }

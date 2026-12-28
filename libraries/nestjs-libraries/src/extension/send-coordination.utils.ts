@@ -212,7 +212,9 @@ export function hasTikTokPhotoMedia(image: string | null | undefined): boolean {
 }
 
 export function isLongLocalVideoExecution(execution: SendExecution): boolean {
-  return execution.platform !== 'x' && isNativeLocalVideoExecution(execution);
+  // Existing X pages can submit until their fixed permit expires. Only opted-in pages enforce a short lease.
+  return (execution.platform !== 'x' || (execution.context as Prisma.JsonObject | null)?.xLocalVideoRenewal === true)
+    && isNativeLocalVideoExecution(execution);
 }
 
 export function isNativeLocalVideoExecution(execution: SendExecution): boolean {

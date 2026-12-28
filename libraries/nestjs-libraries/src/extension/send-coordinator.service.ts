@@ -1,3 +1,4 @@
+import { writeWindowPreparation } from '../engage/platform-pacing-policy';
 import { NODE_ONLINE_MS } from './extension-node.protocol';
 import { ACCOUNT_CHANGE_CANCELLATION, canChangePostAccount, canEditUnsentReply, isAccountChangeRevokedExecution } from './send-account-change';
 import { preserveDispatchTarget, readPublishNowRequestedAt, withPublishNowRequestedAt } from './send-dispatch';
@@ -2161,10 +2162,14 @@ export class SendCoordinatorService {
     observed: SendActor,
     now: Date,
     authorizationMode?: 'NATIVE_FLOW_V1',
-    localVideoDraftResume = false
+    localVideoDraftResume = false,
+    xLocalVideoRenewal = false
   ) {
     const nativeFlow = authorizationMode === 'NATIVE_FLOW_V1';
     const localVideo = nativeFlow && isLongNativeMediaExecution(execution);
+    const xLocalVideo = nativeFlow && execution.platform === 'x' && isNativeLocalVideoExecution(execution);
+    const renewableX = xLocalVideo && xLocalVideoRenewal;
+    const extendedUpload = localVideo || renewableX;
     const youtubeDraft = readYouTubeDraftRetry(execution.context);
     if (nativeFlow && execution.kind !== 'EXTENSION') reject('INVALID_SEND_AUTHORIZATION_MODE');
     if (localVideoDraftResume && (execution.platform !== 'youtube' || !localVideo || index !== 0)) reject('INVALID_LOCAL_VIDEO_DRAFT_RESUME');
@@ -2340,23 +2345,26 @@ export class SendCoordinatorService {
         throw new ForbiddenException(currentContinuation.reason);
       reject(currentContinuation.reason);
     }
-    const windowEnd = currentContinuation?.windowEnd?.getTime();
+    // The quota check admits the start. Limit the grant to this continuous open interval.
+    const windowEnd = xLocalVideo && plan.pacingWindow
+      ? writeWindowPreparation(plan.pacingWindow, now, LOCAL_VIDEO_OPERATION_LIMIT_MS, now).windowEnd?.getTime()
+      : currentContinuation?.windowEnd?.getTime();
     const preparationDeadline = currentContinuation?.deadline ??
       execution.createdAt.getTime() + SEND_PREPARATION_LIMIT_MS;
-    if (localVideo && preparationDeadline <= now.getTime()) reject('SEND_PREPARATION_DEADLINE');
+    if (extendedUpload && preparationDeadline <= now.getTime()) reject('SEND_PREPARATION_DEADLINE');
     const permitDuration = localVideoDraftResume ? LOCAL_VIDEO_DRAFT_RESUME_LIMIT_MS :
-      localVideo ? LOCAL_VIDEO_OPERATION_LIMIT_MS : nativeFlow ? 10 * 60_000 : 30_000;
+      extendedUpload ? LOCAL_VIDEO_OPERATION_LIMIT_MS : nativeFlow ? 10 * 60_000 : 30_000;
     const submitBefore = new Date(
       Math.min(
         now.getTime() + permitDuration,
-        ...(nativeFlow && !localVideo ? [preparationDeadline] : []),
+        ...(nativeFlow && !extendedUpload ? [preparationDeadline] : []),
         ...(windowEnd === undefined ? [] : [windowEnd]),
         ...plan.budgets.map((b) => b.windowEnd.getTime() - 1_000)
       )
     );
     if (submitBefore.getTime() - now.getTime() < (currentContinuation ? X_THREAD_MIN_PERMIT_MS : 1_000))
       reject('SEND_QUOTA_WINDOW_CLOSING');
-    const occupancyLeaseExpiresAt = localVideo
+    const occupancyLeaseExpiresAt = extendedUpload
       ? new Date(Math.min(submitBefore.getTime(), now.getTime() + LOCAL_VIDEO_OCCUPANCY_MS))
       : undefined;
     await this.quotas.reserve(tx, org, execution.id, index, plan.budgets, now);
@@ -2382,6 +2390,9 @@ export class SendCoordinatorService {
         startedAt: execution.startedAt ?? now,
         lastProgressAt: now,
         gapMs: plan.gapMs,
+        ...(renewableX ? { context: sendJson({
+          ...(execution.context as Prisma.JsonObject), xLocalVideoRenewal: true,
+        }) } : {}),
         ...(nativeFlow ? { leaseExpiresAt: occupancyLeaseExpiresAt ??
           new Date(Math.max(execution.leaseExpiresAt.getTime(), submitBefore.getTime())) } : {}),
       },
@@ -2676,8 +2687,8 @@ export class SendCoordinatorService {
     index: number,
     outcome: SendOutcome,
     now: Date,
-    { verifiedReply = false, verifiedXDraft = false, administratorReview = false, stoppedAt, videoStop }:
-      { verifiedReply?: boolean; verifiedXDraft?: boolean; administratorReview?: boolean; stoppedAt?: Date;
+    { verifiedReply = false, verifiedXDraft = false, administratorReview = false, reviewedPostAbsence = false, stoppedAt, videoStop }:
+      { verifiedReply?: boolean; verifiedXDraft?: boolean; administratorReview?: boolean; reviewedPostAbsence?: boolean; stoppedAt?: Date;
         videoStop?: LocalVideoStopProof & { stoppedAt: Date } } = {}
   ) {
     if (
@@ -2944,7 +2955,8 @@ export class SendCoordinatorService {
         if (
           !outcome.stopped ||
           !outcome.evidence?.trim() ||
-          (!videoStop && segment.submitBefore && segment.submitBefore > now)
+          (!videoStop && segment.submitBefore && segment.submitBefore > now &&
+            !(reviewedPostAbsence && isLongNativeMediaExecution(execution)))
         )
           reject('STOP_CONFIRMATION_REQUIRED');
         const redditFlairStop = outcome.failureCode === 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' &&
@@ -3790,8 +3802,11 @@ export class SendCoordinatorService {
       if (!Number.isSafeInteger(body.expectedResolutionRevision) || body.expectedResolutionRevision !== execution.resolutionRevision)
         reject('SEND_RESOLUTION_REVISION_CONFLICT');
       if (await this.publicationReviewRequiredIn(tx, intent)) reject('SEND_PUBLICATION_REVIEW_REQUIRED');
-      await this.assertPostReviewStopped(tx, execution, intent, segments, new Date());
-      const result = await this.outcomeIn(tx, execution, 0, event, new Date());
+      const now = new Date();
+      // Only the attended review can attest absence after the renewable lease ends.
+      // Generic stop reports still need their own proof while the permit is live.
+      await this.assertPostReviewStopped(tx, execution, intent, segments, now);
+      const result = await this.outcomeIn(tx, execution, 0, event, now, { reviewedPostAbsence: true });
       if (result.conflict) reject('SEND_OUTCOME_CONFLICT_REQUIRES_RECONCILIATION');
       await tx.sendExecution.update({ where: { id: executionId }, data: { resolutionRevision: { increment: 1 } } });
       return { status: 'retryable' as const };
