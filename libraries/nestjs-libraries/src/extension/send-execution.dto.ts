@@ -21,6 +21,7 @@ export class ClaimSendDto {
   @IsOptional() @IsString() @Matches(/\S/) @MaxLength(128) rootPostId?: string;
   @IsOptional() @IsIn([true]) youtubeDraftRetry?: true;
   @IsOptional() @IsIn([true]) tiktokPhotoPost?: true;
+  @IsOptional() @IsIn([true]) douyinPhotoPost?: true;
   @IsOptional() @IsIn([true]) xLocalVideo?: true;
 }
 export class ReleaseLocalVideosDto {
@@ -62,9 +63,13 @@ class TikTokStopDto {
   @IsInt() @Min(1) fencingVersion: number;
 }
 
+class DouyinStopDto {
+  @IsInt() @Min(1) fencingVersion: number;
+}
+
 export class StopSendDto {
-  @IsOptional() @IsIn(['LOCAL_MEDIA_MISSING', 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED', 'YOUTUBE_PRE_SAVE_STOPPED', 'TIKTOK_PRE_PUBLISH_STOPPED'])
-  failureCode?: 'LOCAL_MEDIA_MISSING' | 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' | 'YOUTUBE_PRE_SAVE_STOPPED' | 'TIKTOK_PRE_PUBLISH_STOPPED';
+  @IsOptional() @IsIn(['LOCAL_MEDIA_MISSING', 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED', 'YOUTUBE_PRE_SAVE_STOPPED', 'TIKTOK_PRE_PUBLISH_STOPPED', 'DOUYIN_PRE_PUBLISH_STOPPED'])
+  failureCode?: 'LOCAL_MEDIA_MISSING' | 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' | 'YOUTUBE_PRE_SAVE_STOPPED' | 'TIKTOK_PRE_PUBLISH_STOPPED' | 'DOUYIN_PRE_PUBLISH_STOPPED';
   @IsString() @MaxLength(200) eventId: string;
   @IsString() @MaxLength(64) journalDigest: string;
   @IsString() @MaxLength(64) permitHash: string;
@@ -73,6 +78,7 @@ export class StopSendDto {
   @IsString() @MaxLength(40) executorStoppedAt: string;
   @IsOptional() @ValidateNested() @Type(() => YouTubeStopDto) youtubeStop?: YouTubeStopDto;
   @IsOptional() @ValidateNested() @Type(() => TikTokStopDto) tiktokStop?: TikTokStopDto;
+  @IsOptional() @ValidateNested() @Type(() => DouyinStopDto) douyinStop?: DouyinStopDto;
 }
 
 export class ResumeXThreadDto {

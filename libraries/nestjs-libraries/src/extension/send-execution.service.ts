@@ -482,10 +482,12 @@ export class SendExecutionService {
   ) {
     const result = await sendTransaction(this.db, async (tx) => {
       const { execution, node } = await this.authenticate(tx, auth, id, lease, true);
-      const { youtubeStop, tiktokStop } = body;
-      if ((youtubeStop && tiktokStop) ||
+      const { youtubeStop, tiktokStop, douyinStop } = body;
+      const stopCount = Number(!!youtubeStop) + Number(!!tiktokStop) + Number(!!douyinStop);
+      if (stopCount > 1 ||
           !!youtubeStop !== (body.failureCode === 'YOUTUBE_PRE_SAVE_STOPPED') ||
-          !!tiktokStop !== (body.failureCode === 'TIKTOK_PRE_PUBLISH_STOPPED'))
+          !!tiktokStop !== (body.failureCode === 'TIKTOK_PRE_PUBLISH_STOPPED') ||
+          !!douyinStop !== (body.failureCode === 'DOUYIN_PRE_PUBLISH_STOPPED'))
         throw new ConflictException('STOP_CONFIRMATION_REQUIRED');
       const outcome = {
         status: 'definitely_not_submitted' as const,
@@ -511,15 +513,17 @@ export class SendExecutionService {
           executionId_segmentIndex: { executionId: id, segmentIndex: index },
         },
       });
-      const videoStop = youtubeStop ?? (tiktokStop && { ...tiktokStop, kind: 'publish_not_dispatched' as const });
-      if (videoStop && (node.status !== 'ACTIVE' || execution.platform !== (youtubeStop ? 'youtube' : 'tiktok') ||
+      const nativePrePublishStop = tiktokStop ?? douyinStop;
+      const videoStop = youtubeStop ?? (nativePrePublishStop && { ...nativePrePublishStop, kind: 'publish_not_dispatched' as const });
+      const expectedStopPlatform = youtubeStop ? 'youtube' : tiktokStop ? 'tiktok' : 'douyin';
+      if (videoStop && (node.status !== 'ACTIVE' || execution.platform !== expectedStopPlatform ||
           !isLongNativeMediaExecution(execution) || index !== 0 || videoStop.fencingVersion !== execution.fencingVersion ||
           body.lastPhase !== (segment.permitHash ? 'CANCELLED_BEFORE_SUBMIT' : 'PREPARED')))
         throw new ConflictException('STOP_CONFIRMATION_REQUIRED');
       if (youtubeStop && (youtubeStop.kind === 'verified_draft' ? !/^[A-Za-z0-9_-]{11}$/.test(youtubeStop.videoId ?? '')
             : youtubeStop.kind !== 'upload_not_dispatched' || youtubeStop.videoId !== undefined))
         throw new ConflictException('STOP_CONFIRMATION_REQUIRED');
-      if (tiktokStop && !canSettleTikTokPrePublishStop(segment))
+      if (nativePrePublishStop && !canSettleTikTokPrePublishStop(segment))
         throw new ConflictException('STOP_CONFIRMATION_REQUIRED');
       if (body.failureCode && !videoStop) {
         const redditFlairStop = body.failureCode === 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' &&

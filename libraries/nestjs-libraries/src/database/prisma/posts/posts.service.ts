@@ -7,7 +7,7 @@ import { ProjectInactiveException } from '@gitroom/nestjs-libraries/projects/pro
 import { SendModeService } from '../../../extension/send-mode.service';
 import { isAccountBoundSendingEnabled } from '@gitroom/nestjs-libraries/extension/account-bound-sending.config';
 import { v5 as sendUuid } from 'uuid';
-import { hasLocalOpfsMedia, localOpfsVideo, sendHash } from '../../../extension/send-coordination.utils';
+import { assertDouyinTitle, hasLocalOpfsMedia, localOpfsVideo, sendHash } from '../../../extension/send-coordination.utils';
 import { SendCoordinatorService, EnqueueSend } from '../../../extension/send-coordinator.service';
 import { isLegacyExecution, legacyPostLeaseCutoff } from '../../../extension/legacy-execution';
 import { canonicalControlledPlatform, CONTROLLED_SEND_PLATFORMS } from '../../../extension/controlled-platforms';
@@ -2025,10 +2025,15 @@ export class PostsService {
     const controlledMode = await this.isControlled(orgId);
     const coordinated = controlledMode && body.type !== 'draft';
     for (const post of body.posts) {
+      if ((post.providerIdentifier || post.settings.__type) === 'douyin') {
+        const media = post.value[0]?.image ?? [];
+        assertDouyinTitle((post.settings as { title?: string }).title,
+          media.length > 0 && media[0].storageType !== 'local_opfs');
+      }
       if (!post.value.some(value => value.image?.some(media => media.storageType === 'local_opfs'))) continue;
       if (!controlledMode) throw new BadRequestException('LOCAL_VIDEO_CONTROLLED_REQUIRED');
       if (body.source === 'engage' || post.publishMethod === 'api' ||
-          !['youtube', 'tiktok', 'x'].includes(post.providerIdentifier || post.settings.__type) || post.value.length !== 1)
+          !['youtube', 'tiktok', 'douyin', 'x'].includes(post.providerIdentifier || post.settings.__type) || post.value.length !== 1)
         throw new BadRequestException('LOCAL_VIDEO_YOUTUBE_POST_REQUIRED');
       const video = localOpfsVideo(JSON.stringify(post.value[0].image));
       if (!video || ((post.providerIdentifier || post.settings.__type) === 'x' && !video.mimeType.startsWith('video/')))
@@ -2109,7 +2114,7 @@ export class PostsService {
       // rejected up-front rather than stranding the post in QUEUE. Omitted →
       // undefined → routing falls back to the capability check at publish time.
       const platform = post.providerIdentifier || post.settings.__type;
-      const controlledTikTokDraft = controlledMode && platform === 'tiktok' && body.type === 'draft' && post.publishMethod === 'extension';
+      const controlledTikTokDraft = controlledMode && (platform === 'tiktok' || platform === 'douyin') && body.type === 'draft' && post.publishMethod === 'extension';
       let resolvedMethod: PublishMethod | undefined = coordinated || controlledTikTokDraft ? 'extension' : undefined;
       const autonomousTikTokPublish = !controlledMode && platform === 'tiktok' && (body.type !== 'draft' || post.publishMethod === 'api');
       if (autonomousTikTokPublish || (post.publishMethod && !resolvedMethod)) {

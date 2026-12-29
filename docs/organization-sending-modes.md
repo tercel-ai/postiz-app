@@ -1114,3 +1114,7 @@ through their original confirmed browser-write receipt.
 Attended UNKNOWN recovery requires the original execution ID on edited or account-selected Post Now requests. Autonomous browser recovery binds the reviewed receipt to its owner and content. A new receipt supersedes that attempt while preserving its UNKNOWN evidence.
 
 Controlled X local video starts can request up to two hours within the current platform write window and quota limits. For clients requesting renewable occupancy, X uses the same 120-second lease as YouTube and TikTok. The browser renews every 30 seconds during the X upload wait. Existing fixed grants keep their original deadlines. Expiry permits writer recovery subject to pacing, while the original attempt remains unconfirmed and cannot replay automatically. The existing local video handover restriction also covers X. A queued or reserved local X post requires its owning browser in Controlled mode. Autonomous posts use the existing remote media path.
+
+## Douyin queue handover
+
+Douyin Posts use Controlled browser publishing only. A switch to AUTONOMOUS with a queued or reserved Douyin intent or an unbound queued Controlled Douyin post fails transactionally with `DOUYIN_QUEUE_REQUIRES_CONTROLLED`. Local videos may return the existing `LOCAL_VIDEO_QUEUE_REQUIRES_CONTROLLED`. Finish or withdraw queued work first. The organization revision, account assignment and original intent stay intact. Existing in-flight submissions use the normal Controlled drain and reconciliation rules.

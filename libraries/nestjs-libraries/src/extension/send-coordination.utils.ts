@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import { ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { AccountWriteState, Prisma, SendExecution, SendSegment } from '@prisma/client';
 import { resolvePacingRangeMs, resolvePacingWindow } from '@gitroom/helpers/extension/platform-pacing';
 import { sanitizePlatformPacing, writeWindowPreparation } from '../engage/platform-pacing-policy';
@@ -200,6 +200,11 @@ export function localOpfsVideo(image: string | null | undefined): LocalOpfsVideo
   return item as LocalOpfsVideo;
 }
 
+export function assertDouyinTitle(title: unknown, photo: boolean) {
+  if (title != null && (typeof title !== 'string' || title.trim().length > (photo ? 20 : 30)))
+    throw new BadRequestException('DOUYIN_TITLE_INVALID');
+}
+
 export function hasTikTokPhotoMedia(image: string | null | undefined): boolean {
   const media = storedPostMedia(image);
   return media.length >= 1 && media.length <= 35 && media.every(item => {
@@ -218,7 +223,7 @@ export function isLongLocalVideoExecution(execution: SendExecution): boolean {
 }
 
 export function isNativeLocalVideoExecution(execution: SendExecution): boolean {
-  if (execution.kind !== 'EXTENSION' || !['youtube', 'tiktok', 'x'].includes(execution.platform) || execution.action !== 'POST' ||
+  if (execution.kind !== 'EXTENSION' || !['youtube', 'tiktok', 'douyin', 'x'].includes(execution.platform) || execution.action !== 'POST' ||
       (execution.context as { authorizationMode?: string } | null)?.authorizationMode !== 'NATIVE_FLOW_V1' ||
       !Array.isArray(execution.payload) || execution.payload.length !== 1) return false;
   const { image } = execution.payload[0] as { image?: string };
@@ -227,7 +232,7 @@ export function isNativeLocalVideoExecution(execution: SendExecution): boolean {
 
 export function isLongNativeMediaExecution(execution: SendExecution): boolean {
   if (isLongLocalVideoExecution(execution)) return true;
-  return execution.kind === 'EXTENSION' && execution.platform === 'tiktok' && execution.action === 'POST' &&
+  return execution.kind === 'EXTENSION' && (execution.platform === 'tiktok' || execution.platform === 'douyin') && execution.action === 'POST' &&
     (execution.context as { authorizationMode?: string } | null)?.authorizationMode === 'NATIVE_FLOW_V1' &&
     Array.isArray(execution.payload) && execution.payload.length === 1 &&
     hasTikTokPhotoMedia((execution.payload[0] as { image?: string }).image);
@@ -268,7 +273,7 @@ export function hasPublicationEvidence(
     if (segment.status !== 'UNKNOWN') return false;
     const result = segment.result as { status?: string; url?: string; platformId?: string; evidence?: string } | null;
     if (result?.status !== 'unknown') return false;
-    if (typeof result.evidence === 'string' && result.evidence.endsWith('code: TIKTOK_POST_ROW_UNVERIFIED.')) return true;
+    if (typeof result.evidence === 'string' && (result.evidence.endsWith('code: TIKTOK_POST_ROW_UNVERIFIED.') || result.evidence.endsWith('code: DOUYIN_RECEIPT_AMBIGUOUS.'))) return true;
     const url = typeof result.url === 'string' ? result.url.trim() : '';
     const platformId = typeof result.platformId === 'string' ? result.platformId.trim() : '';
     // The existing YouTube protocol may resume this exact draft after validating its source.

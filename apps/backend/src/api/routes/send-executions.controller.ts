@@ -280,14 +280,17 @@ export class SendProtocolController {
       controlledDrain: Boolean(state.controlledDrain?.remainingCount),
       redditCapabilityScope: true, redditFlairPreflightStop: true,
       cachedActorPreflight: true, sessionBoundActors: true,
-      sessionBoundPlatforms: CONTROLLED_SEND_PLATFORMS.filter(platform => platform !== 'youtube' && platform !== 'tiktok'),
+      sessionBoundPlatforms: CONTROLLED_SEND_PLATFORMS.filter(platform => platform !== 'youtube' && platform !== 'tiktok' && platform !== 'douyin'),
       tiktokLocalVideo: controlled,
       tiktokPhotoPost: controlled,
+      douyinLocalVideo: controlled,
+      douyinPhotoPost: controlled,
       xLocalVideo: controlled,
       xLocalVideoMissingStop: controlled,
       localVideoPublishing: controlled,
       youtubePreSaveStop: true,
       tiktokPrePublishStop: true,
+      douyinPrePublishStop: true,
       coordinationRequired: state.mode !== 'AUTONOMOUS', nodesEnabled: controlled,
       userId: user.id, organizationId: org.id, serverNow: new Date().toISOString() };
   }

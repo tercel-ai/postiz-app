@@ -848,3 +848,22 @@ it('returns the longest matching cooldown as a retryable wait across LinkedIn pl
  await expect(assertAutonomousAccountIn(db,'org',{platform:'linkedin-page'})).rejects.toMatchObject({response:{code:'ACCOUNT_WRITE_INTERVAL',serverNow:sendNow.toISOString(),nextSendNotBefore:new Date(sendNow.getTime()+45_000).toISOString(),retryAfterMs:45_000}});
  await expect(assertAutonomousAccountIn(db,'org',{platform:'x'})).resolves.toBeUndefined();
 });
+
+it('keeps queued Douyin photos and their original intent in Controlled mode', async () => {
+  const { db, create, modes, reverse } = setup();
+  await create('root', 'EXTENSION');
+  const intent = db.rows('sendIntent')[0];
+  Object.assign(db.rows('post')[0], { providerIdentifier: 'douyin', image: '[{"path":"a.jpg"}]' });
+  intent.platform = 'douyin';
+  await expect(reverse()).rejects.toThrow('DOUYIN_QUEUE_REQUIRES_CONTROLLED');
+  expect(await modes.get('org', 'user')).toMatchObject({ mode: 'CONTROLLED', revision: 1 });
+  expect(db.rows('post')[0]).toMatchObject({ sendIntentId: intent.id, executionProtocol: 'ACCOUNT_BOUND_V1' });
+  expect(db.rows('sendIntent')[0].status).toBe('QUEUED');
+});
+
+it('does not orphan a queued Douyin photo before its intent is created', async () => {
+  const { db, reverse } = setup();
+  db.seed('post', { id: 'photo', state: 'QUEUE', organizationId: 'org', sendIntentId: null,
+    executionProtocol: 'ACCOUNT_BOUND_V1', providerIdentifier: 'douyin', deletedAt: null, image: '[{"path":"a.jpg"}]' });
+  await expect(reverse()).rejects.toThrow('DOUYIN_QUEUE_REQUIRES_CONTROLLED');
+});

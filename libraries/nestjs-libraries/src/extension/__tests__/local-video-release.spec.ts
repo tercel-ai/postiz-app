@@ -1,3 +1,4 @@
+import { assertDouyinTitle } from '../send-coordination.utils';
 import { describe, expect, it, vi } from 'vitest';
 import { assertLocalVideosAvailableIn } from '../local-video-release';
 import { SendExecutionService } from '../send-execution.service';
@@ -38,7 +39,7 @@ describe('local video release', () => {
     }));
     expect(tx.sendExecution.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ organizationId: auth.org, extensionNodeId: { in: ['node-row', 'same-installation-other-user'] },
-        platform: { in: ['youtube', 'tiktok', 'x'] },
+        platform: { in: ['youtube', 'tiktok', 'douyin', 'x'] },
         OR: expect.arrayContaining([{ segments: { some: { status: { in: ['AUTHORIZED', 'UNKNOWN'] } } } }]) }),
     }));
     expect(receipt.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({
@@ -115,7 +116,7 @@ it('reads exact YouTube and TikTok Post references for an authenticated browser 
   await expect(service.localVideoPosts(auth, active.toUpperCase())).resolves.toEqual({ released: true, posts: [post, draft] });
   expect(nodes.authenticateIn).toHaveBeenCalledWith(tx, auth.org, auth.user, auth.nodeId, auth.token);
   expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
-    where: expect.objectContaining({ organizationId: auth.org, providerIdentifier: { in: ['youtube', 'tiktok', 'x'] }, deletedAt: null, parentPostId: null }),
+    where: expect.objectContaining({ organizationId: auth.org, providerIdentifier: { in: ['youtube', 'tiktok', 'douyin', 'x'] }, deletedAt: null, parentPostId: null }),
   }));
   expect(release.findFirst).toHaveBeenCalledWith(expect.objectContaining({
     where: { organizationId: auth.org, operation: 'local-video-release:browser', requestId: active },
@@ -125,4 +126,13 @@ it('reads exact YouTube and TikTok Post references for an authenticated browser 
   findMany.mockClear();
   await expect(service.localVideoPosts(auth, active)).rejects.toThrow('invalid node');
   expect(findMany).not.toHaveBeenCalled();
+});
+
+it('allows optional Douyin titles and rejects overlong titles without clipping', () => {
+  for (const photo of [true, false]) {
+    const limit = photo ? 20 : 30;
+    for (const value of [undefined, '', 'a', 'a'.repeat(limit)])
+      expect(() => assertDouyinTitle(value, photo)).not.toThrow();
+    expect(() => assertDouyinTitle('a'.repeat(limit + 1), photo)).toThrow('DOUYIN_TITLE_INVALID');
+  }
 });

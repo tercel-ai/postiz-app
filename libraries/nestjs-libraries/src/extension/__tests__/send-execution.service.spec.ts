@@ -793,9 +793,9 @@ describe('local video account occupancy and late receipts', () => {
   const videoUrl = `https://www.youtube.com/watch?v=${videoId}`;
   const native = { action: 'POST' as const, authorizationMode: 'NATIVE_FLOW_V1' as const };
 
-  async function videoAttempt(authorized = true, platform: 'youtube' | 'tiktok' = 'youtube', photos?: string[]) {
+  async function videoAttempt(authorized = true, platform: 'youtube' | 'tiktok' | 'douyin' = 'youtube', photos?: string[]) {
     const actor = platform === 'youtube' ? youtubeActor : {
-      platform, id: '1234567890123456789', namespace: 'tiktok.user_id', evidence: 'LIVE_PAGE_ACTOR',
+      platform, id: '1234567890123456789', namespace: `${platform}.user_id`, evidence: 'LIVE_PAGE_ACTOR',
     };
     const f = fixture();
     await f.create('root', 'EXTENSION');
@@ -816,10 +816,10 @@ describe('local video account occupancy and late receipts', () => {
     } });
     if (photos) {
       const previousClient = await f.executions.claim(auth, { ...native, requestId: 'old-photo-client' });
-      expect(previousClient).toMatchObject({ items: [], reason: 'TIKTOK_PHOTO_EXTENSION_REQUIRED' });
+      expect(previousClient).toMatchObject({ items: [], reason: `${platform.toUpperCase()}_PHOTO_EXTENSION_REQUIRED` });
     }
     const [original] = (await f.executions.claim(auth, {
-      ...native, requestId: 'original', ...(photos ? { tiktokPhotoPost: true } : {}),
+      ...native, requestId: 'original', ...(photos ? platform === 'douyin' ? { douyinPhotoPost: true } : { tiktokPhotoPost: true } : {}),
     })).items;
     let permit: Awaited<ReturnType<typeof f.executions.start>> | undefined;
     if (authorized) {
@@ -828,6 +828,26 @@ describe('local video account occupancy and late receipts', () => {
     }
     return { ...f, original, permit, scope: { executionId: original.executionId, videoId } };
   }
+
+  it.each([
+    { code: 'DOUYIN_POST_ROW_UNVERIFIED', blocked: false },
+    { code: 'DOUYIN_RECEIPT_AMBIGUOUS', blocked: true },
+    { code: 'DOUYIN_POST_ROW_UNVERIFIED', blocked: true, url: 'https://www.douyin.com/note/1234567890123456789' },
+  ])('uses saved Douyin clues for both retry decisions ($code, blocked=$blocked)', async ({ code, blocked, url }) => {
+    const f = await videoAttempt(true, 'douyin', ['https://cdn.example/a.jpg']);
+    const { executionId, leaseToken } = f.original;
+    await f.executions.outcome(auth, executionId, 0, leaseToken, {
+      eventId: 'lost', status: 'unknown', ...(url ? { url } : {}), evidence: `Phase: SUBMITTING; code: ${code}.`,
+    });
+    vi.setSystemTime(+now + 180_000);
+    const review = await f.service.postReview('org', 'user', executionId, 'root');
+    expect(review.canRetryUnconfirmed).toBe(!blocked);
+    const retry = f.service.retryUnconfirmedPost('org', 'user', executionId, 'root', {
+      requestId: 'website-retry', expectedResolutionRevision: 0, confirmDuplicateRisk: true, type: 'now',
+    });
+    if (blocked) await expect(retry).rejects.toThrow('SEND_PUBLICATION_REVIEW_REQUIRED');
+    else await expect(retry).resolves.toBeDefined();
+  });
 
   it.each([
     { video: true, optIn: true, minutes: 120 },
@@ -1152,6 +1172,19 @@ describe('local video account occupancy and late receipts', () => {
         ...native, localVideoDraftResume: true,
       })).resolves.toMatchObject({ granted: true });
     }
+  });
+
+  it.each([false, true])('accepts only a current fenced Douyin stop (photo=%s)', async photo => {
+    const f = await videoAttempt(true, 'douyin', photo ? ['https://cdn.example/a.jpg'] : undefined);
+    const { youtubeStop: _, ...proof } = preSaveProof(f, 'upload_not_dispatched');
+    const stop = (at: string, fencingVersion = f.original.fencingVersion) =>
+      f.executions.stop(auth, f.original.executionId, 0, f.original.leaseToken, {
+        ...proof, executorStoppedAt: at, failureCode: 'DOUYIN_PRE_PUBLISH_STOPPED', douyinStop: { fencingVersion },
+      });
+    await expect(stop(new Date(+now + 1000).toISOString())).rejects.toThrow('STOP_CONFIRMATION_REQUIRED');
+    await expect(stop(now.toISOString(), f.original.fencingVersion + 1)).rejects.toThrow('STOP_CONFIRMATION_REQUIRED');
+    await stop(now.toISOString());
+    expect(f.db.rows('sendSegment')[0].status).toBe('NOT_SUBMITTED');
   });
 
   function prePublishProof(f: Awaited<ReturnType<typeof videoAttempt>>) {

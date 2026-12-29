@@ -62,6 +62,7 @@ import {
   readYouTubeDraftRetry,
   recordedYouTubeDraft,
   hasPublicationEvidence,
+  assertDouyinTitle,
   hasTikTokPhotoMedia,
   type YouTubeDraftRetry,
   type LocalVideoStopProof,
@@ -82,7 +83,7 @@ export interface SendActor {
   observedAt?: string;
 }
 export interface SendOutcome {
-  failureCode?: 'LOCAL_MEDIA_MISSING' | 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' | 'YOUTUBE_PRE_SAVE_STOPPED' | 'TIKTOK_PRE_PUBLISH_STOPPED';
+  failureCode?: 'LOCAL_MEDIA_MISSING' | 'CONTROLLED_REDDIT_FLAIR_SELECTION_REQUIRED' | 'YOUTUBE_PRE_SAVE_STOPPED' | 'TIKTOK_PRE_PUBLISH_STOPPED' | 'DOUYIN_PRE_PUBLISH_STOPPED';
   eventId: string;
   status: 'confirmed' | 'unknown' | 'definitely_not_submitted';
   platformId?: string;
@@ -121,12 +122,12 @@ const reject = (message: string): never => {
 
 function parseTikTokPostSettings(value: string | null | undefined) {
   try {
-    const settings = JSON.parse(value ?? '{}') as { privacy_level?: string };
+    const settings = JSON.parse(value ?? '{}') as { privacy_level?: string; title?: string };
     return ['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'SELF_ONLY'].includes(settings?.privacy_level ?? '') ? settings : null;
   } catch { return null; }
 }
 
-function assertControlledNativeMediaPost(posts: Pick<Post, 'providerIdentifier' | 'image' | 'settings'>[]) {
+function assertControlledNativeMediaPost(posts: Pick<Post, 'providerIdentifier' | 'image' | 'settings' | 'title'>[]) {
   const root = posts[0];
   if (root?.providerIdentifier === 'x' && posts.some(post => hasLocalOpfsMedia(post.image))) {
     if (posts.length !== 1 || !localOpfsVideo(root.image)?.mimeType.startsWith('video/'))
@@ -137,6 +138,14 @@ function assertControlledNativeMediaPost(posts: Pick<Post, 'providerIdentifier' 
       throw new BadRequestException('TIKTOK_POST_MEDIA_REQUIRED');
     const settings = parseTikTokPostSettings(root.settings);
     if (!settings) throw new BadRequestException('TIKTOK_VIDEO_SETTINGS_REQUIRED');
+    return;
+  }
+  if (root?.providerIdentifier === 'douyin') {
+    if (posts.length !== 1 || (!localOpfsVideo(root.image) && !hasTikTokPhotoMedia(root.image)))
+      throw new BadRequestException('DOUYIN_POST_MEDIA_REQUIRED');
+    const settings = parseTikTokPostSettings(root.settings);
+    if (!settings) throw new BadRequestException('DOUYIN_VIDEO_SETTINGS_REQUIRED');
+    assertDouyinTitle(root.title || settings.title, hasTikTokPhotoMedia(root.image));
     return;
   }
   if (root?.providerIdentifier !== 'youtube') return;
@@ -2604,7 +2613,7 @@ export class SendCoordinatorService {
       reject('STOP_CONFIRMATION_REQUIRED');
 
     if (proof.kind === 'publish_not_dispatched') {
-      if (execution.platform !== 'tiktok' || !canSettleTikTokPrePublishStop(segment))
+      if ((execution.platform !== 'tiktok' && execution.platform !== 'douyin') || !canSettleTikTokPrePublishStop(segment))
         reject('STOP_CONFIRMATION_REQUIRED');
       return;
     }
@@ -2767,6 +2776,12 @@ export class SendCoordinatorService {
       const mediaKind = isLongLocalVideoExecution(execution) ? 'video' : 'photo';
       if (!handle || !/^[a-z\d_.]{1,24}$/.test(handle) || !/^\d{18,20}$/.test(outcome.platformId ?? '') ||
           outcome.url !== `https://www.tiktok.com/@${handle}/${mediaKind}/${outcome.platformId}`)
+        throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
+    }
+    if (execution.platform === 'douyin' && isLongNativeMediaExecution(execution) && outcome.status === 'confirmed') {
+      const mediaPath = isLongLocalVideoExecution(execution) ? 'video' : 'note';
+      if (!/^\d{18,20}$/.test(outcome.platformId ?? '') ||
+          outcome.url !== `https://www.douyin.com/${mediaPath}/${outcome.platformId}`)
         throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
     }
     if (execution.platform === 'tiktok' && execution.action === 'REPLY' && outcome.status === 'confirmed') {
@@ -3396,7 +3411,7 @@ export class SendCoordinatorService {
 
 
   private async legacyAutomaticVideoRetryIn(tx: Prisma.TransactionClient, intent: SendIntent, image: string | null) {
-    if (intent.action !== 'POST' || intent.fencingVersion < 2 || !['tiktok', 'youtube'].includes(intent.platform) ||
+    if (intent.action !== 'POST' || intent.fencingVersion < 2 || !['tiktok', 'douyin', 'youtube'].includes(intent.platform) ||
         !localOpfsVideo(image)) return null;
     const latest = await tx.sendExecution.findFirst({
       where: { organizationId: intent.organizationId, sendIntentId: intent.id,
@@ -3410,7 +3425,7 @@ export class SendCoordinatorService {
     });
     const stop = segment?.result as { eventId?: string; failureCode?: string } | null;
     if (segment?.status !== 'NOT_SUBMITTED' || segment.postId !== intent.rootPostId || !stop?.eventId ||
-        stop.failureCode !== (intent.platform === 'tiktok' ? 'TIKTOK_PRE_PUBLISH_STOPPED' : 'YOUTUBE_PRE_SAVE_STOPPED')) return null;
+        stop.failureCode !== (intent.platform === 'tiktok' ? 'TIKTOK_PRE_PUBLISH_STOPPED' : intent.platform === 'douyin' ? 'DOUYIN_PRE_PUBLISH_STOPPED' : 'YOUTUBE_PRE_SAVE_STOPPED')) return null;
     // Only the former automatic stop response returned a retry deadline in the event ledger.
     const event = await tx.sendOutcomeEvent.findUnique({ where: {
       executionId_segmentIndex_eventId: { executionId: latest.id, segmentIndex: 0, eventId: stop.eventId },

@@ -29,7 +29,7 @@ export async function readLocalVideoPostsIn(
     }),
     tx.post.findMany({
       where: {
-        organizationId, deletedAt: null, parentPostId: null, providerIdentifier: { in: ['youtube', 'tiktok', 'x'] },
+        organizationId, deletedAt: null, parentPostId: null, providerIdentifier: { in: ['youtube', 'tiktok', 'douyin', 'x'] },
         image: { contains: id, mode: 'insensitive' },
       },
       orderBy: [{ publishDate: 'desc' }, { id: 'desc' }],
@@ -75,7 +75,7 @@ export async function releaseUnreferencedLocalVideosIn(
     }),
     tx.sendExecution.findMany({
       where: {
-        organizationId, extensionNodeId: { in: [...new Set(nodeIds)] }, platform: { in: ['youtube', 'tiktok', 'x'] }, action: 'POST',
+        organizationId, extensionNodeId: { in: [...new Set(nodeIds)] }, platform: { in: ['youtube', 'tiktok', 'douyin', 'x'] }, action: 'POST',
         OR: [
           { status: { in: ['RESERVED', 'SENDING', 'RECONCILING'] } },
           { segments: { some: { status: { in: ['AUTHORIZED', 'UNKNOWN'] } } } },
