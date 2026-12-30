@@ -31,6 +31,7 @@ const SOCIAL_IDENTITIES: Record<string, SocialIdentityContract> = {
   devto: { namespace: 'devto.user_id', pattern: /^[1-9][0-9]*$/ },
   toutiao: { namespace: 'toutiao.user_id', pattern: /^[1-9][0-9]*$/ },
   tiktok: { namespace: 'tiktok.user_id', pattern: /^[1-9]\d{5,19}$/ },
+  xiaohongshu: { namespace: 'xiaohongshu.account', pattern: /^[a-z0-9_-]{3,32}$/ },
   douyin: { namespace: 'douyin.user_id', pattern: /^[1-9]\d{5,19}$/ },
   youtube: { namespace: 'youtube.channel_id', pattern: /^UC[A-Za-z0-9_-]{22}$/ },
 };

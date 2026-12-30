@@ -574,7 +574,7 @@ export class PostsController {
   @UseGuards(ExtensionExecutionReadyGuard)
   async getDuePublish(
     @GetOrgFromRequest() org: Organization,
-    @Body() body: { limit?: number; requestId?: string; authorizationMode?: 'NATIVE_FLOW_V1'; youtubeDraftRetry?: true; tiktokPhotoPost?: true; douyinPhotoPost?: true; xLocalVideo?: true },
+    @Body() body: { limit?: number; requestId?: string; authorizationMode?: 'NATIVE_FLOW_V1'; youtubeDraftRetry?: true; tiktokPhotoPost?: true; douyinPhotoPost?: true; xiaohongshuMedia?: true; xiaohongshuArticle?: true; xLocalVideo?: true },
     @GetUserFromRequest() user?: User,
     @Headers() headers?: Record<string, string>
   ) {
@@ -588,6 +588,8 @@ export class PostsController {
             ...(body?.youtubeDraftRetry === true ? { youtubeDraftRetry: true } : {}),
             ...(body?.xLocalVideo === true ? { xLocalVideo: true } : {}),
             ...(body?.tiktokPhotoPost === true ? { tiktokPhotoPost: true } : {}),
+            ...(body?.xiaohongshuArticle === true ? { xiaohongshuArticle: true } : {}),
+            ...(body?.xiaohongshuMedia === true ? { xiaohongshuMedia: true } : {}),
             ...(body?.douyinPhotoPost === true ? { douyinPhotoPost: true } : {}),
           }
         ),

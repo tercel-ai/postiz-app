@@ -62,6 +62,8 @@ import {
   readYouTubeDraftRetry,
   recordedYouTubeDraft,
   hasPublicationEvidence,
+  assertXiaohongshuPost,
+  isXiaohongshuArticle,
   assertDouyinTitle,
   hasTikTokPhotoMedia,
   type YouTubeDraftRetry,
@@ -127,7 +129,7 @@ function parseTikTokPostSettings(value: string | null | undefined) {
   } catch { return null; }
 }
 
-function assertControlledNativeMediaPost(posts: Pick<Post, 'providerIdentifier' | 'image' | 'settings' | 'title'>[]) {
+function assertControlledNativeMediaPost(posts: Pick<Post, 'providerIdentifier' | 'image' | 'settings' | 'title' | 'content'>[]) {
   const root = posts[0];
   if (root?.providerIdentifier === 'x' && posts.some(post => hasLocalOpfsMedia(post.image))) {
     if (posts.length !== 1 || !localOpfsVideo(root.image)?.mimeType.startsWith('video/'))
@@ -138,6 +140,14 @@ function assertControlledNativeMediaPost(posts: Pick<Post, 'providerIdentifier' 
       throw new BadRequestException('TIKTOK_POST_MEDIA_REQUIRED');
     const settings = parseTikTokPostSettings(root.settings);
     if (!settings) throw new BadRequestException('TIKTOK_VIDEO_SETTINGS_REQUIRED');
+    return;
+  }
+  if (root?.providerIdentifier === 'xiaohongshu') {
+    const settings = parseTikTokPostSettings(root.settings);
+    if (posts.length !== 1 || !settings || settings.privacy_level === 'MUTUAL_FOLLOW_FRIENDS')
+      throw new BadRequestException('XIAOHONGSHU_SETTINGS_INVALID');
+    assertXiaohongshuPost(root.title || settings.title, root.image, false, isXiaohongshuArticle(root.settings),
+      stripHtmlValidation('normal', root.content || '', true).trim());
     return;
   }
   if (root?.providerIdentifier === 'douyin') {
@@ -2778,6 +2788,10 @@ export class SendCoordinatorService {
           outcome.url !== `https://www.tiktok.com/@${handle}/${mediaKind}/${outcome.platformId}`)
         throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
     }
+    if (execution.platform === 'xiaohongshu' && outcome.status === 'confirmed' &&
+        (!isLongNativeMediaExecution(execution) || !/^[a-f0-9]{24}$/.test(outcome.platformId ?? '') ||
+          outcome.url !== `https://www.xiaohongshu.com/explore/${outcome.platformId}`))
+      throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
     if (execution.platform === 'douyin' && isLongNativeMediaExecution(execution) && outcome.status === 'confirmed') {
       const mediaPath = isLongLocalVideoExecution(execution) ? 'video' : 'note';
       if (!/^\d{18,20}$/.test(outcome.platformId ?? '') ||

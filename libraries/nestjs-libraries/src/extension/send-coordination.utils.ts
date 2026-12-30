@@ -200,6 +200,30 @@ export function localOpfsVideo(image: string | null | undefined): LocalOpfsVideo
   return item as LocalOpfsVideo;
 }
 
+export function isXiaohongshuArticle(settings?: string | null): boolean {
+  try { return JSON.parse(settings ?? '{}')?.article === true; }
+  catch { return false; }
+}
+
+export function assertXiaohongshuPost(title: unknown, image: string | null, draft = false, article = false, text = '') {
+  if (title != null && (typeof title !== 'string' || title.trim().length > 20))
+    throw new BadRequestException('XIAOHONGSHU_TITLE_INVALID');
+  const media = storedPostMedia(image);
+  if (text.length > (article ? 10000 : 1000)) throw new BadRequestException('XIAOHONGSHU_BODY_TOO_LONG');
+  if (article) {
+    if (media.length || (image != null && !/^\s*\[\s*\]\s*$/.test(image)))
+      throw new BadRequestException('XIAOHONGSHU_ARTICLE_MEDIA_UNSUPPORTED');
+    if (!draft && (typeof title !== 'string' || !title.trim() || !text.trim()))
+      throw new BadRequestException('XIAOHONGSHU_ARTICLE_CONTENT_REQUIRED');
+    return;
+  }
+  if (draft && !media.length) return;
+  const video = localOpfsVideo(image);
+  if (video ? !video.mimeType.startsWith('video/') || video.fileSize > 20 * 1024 ** 3
+      : !hasTikTokPhotoMedia(image) || media.length > 18 || media.some(item => item.fileSize > 32 * 1024 ** 2))
+    throw new BadRequestException('XIAOHONGSHU_POST_MEDIA_REQUIRED');
+}
+
 export function assertDouyinTitle(title: unknown, photo: boolean) {
   if (title != null && (typeof title !== 'string' || title.trim().length > (photo ? 20 : 30)))
     throw new BadRequestException('DOUYIN_TITLE_INVALID');
@@ -223,7 +247,7 @@ export function isLongLocalVideoExecution(execution: SendExecution): boolean {
 }
 
 export function isNativeLocalVideoExecution(execution: SendExecution): boolean {
-  if (execution.kind !== 'EXTENSION' || !['youtube', 'tiktok', 'douyin', 'x'].includes(execution.platform) || execution.action !== 'POST' ||
+  if (execution.kind !== 'EXTENSION' || !['youtube', 'tiktok', 'douyin', 'xiaohongshu', 'x'].includes(execution.platform) || execution.action !== 'POST' ||
       (execution.context as { authorizationMode?: string } | null)?.authorizationMode !== 'NATIVE_FLOW_V1' ||
       !Array.isArray(execution.payload) || execution.payload.length !== 1) return false;
   const { image } = execution.payload[0] as { image?: string };
@@ -232,10 +256,11 @@ export function isNativeLocalVideoExecution(execution: SendExecution): boolean {
 
 export function isLongNativeMediaExecution(execution: SendExecution): boolean {
   if (isLongLocalVideoExecution(execution)) return true;
-  return execution.kind === 'EXTENSION' && (execution.platform === 'tiktok' || execution.platform === 'douyin') && execution.action === 'POST' &&
+  return execution.kind === 'EXTENSION' && (execution.platform === 'tiktok' || execution.platform === 'douyin' || execution.platform === 'xiaohongshu') && execution.action === 'POST' &&
     (execution.context as { authorizationMode?: string } | null)?.authorizationMode === 'NATIVE_FLOW_V1' &&
     Array.isArray(execution.payload) && execution.payload.length === 1 &&
-    hasTikTokPhotoMedia((execution.payload[0] as { image?: string }).image);
+    (hasTikTokPhotoMedia((execution.payload[0] as { image?: string }).image) ||
+      (execution.platform === 'xiaohongshu' && isXiaohongshuArticle((execution.payload[0] as { settings?: string }).settings)));
 }
 
 export type YouTubeDraftRetry = { executionId: string; videoId: string };

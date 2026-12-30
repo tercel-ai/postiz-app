@@ -1422,3 +1422,9 @@ Older clients must use the extension flow. Existing records are unchanged.
 Existing status, allowed actions, pacing, quotas, late outcomes and retry
 admission apply. Deploy the backend first, followed by the extension and
 website. No migration or historical replay is required.
+
+## Controlled Xiaohongshu Posts
+
+The send protocol and claim use xiaohongshuMedia with NATIVE_FLOW_V1. Bind xiaohongshu.account to the Creator account. Accept one local video or 1–18 photos up to 32 MiB each, a 20-character title and SELF_ONLY or PUBLIC_TO_EVERYONE. Confirm only a 24-hex note ID and matching https://www.xiaohongshu.com/explore/<id>. Uncertain submissions retain the original execution and review policy. Deploy backend, extension, then calendar. No database migration, Reply support or quota change.
+
+Set provider settings.article to true for a single plain-text article without attachments. Sending requires a title of 1–20 characters and body of 1–10,000 characters (product limit). Absent or false retains media validation and the 1000-character caption limit. The send protocol and claim must additionally advertise xiaohongshuArticle for article admission. Reuse the native renewable occupancy and the existing Post Now, scheduling, history and retry decisions. A platform draft does not confirm publication.

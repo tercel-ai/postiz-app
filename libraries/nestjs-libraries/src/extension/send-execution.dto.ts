@@ -21,6 +21,8 @@ export class ClaimSendDto {
   @IsOptional() @IsString() @Matches(/\S/) @MaxLength(128) rootPostId?: string;
   @IsOptional() @IsIn([true]) youtubeDraftRetry?: true;
   @IsOptional() @IsIn([true]) tiktokPhotoPost?: true;
+  @IsOptional() @IsIn([true]) xiaohongshuArticle?: true;
+  @IsOptional() @IsIn([true]) xiaohongshuMedia?: true;
   @IsOptional() @IsIn([true]) douyinPhotoPost?: true;
   @IsOptional() @IsIn([true]) xLocalVideo?: true;
 }

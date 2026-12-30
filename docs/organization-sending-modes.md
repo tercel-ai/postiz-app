@@ -1133,3 +1133,9 @@ comments require the selected verified account. Autonomous comments use the
 signed-in browser account. A confirmed comment ID settles the original
 reply without a permalink. Missing evidence requires review under the
 existing retry decision. No mode or quota configuration change is required.
+
+## Controlled Xiaohongshu Posts
+
+Queued or reserved Xiaohongshu Posts block handover to Autonomous. Withdraw or finish them first. Existing in-flight work follows the standard drain and reconciliation rules. Deploy backend, extension, then calendar. No database migration, Reply support or quota change.
+
+Long articles are Controlled-only Xiaohongshu Posts. They follow the same account selection, pacing, handover and recovery rules as video and photo Posts. A media-only client cannot claim an article.

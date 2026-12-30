@@ -793,20 +793,20 @@ describe('local video account occupancy and late receipts', () => {
   const videoUrl = `https://www.youtube.com/watch?v=${videoId}`;
   const native = { action: 'POST' as const, authorizationMode: 'NATIVE_FLOW_V1' as const };
 
-  async function videoAttempt(authorized = true, platform: 'youtube' | 'tiktok' | 'douyin' = 'youtube', photos?: string[]) {
+  async function videoAttempt(authorized = true, platform: 'youtube' | 'tiktok' | 'douyin' | 'xiaohongshu' = 'youtube', photos?: string[], article = false) {
     const actor = platform === 'youtube' ? youtubeActor : {
-      platform, id: '1234567890123456789', namespace: `${platform}.user_id`, evidence: 'LIVE_PAGE_ACTOR',
+      platform, id: '1234567890123456789', namespace: platform === 'xiaohongshu' ? 'xiaohongshu.account' : `${platform}.user_id`, evidence: 'LIVE_PAGE_ACTOR',
     };
     const f = fixture();
     await f.create('root', 'EXTENSION');
-    const image = JSON.stringify(photos ? photos.map(path => ({ path })) : [{
+    const image = JSON.stringify(article ? [] : photos ? photos.map(path => ({ path })) : [{
       storageType: 'local_opfs', localAssetId: 'b5e59cb0-2914-4fd0-b091-32e9e49289a3',
       ownerNodeId: 'node', fileSize: 4096, fileName: 'video.mp4', mimeType: 'video/mp4',
     }]);
-    Object.assign(f.db.rows('post')[0], { providerIdentifier: platform, image,
+    Object.assign(f.db.rows('post')[0], { providerIdentifier: platform, image, ...(article ? { title: 'Article', content: '文'.repeat(1254) } : {}),
       settings: JSON.stringify(platform === 'youtube'
         ? { title: 'Local video', type: 'unlisted', selfDeclaredMadeForKids: 'no' }
-        : { privacy_level: 'SELF_ONLY' }) });
+        : { privacy_level: 'SELF_ONLY', ...(article ? { article: true } : {}) }) });
     Object.assign(f.db.rows('sendIntent')[0], { platform, target: { id: actor.id, idNamespace: actor.namespace, ...(photos ? { handle: 'alice' } : {}) } });
     Object.assign(f.db.rows('integration')[0], { providerIdentifier: platform, internalId: actor.id, identityNamespace: actor.namespace });
     Object.assign(f.db.rows('extensionNodeSession')[0], { platform,
@@ -814,12 +814,17 @@ describe('local video account occupancy and late receipts', () => {
     Object.assign(f.db.rows('extensionNode')[0], { registeredByUserId: 'user', capabilities: {
       [platform]: { post: true, strictAccountVerification: true },
     } });
-    if (photos) {
+    if (platform === 'xiaohongshu') {
+      expect((await f.executions.claim(auth, { ...native, requestId: 'old-client' })).items).toEqual([]);
+      if (article) expect(await f.executions.claim(auth, {
+        ...native, requestId: 'media-only', xiaohongshuMedia: true,
+      })).toMatchObject({ items: [], reason: 'XIAOHONGSHU_ARTICLE_EXTENSION_REQUIRED' });
+    } else if (photos) {
       const previousClient = await f.executions.claim(auth, { ...native, requestId: 'old-photo-client' });
       expect(previousClient).toMatchObject({ items: [], reason: `${platform.toUpperCase()}_PHOTO_EXTENSION_REQUIRED` });
     }
     const [original] = (await f.executions.claim(auth, {
-      ...native, requestId: 'original', ...(photos ? platform === 'douyin' ? { douyinPhotoPost: true } : { tiktokPhotoPost: true } : {}),
+      ...native, requestId: 'original', ...(platform === 'xiaohongshu' ? { xiaohongshuMedia: true, xiaohongshuArticle: true } : photos ? platform === 'douyin' ? { douyinPhotoPost: true } : { tiktokPhotoPost: true } : {}),
     })).items;
     let permit: Awaited<ReturnType<typeof f.executions.start>> | undefined;
     if (authorized) {
@@ -828,6 +833,21 @@ describe('local video account occupancy and late receipts', () => {
     }
     return { ...f, original, permit, scope: { executionId: original.executionId, videoId } };
   }
+
+  it.each(['video', 'image', 'article'])('requires a capable node and a matching Xiaohongshu %s receipt', async kind => {
+    const f = await videoAttempt(true, 'xiaohongshu', kind === 'image' ? ['https://cdn.example/a.jpg'] : undefined, kind === 'article');
+    const { executionId, leaseToken } = f.original;
+    expect(f.permit?.occupancyLeaseExpiresAt).toBeTruthy();
+    const platformId = 'abcdef123456789012345678';
+    const result = { eventId: 'native', status: 'confirmed' as const, platformId };
+    await expect(f.executions.outcome(auth, executionId, 0, leaseToken, {
+      ...result, url: 'https://www.xiaohongshu.com/explore/another',
+    })).rejects.toThrow('PLATFORM_RESULT_REQUIRED');
+    await f.executions.outcome(auth, executionId, 0, leaseToken, {
+      ...result, url: 'https://www.xiaohongshu.com/explore/' + platformId,
+    });
+    expect(f.db.rows('sendIntent')[0].status).toBe('SUCCEEDED');
+  });
 
   it.each([
     { code: 'DOUYIN_POST_ROW_UNVERIFIED', blocked: false },

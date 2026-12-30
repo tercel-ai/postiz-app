@@ -9,9 +9,9 @@ import type { NodeAuthentication } from './send-execution.service';
 import { controlledAccountSelectionBlockIn, effectiveSendBindingIn, requireControlledAccountSelectionIn } from './send-binding.service';
 import { canonicalControlledPlatform } from './controlled-platforms';
 import { hashSecret } from './extension-node.protocol';
-import { hasLocalOpfsMedia, hasTikTokPhotoMedia, localOpfsVideo, readYouTubeDraftRetry, sendHash, sendLease, sendTransaction } from './send-coordination.utils';
+import { isXiaohongshuArticle, hasLocalOpfsMedia, hasTikTokPhotoMedia, localOpfsVideo, readYouTubeDraftRetry, sendHash, sendLease, sendTransaction } from './send-coordination.utils';
 
-type Claim = { requestId: string; action: 'POST' | 'REPLY'; rootPostId?: string; authorizationMode?: 'NATIVE_FLOW_V1'; youtubeDraftRetry?: true; tiktokPhotoPost?: true; douyinPhotoPost?: true; xLocalVideo?: true };
+type Claim = { requestId: string; action: 'POST' | 'REPLY'; rootPostId?: string; authorizationMode?: 'NATIVE_FLOW_V1'; youtubeDraftRetry?: true; tiktokPhotoPost?: true; douyinPhotoPost?: true; xiaohongshuMedia?: true; xiaohongshuArticle?: true; xLocalVideo?: true };
 type Position = { publishDate: Date; id: string };
 const PAGE_SIZE = 25;
 const SCAN_LIMIT = 100;
@@ -221,11 +221,17 @@ export async function claimControlledSend<T>(
               return null;
             }
           }
-          if ((post.providerIdentifier === 'youtube' || post.providerIdentifier === 'tiktok' || post.providerIdentifier === 'douyin') && body.action === 'POST') {
+          if (post.providerIdentifier === 'xiaohongshu' && (body.action !== 'POST' || !body.xiaohongshuMedia)) return null;
+          if ((post.providerIdentifier === 'xiaohongshu' || post.providerIdentifier === 'youtube' || post.providerIdentifier === 'tiktok' || post.providerIdentifier === 'douyin') && body.action === 'POST') {
             const video = localOpfsVideo(post.image);
             if (body.authorizationMode !== 'NATIVE_FLOW_V1') return null;
-            if (!video) {
-              if ((post.providerIdentifier !== 'tiktok' && post.providerIdentifier !== 'douyin') || !hasTikTokPhotoMedia(post.image)) return null;
+            if (post.providerIdentifier === 'xiaohongshu' && isXiaohongshuArticle(post.settings)) {
+              if (body.xiaohongshuArticle !== true) {
+                reason = 'XIAOHONGSHU_ARTICLE_EXTENSION_REQUIRED';
+                return null;
+              }
+            } else if (!video) {
+              if ((post.providerIdentifier !== 'tiktok' && post.providerIdentifier !== 'douyin' && post.providerIdentifier !== 'xiaohongshu') || !hasTikTokPhotoMedia(post.image)) return null;
               if (post.providerIdentifier === 'tiktok' && body.tiktokPhotoPost !== true) {
                 reason = 'TIKTOK_PHOTO_EXTENSION_REQUIRED';
                 return null;

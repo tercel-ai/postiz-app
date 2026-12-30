@@ -1,4 +1,4 @@
-import { assertDouyinTitle } from '../send-coordination.utils';
+import { assertDouyinTitle, assertXiaohongshuPost } from '../send-coordination.utils';
 import { describe, expect, it, vi } from 'vitest';
 import { assertLocalVideosAvailableIn } from '../local-video-release';
 import { SendExecutionService } from '../send-execution.service';
@@ -39,7 +39,7 @@ describe('local video release', () => {
     }));
     expect(tx.sendExecution.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ organizationId: auth.org, extensionNodeId: { in: ['node-row', 'same-installation-other-user'] },
-        platform: { in: ['youtube', 'tiktok', 'douyin', 'x'] },
+        platform: { in: ['youtube', 'tiktok', 'douyin', 'xiaohongshu', 'x'] },
         OR: expect.arrayContaining([{ segments: { some: { status: { in: ['AUTHORIZED', 'UNKNOWN'] } } } }]) }),
     }));
     expect(receipt.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({
@@ -116,7 +116,7 @@ it('reads exact YouTube and TikTok Post references for an authenticated browser 
   await expect(service.localVideoPosts(auth, active.toUpperCase())).resolves.toEqual({ released: true, posts: [post, draft] });
   expect(nodes.authenticateIn).toHaveBeenCalledWith(tx, auth.org, auth.user, auth.nodeId, auth.token);
   expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
-    where: expect.objectContaining({ organizationId: auth.org, providerIdentifier: { in: ['youtube', 'tiktok', 'douyin', 'x'] }, deletedAt: null, parentPostId: null }),
+    where: expect.objectContaining({ organizationId: auth.org, providerIdentifier: { in: ['youtube', 'tiktok', 'douyin', 'xiaohongshu', 'x'] }, deletedAt: null, parentPostId: null }),
   }));
   expect(release.findFirst).toHaveBeenCalledWith(expect.objectContaining({
     where: { organizationId: auth.org, operation: 'local-video-release:browser', requestId: active },
@@ -135,4 +135,21 @@ it('allows optional Douyin titles and rejects overlong titles without clipping',
       expect(() => assertDouyinTitle(value, photo)).not.toThrow();
     expect(() => assertDouyinTitle('a'.repeat(limit + 1), photo)).toThrow('DOUYIN_TITLE_INVALID');
   }
+});
+
+it('accepts a single local Xiaohongshu video or at most 18 supported photos', () => {
+  const photos = (n: number, fileSize = 32 * 1024 ** 2) => JSON.stringify(Array(n).fill({ path: 'a.png', fileSize }));
+  expect(() => assertXiaohongshuPost('', reference(active))).not.toThrow();
+  expect(() => assertXiaohongshuPost('x'.repeat(20), photos(18))).not.toThrow();
+  expect(() => assertXiaohongshuPost('x'.repeat(21), photos(1))).toThrow('XIAOHONGSHU_TITLE_INVALID');
+  for (const image of [photos(0), photos(19), photos(1, 32 * 1024 ** 2 + 1), JSON.stringify([{ path: 'a.gif' }])])
+    expect(() => assertXiaohongshuPost('', image)).toThrow('XIAOHONGSHU_POST_MEDIA_REQUIRED');
+});
+
+it('keeps article intent explicit and rejects mixed or incomplete articles', () => {
+  expect(() => assertXiaohongshuPost('Title', '[]', false, true, '文'.repeat(10000))).not.toThrow();
+  expect(() => assertXiaohongshuPost('Title', '[]', false, true, '文'.repeat(10001))).toThrow('XIAOHONGSHU_BODY_TOO_LONG');
+  expect(() => assertXiaohongshuPost('Title', '[]', false, true, ' ')).toThrow('XIAOHONGSHU_ARTICLE_CONTENT_REQUIRED');
+  expect(() => assertXiaohongshuPost('Title', reference(active), false, true, 'body')).toThrow('XIAOHONGSHU_ARTICLE_MEDIA_UNSUPPORTED');
+  expect(() => assertXiaohongshuPost('Title', '[]')).toThrow('XIAOHONGSHU_POST_MEDIA_REQUIRED');
 });
