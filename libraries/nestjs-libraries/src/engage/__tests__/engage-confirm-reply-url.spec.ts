@@ -62,6 +62,18 @@ describe('EngageService.confirmManualReply — URL verification gating', () => {
     expect(release).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, 'https://www.douyin.com/video/7716527102622846216'])(
+    'rejects a Douyin manual confirmation and restores the claimed project (%s)', async replyUrl => {
+      claim.mockResolvedValue({ opp: { platform: 'douyin' }, priorStatus: 'NEW',
+        opportunityId: 'opp-1', projectId: 'project-1' });
+      await expect(service.confirmManualReply(org, undefined, 'state-1', body({ replyUrl })))
+        .rejects.toThrow('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
+      expect(release).toHaveBeenCalledWith(org.id, 'opp-1', 'NEW', 'project-1');
+      expect(createReddit).not.toHaveBeenCalled();
+      expect(createSentReply).not.toHaveBeenCalled();
+    }
+  );
+
   it('records a YouTube manual reply with a native comment link', async () => {
     const replyUrl = 'https://www.youtube.com/watch?v=abcdefghijk&lc=comment';
     claim.mockResolvedValue({ opp: { platform: 'youtube', externalPostId: 'abcdefghijk' }, priorStatus: 'NEW' });

@@ -50,6 +50,7 @@ export interface ScanFreshnessHours {
   toutiao: number;
   youtube: number;
   tiktok: number;
+  douyin: number;
 }
 export const DEFAULT_SCAN_FRESHNESS_HOURS: ScanFreshnessHours = {
   x: 24,
@@ -62,6 +63,7 @@ export const DEFAULT_SCAN_FRESHNESS_HOURS: ScanFreshnessHours = {
   toutiao: 24,
   youtube: 168,
   tiktok: 168,
+  douyin: 168,
 };
 
 // Per-call page size for X keyword scans (X `max_results`). Resolution order:
@@ -138,6 +140,7 @@ export const DEFAULT_OPPORTUNITY_TTL_DAYS_BY_PLATFORM: OpportunityTtlDays = {
   toutiao: 14,
   youtube: 14,
   tiktok: 14,
+  douyin: 14,
 };
 
 /**
@@ -238,7 +241,8 @@ export type ScanPlatform =
   | 'quora'
   | 'toutiao'
   | 'youtube'
-  | 'tiktok';
+  | 'tiktok'
+  | 'douyin';
 export type ScanPhase = 'initial' | 'incremental';
 export type ScanPath = 'workflow' | 'extension';
 
@@ -269,6 +273,7 @@ export const SCANNABLE_PLATFORMS: readonly ScanPlatform[] = [
   'toutiao',
   'youtube',
   'tiktok',
+  'douyin',
 ];
 
 /**
@@ -300,6 +305,7 @@ export const PLATFORM_HOSTS: Record<ScanPlatform, readonly string[]> = {
   toutiao: ['toutiao.com'],
   youtube: ['youtube.com', 'youtu.be'],
   tiktok: ['tiktok.com'],
+  douyin: ['douyin.com'],
 };
 
 /**
@@ -436,6 +442,10 @@ export const DEFAULT_SCAN_PACING: EngageScanPacing = {
       initial: { maxPages: 1, pageSize: 20, pageDelayMs: 1500, jitterMs: 600 },
       incremental: { maxPages: 1, pageSize: 20, pageDelayMs: 1500, jitterMs: 600 },
     },
+    douyin: {
+      initial: { maxPages: 1, pageSize: 20, pageDelayMs: 8000, jitterMs: 60000 },
+      incremental: { maxPages: 1, pageSize: 20, pageDelayMs: 8000, jitterMs: 60000 },
+    },
     tiktok: {
       initial: { maxPages: 1, pageSize: 20, pageDelayMs: 8000, jitterMs: 60000 },
       incremental: { maxPages: 1, pageSize: 20, pageDelayMs: 8000, jitterMs: 60000 },
@@ -484,6 +494,10 @@ export const DEFAULT_SCAN_PACING: EngageScanPacing = {
     youtube: {
       initial: { maxPages: 1, pageSize: 20, pageDelayMs: 1500, jitterMs: 600 },
       incremental: { maxPages: 1, pageSize: 20, pageDelayMs: 1500, jitterMs: 600 },
+    },
+    douyin: {
+      initial: { maxPages: 1, pageSize: 20, pageDelayMs: 8000, jitterMs: 60000 },
+      incremental: { maxPages: 1, pageSize: 20, pageDelayMs: 8000, jitterMs: 60000 },
     },
     tiktok: {
       initial: { maxPages: 1, pageSize: 20, pageDelayMs: 8000, jitterMs: 60000 },

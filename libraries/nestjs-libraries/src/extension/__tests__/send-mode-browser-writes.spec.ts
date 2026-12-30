@@ -82,6 +82,14 @@ describe('durable browser write admission', () => {
         .resolves.toMatchObject({ admitted: true });
     });
 
+  it('rejects old Douyin reply writers before recording an autonomous effect', async () => {
+    const { service, db } = setup();
+    await expect(service.beginBrowserWrite('org', 'user', {
+      ...begin, platform: 'douyin', sentReplyId: 'douyin-reply',
+    })).rejects.toThrow('DOUYIN_REPLY_EXTENSION_UPGRADE_REQUIRED');
+    expect(db.rows('sendMutationReceipt')).toHaveLength(0);
+  });
+
   it('rejects old YouTube reply writers before recording an autonomous effect', async () => {
     const { service, db } = setup();
     await expect(service.beginBrowserWrite('org', 'user', {

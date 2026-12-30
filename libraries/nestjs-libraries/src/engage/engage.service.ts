@@ -1753,8 +1753,8 @@ export class EngageService implements OnApplicationBootstrap {
     const targetPlatform = normalizeEngagePlatform(
       dto.targetPlatform ?? opportunity.platform
     );
-    if (targetPlatform === 'youtube' || targetPlatform === 'tiktok') {
-      const label = targetPlatform === 'youtube' ? 'YouTube' : 'TikTok';
+    if (targetPlatform === 'youtube' || targetPlatform === 'tiktok' || targetPlatform === 'douyin') {
+      const label = { douyin: 'Douyin', youtube: 'YouTube', tiktok: 'TikTok' }[targetPlatform];
       throw new BadRequestException({
         code: 'reference_post_target_required',
         message: `Choose a text-post platform for this ${label} reference.`,
@@ -2693,6 +2693,8 @@ export class EngageService implements OnApplicationBootstrap {
       await this._validateReplyUrl(ctx.platform, url, ctx.externalPostId);
     }
 
+    if (ctx.platform === 'douyin' && (url || !browserWriteId))
+      throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
     const requiresCommentReceipt = ctx.platform === 'youtube' || ctx.platform === 'tiktok';
     const commentId = requiresCommentReceipt && url
       ? new URL(url).searchParams.get(ctx.platform === 'tiktok' ? 'comment' : 'lc')
@@ -2705,7 +2707,8 @@ export class EngageService implements OnApplicationBootstrap {
       if (!userId || (browserWriteId !== undefined && (typeof browserWriteId !== 'string' || !/^\S{1,128}$/.test(browserWriteId))))
         throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
       const receipt = await this._sendModes?.getConfirmedBrowserReply(org.id, userId, browserWriteId, ctx.postId, ctx.platform, url);
-      if (!receipt || (commentId && receipt.releaseId !== commentId))
+      if (!receipt || (commentId && receipt.releaseId !== commentId) ||
+          (ctx.platform === 'douyin' && (!/^[1-9]\d{17,19}$/.test(receipt.releaseId ?? '') || receipt.releaseId === ctx.externalPostId)))
         throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
       releaseId = receipt.releaseId;
     }
@@ -2890,6 +2893,7 @@ export class EngageService implements OnApplicationBootstrap {
     url: string,
     externalPostId?: string | null
   ): Promise<void> {
+    if (platform === 'douyin') throw new BadRequestException('DOUYIN_REPLY_PERMALINK_UNVERIFIED');
     if (platform === 'toutiao') {
       throw new BadRequestException('TOUTIAO_REPLY_PERMALINK_UNVERIFIED');
     }
@@ -4169,6 +4173,8 @@ export class EngageService implements OnApplicationBootstrap {
       // backfill path: validate format. When omitted, skip the check entirely
       // ("I'll add the link later"). A failure here is caught below and releases
       // the claim, so the opportunity isn't stuck in REPLIED.
+      if (opp.platform === 'douyin')
+        throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
       if (opp.platform === 'youtube' && !body.replyUrl?.trim())
         throw new BadRequestException('A YouTube comment link is required to confirm publication.');
       if (body.replyUrl) {
@@ -4203,9 +4209,9 @@ export class EngageService implements OnApplicationBootstrap {
     } catch (err) {
       await this._engageRepository.releaseOpportunityClaim(
         org.id,
-        opportunityId,
+        resolvedOpportunityId,
         priorStatus,
-        body.projectId
+        resolvedProjectId
       );
       throw err;
     }

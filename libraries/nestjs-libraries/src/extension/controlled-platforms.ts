@@ -1,11 +1,9 @@
 export const canonicalControlledPlatform = (platform: string) => platform === 'linkedin-page' ? 'linkedin' : platform;
 
 export const CONTROLLED_REPLY_PLATFORMS = [
-  'x', 'reddit', 'linkedin', 'medium', 'quora', 'hackernews', 'devto', 'toutiao', 'youtube', 'tiktok',
+  'x', 'reddit', 'linkedin', 'medium', 'quora', 'hackernews', 'devto', 'toutiao', 'youtube', 'tiktok', 'douyin',
 ] as const;
-export const CONTROLLED_SEND_PLATFORMS = [
-  ...CONTROLLED_REPLY_PLATFORMS, 'douyin',
-] as const;
+export const CONTROLLED_SEND_PLATFORMS = CONTROLLED_REPLY_PLATFORMS;
 
 export function controlledReplySettings(platform: string, id: string, url?: string) {
   platform = canonicalControlledPlatform(platform);
@@ -23,6 +21,10 @@ export function hasControlledReplyTarget(platform: string, settings: Record<stri
   if (!(CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(platform) || typeof settings.replyUrl !== 'string') return false;
   try {
     const url = new URL(settings.replyUrl);
+    if (platform === 'douyin') {
+      const id = /^https:\/\/www\.douyin\.com\/(?:video|note)\/([1-9]\d{17,19})$/.exec(settings.replyUrl)?.[1];
+      return !!id && settings.replyToId === id;
+    }
     if (platform === 'tiktok') {
       const id = /^\/@[a-z\d_.]{1,24}\/video\/(\d{18,20})\/?$/i.exec(url.pathname)?.[1];
       return url.origin === 'https://www.tiktok.com' && !url.username && !url.password &&

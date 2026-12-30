@@ -153,6 +153,14 @@ export function buildRedditChannelKeywordQuery(
 // Scan TARGETS are gated by this same list. Which SCOPE a target has is not a
 // list at all: `scanTypeFor(platform)` decides (reddit → channel
 // /r/<sub>/new.json, everything else → a per-author feed).
+type ScanOptions = {
+  force?: boolean;
+  selectedUnits?: ScanUnitSelector[];
+  youtubeSearch?: boolean;
+  tiktokSearch?: boolean;
+  douyinSearch?: boolean;
+};
+
 const SCANNABLE_SCAN_TASK_PLATFORMS: readonly ScanTaskPlatform[] =
   SCANNABLE_PLATFORMS as readonly ScanTaskPlatform[];
 const ENV_SCAN_PLATFORMS: ScanTaskPlatform[] = (
@@ -405,7 +413,7 @@ export class EngageScanTasksService {
   /** Complete (if any) + claim next batch. Bootstrap = call with no `completed`. */
   async sync(
     orgId: string,
-    body: { completed?: CompletedUnitInput; want?: number; force?: boolean; selectedUnits?: ScanUnitSelector[]; youtubeSearch?: boolean; tiktokSearch?: boolean }
+    body: ScanOptions & { completed?: CompletedUnitInput; want?: number }
   ): Promise<{ accepted: number; reason?: string; nextTasks: EngageScanTask[] }> {
     let accepted = 0;
     // Why nothing was stored, when nothing was. `accepted: 0` alone has at
@@ -429,6 +437,7 @@ export class EngageScanTasksService {
       selectedUnits: body.selectedUnits,
       youtubeSearch: body.youtubeSearch,
       tiktokSearch: body.tiktokSearch,
+      douyinSearch: body.douyinSearch,
     });
     // Nothing left to hand out → drop the fast-lane hint so the extension's
     // 1-min probe stops asking for this expensive endpoint until new work is
@@ -549,7 +558,7 @@ export class EngageScanTasksService {
   private async claimNext(
     orgId: string,
     want: number,
-    opts: { force?: boolean; selectedUnits?: ScanUnitSelector[]; youtubeSearch?: boolean; tiktokSearch?: boolean } = {}
+    opts: ScanOptions = {}
   ): Promise<EngageScanTask[]> {
     // The extension can complete the last unit without taking another lease.
     if (opts.selectedUnits?.length === 0) return [];
@@ -567,7 +576,8 @@ export class EngageScanTasksService {
     const pacing = await this._config.getPacing();
     const platforms = (await this._resolveScanPlatforms()).filter(
       platform => (platform !== 'youtube' || opts.youtubeSearch === true) &&
-        (platform !== 'tiktok' || opts.tiktokSearch === true)
+        (platform !== 'tiktok' || opts.tiktokSearch === true) &&
+        (platform !== 'douyin' || opts.douyinSearch === true)
     );
     const selectedUnitSet = Array.isArray(opts.selectedUnits)
       ? new Set(opts.selectedUnits.map((u) => this._selectorKey(u)))
@@ -716,7 +726,7 @@ export class EngageScanTasksService {
       // the raw column against `supported` would classify a legacy `"Reddit"`
       // row as a channel here and as an author target in every SQL filter.
       const platform = normalizePlatform(t.platform) as ScanTaskPlatform;
-      if (platform === 'toutiao' || platform === 'youtube' || platform === 'tiktok') continue;
+      if (platform === 'toutiao' || platform === 'youtube' || platform === 'tiktok' || platform === 'douyin') continue;
       if (!supported.has(platform)) {
         this.logger.debug(
           `[scan-units] skipping ${t.platform}:${t.key} — platform not in the resolved allowlist`

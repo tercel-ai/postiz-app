@@ -849,6 +849,15 @@ it('returns the longest matching cooldown as a retryable wait across LinkedIn pl
  await expect(assertAutonomousAccountIn(db,'org',{platform:'x'})).resolves.toBeUndefined();
 });
 
+it('hands off queued Douyin replies under the ordinary browser rules', async () => {
+  const { db, create, modes, reverse } = setup();
+  await create('root', 'EXTENSION');
+  Object.assign(db.rows('post')[0], { providerIdentifier: 'douyin', source: 'engage' });
+  Object.assign(db.rows('sendIntent')[0], { platform: 'douyin', action: 'REPLY' });
+  await reverse();
+  expect(await modes.get('org', 'user')).toMatchObject({ mode: 'AUTONOMOUS' });
+});
+
 it('keeps queued Douyin photos and their original intent in Controlled mode', async () => {
   const { db, create, modes, reverse } = setup();
   await create('root', 'EXTENSION');

@@ -98,6 +98,10 @@ export class BeginBrowserWriteDto extends BrowserWriteOwnerDto {
   @IsBoolean()
   tiktokReply?: boolean;
 
+  @IsOptional()
+  @IsBoolean()
+  douyinReply?: boolean;
+
   @IsString()
   @Matches(/\S/)
   @MaxLength(128)

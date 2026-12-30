@@ -2784,6 +2784,14 @@ export class SendCoordinatorService {
           outcome.url !== `https://www.douyin.com/${mediaPath}/${outcome.platformId}`)
         throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
     }
+    if (execution.platform === 'douyin' && execution.action === 'REPLY' && outcome.status === 'confirmed') {
+      const manifest = execution.payload as Array<{ settings?: string }>;
+      let settings: Record<string, unknown> = {};
+      try { settings = JSON.parse(manifest[0]?.settings ?? '{}') ?? {}; } catch { /* Reject an unreadable target below. */ }
+      if (!hasControlledReplyTarget('douyin', settings) || !/^[1-9]\d{17,19}$/.test(outcome.platformId ?? '') ||
+          outcome.platformId === settings.replyToId || outcome.url)
+        throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
+    }
     if (execution.platform === 'tiktok' && execution.action === 'REPLY' && outcome.status === 'confirmed') {
       const manifest = execution.payload as Array<{ settings?: string }>;
       let settings: Record<string, unknown> = {};

@@ -132,6 +132,7 @@ export function scorePost(
         return computeTextHeatScore(post);
       case 'youtube':
       case 'tiktok':
+      case 'douyin':
         return computeVideoHeatScore(post);
       case 'linkedin':
       case 'linkedin-page':

@@ -20,6 +20,15 @@ describe('controlled platform coverage', () => {
     expect(hasControlledReplyTarget('toutiao', { replyUrl: 'https://www.toutiao.com/w/1/' })).toBe(true);
     expect(hasControlledReplyTarget('toutiao', { replyUrl: 'https://www.toutiao.com/article/1/' })).toBe(false);
   });
+  it.each(['video', 'note'])('binds a Douyin %s to its original work ID', kind => {
+    const replyToId = '7716527102622846216';
+    const replyUrl = 'https://www.douyin.com/' + kind + '/' + replyToId;
+    expect(hasControlledReplyTarget('douyin', { replyToId, replyUrl })).toBe(true);
+    expect(hasControlledReplyTarget('douyin', { replyToId: '7716527102622846217', replyUrl })).toBe(false);
+    expect(hasControlledReplyTarget('douyin', { replyToId, replyUrl: replyUrl + '?comment=1' })).toBe(false);
+    expect(hasControlledReplyTarget('douyin', { replyToId, replyUrl: replyUrl.replace('www.', 'creator.') })).toBe(false);
+  });
+
   it('only accepts a YouTube watch target for the opportunity video ID', () => {
     const id = '5tigibIvyFo';
     const replyUrl = `https://www.youtube.com/watch?v=${id}`;

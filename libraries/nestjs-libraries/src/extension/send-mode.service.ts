@@ -2032,6 +2032,8 @@ export class SendModeService {
     const platform = this.browserPlatform(body.platform);
     if (!/^[a-z][a-z0-9-]{0,63}$/.test(platform))
       throw new BadRequestException('INVALID_BROWSER_WRITE');
+    if (platform === 'douyin' && body.sentReplyId && body.douyinReply !== true)
+      throw new ConflictException('DOUYIN_REPLY_EXTENSION_UPGRADE_REQUIRED');
     if (platform === 'tiktok' && body.sentReplyId && body.tiktokReply !== true)
       throw new ConflictException('TIKTOK_REPLY_EXTENSION_UPGRADE_REQUIRED');
     if (platform === 'youtube' && body.sentReplyId && body.youtubeReply !== true)
@@ -2399,6 +2401,9 @@ export class SendModeService {
       const current = this.effectResult(row.result);
       if (current.source !== 'BROWSER' || current.browserUserId !== userId)
         throw new ForbiddenException('BROWSER_WRITE_OWNER_REQUIRED');
+      if (current.platform === 'douyin' && current.action === 'COMMENT' && body.status === 'CONFIRMED' &&
+          (body.url || !/^[1-9]\d{17,19}$/.test(body.commentId ?? '')))
+        throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
       if (body.commentId !== undefined && current.action !== 'COMMENT')
         throw new BadRequestException('INVALID_BROWSER_WRITE_OUTCOME');
       if (current.actor && body.actor && sendHash(current.actor) !== sendHash(body.actor))

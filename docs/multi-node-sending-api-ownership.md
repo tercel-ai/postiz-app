@@ -1396,3 +1396,29 @@ Controlled Post creation and editing accept a single Douyin post carrying either
 Douyin title validation also runs when creating a draft or editing, and on enqueue. A blank or one-character title is valid. Reject overlong titles with `DOUYIN_TITLE_INVALID`. A verified pre-publish stop uses the existing stop endpoint, server-time estimate, permit hash, journal digest and current fence. Only an acknowledged pre-dispatch stop may settle as NOT_SUBMITTED.
 
 For UNKNOWN outcomes, a saved URL, platform ID or `DOUYIN_RECEIPT_AMBIGUOUS` evidence requires publication review. `DOUYIN_POST_ROW_UNVERIFIED` alone is insufficient evidence, including on existing records. Both retry preview and mutation apply the same saved-evidence rule. Duplicate-risk consent does not override a clue. Otherwise, owner confirmation, pacing, account and execution checks still apply. No automatic replay, database migration or change to Reply admission. Upgrade all backend replicas before enabling updated clients so ambiguity is recognized by every retry endpoint.
+
+## Douyin keyword scans and replies
+
+When the catalog allows Douyin, `POST /engage/scan-tasks/ingest?douyinSearch=true`
+can claim Douyin keyword units. Existing clients omit the flag. The extension
+uses the normal lease, quota and completion checks. The first page uses
+video scoring, a default 168-hour freshness window and a 14-day opportunity
+TTL. Account and channel discovery and managed automatic replies are excluded.
+
+`POST /sending/intents/reply` uses the saved opportunity's exact Douyin video
+or note URL and ID. The node must advertise verified Reply capability.
+A confirmed outcome requires a distinct comment ID in `platformId` and no
+permalink. Autonomous browser admission requires `douyinReply: true` for
+a saved reply. Its `CONFIRMED` outcome supplies `commentId`. The original
+`browserWriteId` on `PATCH /engage/sent/:id/publish-reply` must identify that
+confirmed write. Both routes store the comment ID in `Post.releaseId`.
+Published and settled filters include these receipts. Awaiting link and
+manual counts exclude them. The original work URL remains the target.
+For Douyin, `POST /engage/opportunities/:id/manual-reply` returns 400
+`CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED` with or without a link. The
+server restores the claimed project state without creating a publication.
+Older clients must use the extension flow. Existing records are unchanged.
+
+Existing status, allowed actions, pacing, quotas, late outcomes and retry
+admission apply. Deploy the backend first, followed by the extension and
+website. No migration or historical replay is required.

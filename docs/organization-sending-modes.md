@@ -1118,3 +1118,18 @@ Controlled X local video starts can request up to two hours within the current p
 ## Douyin queue handover
 
 Douyin Posts use Controlled browser publishing only. A switch to AUTONOMOUS with a queued or reserved Douyin intent or an unbound queued Controlled Douyin post fails transactionally with `DOUYIN_QUEUE_REQUIRES_CONTROLLED`. Local videos may return the existing `LOCAL_VIDEO_QUEUE_REQUIRES_CONTROLLED`. Finish or withdraw queued work first. The organization revision, account assignment and original intent stay intact. Existing in-flight submissions use the normal Controlled drain and reconciliation rules.
+
+### Douyin Engage replies during handover
+
+Controlled clients check the public account against the selected account
+before preflight and again at submission. Autonomous clients use the current
+browser account. Neither mode accepts a manual Douyin publication assertion
+in place of its browser receipt.
+
+The Douyin queue restriction above applies to Posts. An unstarted browser
+Reply follows the existing handover to the current session. An authorized
+or uncertain Reply retains its original execution and evidence. Controlled
+comments require the selected verified account. Autonomous comments use the
+signed-in browser account. A confirmed comment ID settles the original
+reply without a permalink. Missing evidence requires review under the
+existing retry decision. No mode or quota configuration change is required.

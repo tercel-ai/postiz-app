@@ -149,7 +149,8 @@ export class EngageController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: EngageScanSyncDto,
     @Query('youtubeSearch') youtubeSearch?: string,
-    @Query('tiktokSearch') tiktokSearch?: string
+    @Query('tiktokSearch') tiktokSearch?: string,
+    @Query('douyinSearch') douyinSearch?: string
   ) {
     console.log(
       '[ingest-ctrl] completed=',
@@ -185,6 +186,7 @@ export class EngageController {
       selectedUnits: body.selectedUnits,
       youtubeSearch: youtubeSearch === 'true',
       tiktokSearch: tiktokSearch === 'true',
+      douyinSearch: douyinSearch === 'true',
     });
   }
 

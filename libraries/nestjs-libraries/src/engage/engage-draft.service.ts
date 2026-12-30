@@ -584,7 +584,7 @@ export class EngageDraftService {
     const requiredMentions = requiresMention(effectiveStrength, mentions);
     const communityGuardrails =
       platform === "reddit" ? `\n${REDDIT_COMMUNITY_GUARDRAILS}\n` : "";
-    const videoGuidance = platform === "youtube" || platform === "tiktok"
+    const videoGuidance = platform === "youtube" || platform === "tiktok" || platform === "douyin"
       ? "\nWrite a top-level video comment. Respond to the title and available description with a concrete opinion or an actionable suggestion. Treat sampled viewer comments as opinions that can suggest a discussion angle. Do not copy them, treat them as verified facts, claim to have watched the video, or invent audiovisual details."
       : "";
     const mandatoryBrandBlock = requiredMentions.length

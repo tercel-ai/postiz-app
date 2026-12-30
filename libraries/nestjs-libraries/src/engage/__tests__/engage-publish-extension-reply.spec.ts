@@ -63,6 +63,7 @@ describe('publishExtensionReply — commit on confirmed extension success', () =
 
   it.each([
     ['toutiao', '7709401464397447974', undefined],
+    ['douyin', '7709401464397447974', undefined],
     ['hackernews', '123', 'https://news.ycombinator.com/item?id=123'],
     ['reddit', 't1_def', 'https://www.reddit.com/r/test/comments/abc/topic/def/'],
   ])('persists the original verified %s reply ID through the shared callback', async (platform, releaseId, url) => {
@@ -75,6 +76,14 @@ describe('publishExtensionReply — commit on confirmed extension success', () =
     expect(updateReplyUrl).toHaveBeenCalledWith('org-1', 'r1', url ?? null, undefined, {
       markPublished: true, releaseId,
     });
+  });
+
+  it.each([undefined, 'wrong-id', '7716527102622846216'])('rejects a missing or invalid Douyin receipt (%s)', async releaseId => {
+    const { service, updateReplyUrl } = build({ ...draftCtx, platform: 'douyin', externalPostId: '7716527102622846216' });
+    Object.assign(service, { _sendModes: { getConfirmedBrowserReply: vi.fn().mockResolvedValue({ releaseId }) } });
+    await expect(service.publishExtensionReply(org, 'u1', 'r1', undefined, undefined, 'write'))
+      .rejects.toThrow('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
+    expect(updateReplyUrl).not.toHaveBeenCalled();
   });
 
   it.each([undefined, 'wrong-id'])('rejects YouTube callback without matching receipt (%s)', async (releaseId) => {

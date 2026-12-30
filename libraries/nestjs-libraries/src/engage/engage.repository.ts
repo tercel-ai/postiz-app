@@ -5107,19 +5107,25 @@ export class EngageRepository {
     // out of the actionable feed and can no longer be turned into a real reply).
     let opportunityWhere: Prisma.EngageOpportunityWhereInput | undefined;
 
+    // The verified comment ID is the publication evidence for Douyin.
+    const douyinReceipt: Prisma.PostWhereInput = { providerIdentifier: 'douyin', releaseId: { not: null } };
+    const published: Prisma.PostWhereInput[] = [
+      { state: 'PUBLISHED', releaseURL: { not: null } },
+      { state: 'PUBLISHED', ...douyinReceipt },
+    ];
     if (dto.status === 'published') {
-      postWhere.state = 'PUBLISHED';
-      postWhere.releaseURL = { not: null };
+      postWhere.OR = published;
     } else if (dto.status === 'scheduled') postWhere.state = 'QUEUE';
     else if (dto.status === 'error') postWhere.state = 'ERROR';
     else if (dto.status === 'draft') postWhere.state = 'DRAFT';
     else if (dto.status === 'manual') {
       postWhere.state = 'PUBLISHED';
       postWhere.releaseURL = null;
+      postWhere.NOT = douyinReceipt;
     } else if (dto.status === 'awaiting') {
       // "Awaiting review": has content but not yet live and a person can still
       // act on it — a saved working DRAFT (generated/typed but never sent) or a
-      // manual link-pending publish (PUBLISHED with no releaseURL). A failed
+      // manual link-pending publish without a permalink or a Douyin receipt. A failed
       // publish (ERROR) is deliberately NOT here: reviewing it cannot turn it
       // into a live reply, and it has its own `error` filter. This is the ONLY
       // filter that surfaces DRAFT working-copies; the OR ANDs with
@@ -5127,7 +5133,7 @@ export class EngageRepository {
       // GET /engage/awaiting-review endpoint.)
       postWhere.OR = [
         { state: 'DRAFT' },
-        { state: 'PUBLISHED', releaseURL: null },
+        { state: 'PUBLISHED', releaseURL: null, NOT: douyinReceipt },
       ];
     } else if (dto.status === 'awaiting-draft') {
       // Awaiting-review tab "Drafts": a saved working DRAFT whose source
@@ -5163,15 +5169,16 @@ export class EngageRepository {
       // drafts/link/expired breakdown would out-count the rollup it breaks down.
       postWhere.state = 'PUBLISHED';
       postWhere.releaseURL = null;
+      postWhere.NOT = douyinReceipt;
     } else if (dto.status === 'settled') {
       // "Settled" (已处理): no further user action needed — published & live
-      // (PUBLISHED with a releaseURL) OR scheduled to auto-fire (QUEUE). Together
+      // (PUBLISHED with a releaseURL or a Douyin receipt) OR scheduled (QUEUE). Together
       // with `awaiting` this no longer partitions every state: a failed publish
       // (ERROR) belongs to neither rollup and is reachable only via `error` or the
       // unfiltered "All" list. The OR ANDs with source=engage and the date window
       // above.
       postWhere.OR = [
-        { state: 'PUBLISHED', releaseURL: { not: null } },
+        ...published,
         { state: 'QUEUE' },
       ];
     } else if (!opts.includeDrafts) {

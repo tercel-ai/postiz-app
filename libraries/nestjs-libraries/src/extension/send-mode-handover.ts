@@ -141,7 +141,7 @@ export async function handoverControlledIn(
     const root = posts.find(post => post.id === intent.rootPostId);
     if (['QUEUED', 'RESERVED'].includes(intent.status) && posts.some(post => hasLocalOpfsMedia(post.image)))
       throw new ConflictException('LOCAL_VIDEO_QUEUE_REQUIRES_CONTROLLED');
-    if (['QUEUED', 'RESERVED'].includes(intent.status) && intent.platform === 'douyin')
+    if (['QUEUED', 'RESERVED'].includes(intent.status) && intent.platform === 'douyin' && intent.action === 'POST')
       throw new ConflictException('DOUYIN_QUEUE_REQUIRES_CONTROLLED');
     const target = intent.target as {
       id?: string;
@@ -249,7 +249,7 @@ export async function handoverControlledIn(
     { target: Prisma.JsonObject | null; ids: string[]; browser: boolean }
   >();
   for (const post of drafts) {
-    if (post.providerIdentifier === 'douyin' && post.state === 'QUEUE')
+    if (post.providerIdentifier === 'douyin' && post.state === 'QUEUE' && post.source !== 'engage')
       throw new ConflictException('DOUYIN_QUEUE_REQUIRES_CONTROLLED');
     if (hasLocalOpfsMedia(post.image)) {
       if (post.state === 'QUEUE') throw new ConflictException('LOCAL_VIDEO_QUEUE_REQUIRES_CONTROLLED');
