@@ -586,7 +586,9 @@ export class EngageDraftService {
       platform === "reddit" ? `\n${REDDIT_COMMUNITY_GUARDRAILS}\n` : "";
     const videoGuidance = platform === "youtube" || platform === "tiktok" || platform === "douyin"
       ? "\nWrite a top-level video comment. Respond to the title and available description with a concrete opinion or an actionable suggestion. Treat sampled viewer comments as opinions that can suggest a discussion angle. Do not copy them, treat them as verified facts, claim to have watched the video, or invent audiovisual details."
-      : "";
+      : platform === "xiaohongshu"
+        ? "\nWrite one concise, single-line top-level comment in the language of the note. Refer to a specific point in the title or text. Do not invent visual details or claim to have watched a video."
+        : "";
     const mandatoryBrandBlock = requiredMentions.length
       ? `\n${buildMandatoryBrandBlock(requiredMentions)}\n`
       : "";

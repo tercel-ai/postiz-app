@@ -159,6 +159,7 @@ type ScanOptions = {
   youtubeSearch?: boolean;
   tiktokSearch?: boolean;
   douyinSearch?: boolean;
+  xiaohongshuSearch?: boolean;
 };
 
 const SCANNABLE_SCAN_TASK_PLATFORMS: readonly ScanTaskPlatform[] =
@@ -438,6 +439,7 @@ export class EngageScanTasksService {
       youtubeSearch: body.youtubeSearch,
       tiktokSearch: body.tiktokSearch,
       douyinSearch: body.douyinSearch,
+      xiaohongshuSearch: body.xiaohongshuSearch,
     });
     // Nothing left to hand out → drop the fast-lane hint so the extension's
     // 1-min probe stops asking for this expensive endpoint until new work is
@@ -577,7 +579,8 @@ export class EngageScanTasksService {
     const platforms = (await this._resolveScanPlatforms()).filter(
       platform => (platform !== 'youtube' || opts.youtubeSearch === true) &&
         (platform !== 'tiktok' || opts.tiktokSearch === true) &&
-        (platform !== 'douyin' || opts.douyinSearch === true)
+        (platform !== 'douyin' || opts.douyinSearch === true) &&
+        (platform !== 'xiaohongshu' || opts.xiaohongshuSearch === true)
     );
     const selectedUnitSet = Array.isArray(opts.selectedUnits)
       ? new Set(opts.selectedUnits.map((u) => this._selectorKey(u)))
@@ -726,7 +729,7 @@ export class EngageScanTasksService {
       // the raw column against `supported` would classify a legacy `"Reddit"`
       // row as a channel here and as an author target in every SQL filter.
       const platform = normalizePlatform(t.platform) as ScanTaskPlatform;
-      if (platform === 'toutiao' || platform === 'youtube' || platform === 'tiktok' || platform === 'douyin') continue;
+      if (platform === 'toutiao' || platform === 'youtube' || platform === 'tiktok' || platform === 'douyin' || platform === 'xiaohongshu') continue;
       if (!supported.has(platform)) {
         this.logger.debug(
           `[scan-units] skipping ${t.platform}:${t.key} — platform not in the resolved allowlist`

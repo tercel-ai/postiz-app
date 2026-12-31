@@ -13,6 +13,15 @@ const identities = [
 afterEach(() => vi.unstubAllEnvs());
 
 describe('controlled platform coverage', () => {
+  it('requires a matching Xiaohongshu search locator without temporary credentials', () => {
+    const id = '0123456789abcdef01234567';
+    const url = 'https://www.xiaohongshu.com/search_result_ai?keyword=AI%25E7%25BC%2596&source=web_explore_feed#' + id;
+    const valid = (replyUrl: string, replyToId = id) => hasControlledReplyTarget('xiaohongshu', { replyUrl, replyToId });
+    expect(valid(url)).toBe(true);
+    expect(valid(url, '0'.repeat(24))).toBe(false);
+    expect(valid(url.replace('www.', 'creator.'))).toBe(false);
+    expect(valid(url.replace('#', '&extra=1#'))).toBe(false);
+  });
   it('accepts only a canonical micro-post target for Toutiao replies', () => {
     expect(CONTROLLED_REPLY_PLATFORMS).toContain('toutiao');
     expect(CONTROLLED_REPLY_PLATFORMS.every(platform => (CONTROLLED_SEND_PLATFORMS as readonly string[]).includes(platform))).toBe(true);

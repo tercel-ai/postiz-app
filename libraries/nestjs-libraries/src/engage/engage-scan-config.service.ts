@@ -51,6 +51,7 @@ export interface ScanFreshnessHours {
   youtube: number;
   tiktok: number;
   douyin: number;
+  xiaohongshu: number;
 }
 export const DEFAULT_SCAN_FRESHNESS_HOURS: ScanFreshnessHours = {
   x: 24,
@@ -64,6 +65,7 @@ export const DEFAULT_SCAN_FRESHNESS_HOURS: ScanFreshnessHours = {
   youtube: 168,
   tiktok: 168,
   douyin: 168,
+  xiaohongshu: 168,
 };
 
 // Per-call page size for X keyword scans (X `max_results`). Resolution order:
@@ -141,6 +143,7 @@ export const DEFAULT_OPPORTUNITY_TTL_DAYS_BY_PLATFORM: OpportunityTtlDays = {
   youtube: 14,
   tiktok: 14,
   douyin: 14,
+  xiaohongshu: 30,
 };
 
 /**
@@ -242,7 +245,8 @@ export type ScanPlatform =
   | 'toutiao'
   | 'youtube'
   | 'tiktok'
-  | 'douyin';
+  | 'douyin'
+  | 'xiaohongshu';
 export type ScanPhase = 'initial' | 'incremental';
 export type ScanPath = 'workflow' | 'extension';
 
@@ -274,6 +278,7 @@ export const SCANNABLE_PLATFORMS: readonly ScanPlatform[] = [
   'youtube',
   'tiktok',
   'douyin',
+  'xiaohongshu',
 ];
 
 /**
@@ -306,6 +311,7 @@ export const PLATFORM_HOSTS: Record<ScanPlatform, readonly string[]> = {
   youtube: ['youtube.com', 'youtu.be'],
   tiktok: ['tiktok.com'],
   douyin: ['douyin.com'],
+  xiaohongshu: ['xiaohongshu.com'],
 };
 
 /**
@@ -442,6 +448,10 @@ export const DEFAULT_SCAN_PACING: EngageScanPacing = {
       initial: { maxPages: 1, pageSize: 20, pageDelayMs: 1500, jitterMs: 600 },
       incremental: { maxPages: 1, pageSize: 20, pageDelayMs: 1500, jitterMs: 600 },
     },
+    xiaohongshu: {
+      initial: { maxPages: 1, pageSize: 5, pageDelayMs: 1500, jitterMs: 1000 },
+      incremental: { maxPages: 1, pageSize: 5, pageDelayMs: 1500, jitterMs: 1000 },
+    },
     douyin: {
       initial: { maxPages: 1, pageSize: 20, pageDelayMs: 8000, jitterMs: 60000 },
       incremental: { maxPages: 1, pageSize: 20, pageDelayMs: 8000, jitterMs: 60000 },
@@ -494,6 +504,10 @@ export const DEFAULT_SCAN_PACING: EngageScanPacing = {
     youtube: {
       initial: { maxPages: 1, pageSize: 20, pageDelayMs: 1500, jitterMs: 600 },
       incremental: { maxPages: 1, pageSize: 20, pageDelayMs: 1500, jitterMs: 600 },
+    },
+    xiaohongshu: {
+      initial: { maxPages: 1, pageSize: 5, pageDelayMs: 1500, jitterMs: 1000 },
+      incremental: { maxPages: 1, pageSize: 5, pageDelayMs: 1500, jitterMs: 1000 },
     },
     douyin: {
       initial: { maxPages: 1, pageSize: 20, pageDelayMs: 8000, jitterMs: 60000 },

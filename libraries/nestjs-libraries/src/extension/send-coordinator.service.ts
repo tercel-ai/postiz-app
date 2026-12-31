@@ -2788,7 +2788,7 @@ export class SendCoordinatorService {
           outcome.url !== `https://www.tiktok.com/@${handle}/${mediaKind}/${outcome.platformId}`)
         throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
     }
-    if (execution.platform === 'xiaohongshu' && outcome.status === 'confirmed' &&
+    if (execution.platform === 'xiaohongshu' && execution.action === 'POST' && outcome.status === 'confirmed' &&
         (!isLongNativeMediaExecution(execution) || !/^[a-f0-9]{24}$/.test(outcome.platformId ?? '') ||
           outcome.url !== `https://www.xiaohongshu.com/explore/${outcome.platformId}`))
       throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
@@ -2798,11 +2798,12 @@ export class SendCoordinatorService {
           outcome.url !== `https://www.douyin.com/${mediaPath}/${outcome.platformId}`)
         throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
     }
-    if (execution.platform === 'douyin' && execution.action === 'REPLY' && outcome.status === 'confirmed') {
+    if ((execution.platform === 'douyin' || execution.platform === 'xiaohongshu') && execution.action === 'REPLY' && outcome.status === 'confirmed') {
       const manifest = execution.payload as Array<{ settings?: string }>;
       let settings: Record<string, unknown> = {};
       try { settings = JSON.parse(manifest[0]?.settings ?? '{}') ?? {}; } catch { /* Reject an unreadable target below. */ }
-      if (!hasControlledReplyTarget('douyin', settings) || !/^[1-9]\d{17,19}$/.test(outcome.platformId ?? '') ||
+      const commentId = execution.platform === 'xiaohongshu' ? /^[a-f0-9]{24}$/ : /^[1-9]\d{17,19}$/;
+      if (!hasControlledReplyTarget(execution.platform, settings) || !commentId.test(outcome.platformId ?? '') ||
           outcome.platformId === settings.replyToId || outcome.url)
         throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
     }

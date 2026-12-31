@@ -62,9 +62,14 @@ describe('EngageService.confirmManualReply — URL verification gating', () => {
     expect(release).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, 'https://www.douyin.com/video/7716527102622846216'])(
-    'rejects a Douyin manual confirmation and restores the claimed project (%s)', async replyUrl => {
-      claim.mockResolvedValue({ opp: { platform: 'douyin' }, priorStatus: 'NEW',
+  it.each([
+    ['douyin', undefined],
+    ['douyin', 'https://www.douyin.com/video/7716527102622846216'],
+    ['xiaohongshu', undefined],
+    ['xiaohongshu', 'https://www.xiaohongshu.com/explore/0123456789abcdef01234567'],
+  ])(
+    'rejects a %s manual confirmation and restores the claimed project (%s)', async (platform, replyUrl) => {
+      claim.mockResolvedValue({ opp: { platform }, priorStatus: 'NEW',
         opportunityId: 'opp-1', projectId: 'project-1' });
       await expect(service.confirmManualReply(org, undefined, 'state-1', body({ replyUrl })))
         .rejects.toThrow('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');

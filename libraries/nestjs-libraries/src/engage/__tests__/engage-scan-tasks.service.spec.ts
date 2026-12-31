@@ -111,7 +111,7 @@ describe('EngageScanTasksService.sync — claim (bootstrap)', () => {
     expect(units).toEqual([{ platform: 'toutiao', scanType: 'keyword', scanKey: 'deepseek' }]);
   });
 
-  it.each([['youtube', 'youtubeSearch'], ['tiktok', 'tiktokSearch'], ['douyin', 'douyinSearch']] as const)(
+  it.each([['youtube', 'youtubeSearch'], ['tiktok', 'tiktokSearch'], ['douyin', 'douyinSearch'], ['xiaohongshu', 'xiaohongshuSearch']] as const)(
     'claims only %s keyword units for an executor that supports the platform', async (platform, capability) => {
     const leaseSnapshot = snap({ platform, scanKey: 'ai agent' });
     const pacing = {

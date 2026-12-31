@@ -90,6 +90,14 @@ describe('durable browser write admission', () => {
     expect(db.rows('sendMutationReceipt')).toHaveLength(0);
   });
 
+  it('rejects old Xiaohongshu reply writers before recording an autonomous effect', async () => {
+    const { service, db } = setup();
+    await expect(service.beginBrowserWrite('org', 'user', {
+      ...begin, platform: 'xiaohongshu', sentReplyId: 'xiaohongshu-reply',
+    })).rejects.toThrow('XIAOHONGSHU_REPLY_EXTENSION_UPGRADE_REQUIRED');
+    expect(db.rows('sendMutationReceipt')).toHaveLength(0);
+  });
+
   it('rejects old YouTube reply writers before recording an autonomous effect', async () => {
     const { service, db } = setup();
     await expect(service.beginBrowserWrite('org', 'user', {

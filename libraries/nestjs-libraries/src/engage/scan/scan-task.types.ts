@@ -23,7 +23,8 @@ export type ScanTaskPlatform =
   | 'toutiao'
   | 'youtube'
   | 'tiktok'
-  | 'douyin';
+  | 'douyin'
+  | 'xiaohongshu';
 export type ScanTaskType = 'keyword' | 'channel' | 'tracked';
 
 /** Where the extension should resume from (mirrors EngageScanCursor). */

@@ -5107,11 +5107,11 @@ export class EngageRepository {
     // out of the actionable feed and can no longer be turned into a real reply).
     let opportunityWhere: Prisma.EngageOpportunityWhereInput | undefined;
 
-    // The verified comment ID is the publication evidence for Douyin.
-    const douyinReceipt: Prisma.PostWhereInput = { providerIdentifier: 'douyin', releaseId: { not: null } };
+    // The verified comment ID is the publication evidence for Douyin and Xiaohongshu.
+    const commentReceipt: Prisma.PostWhereInput = { providerIdentifier: { in: ['douyin', 'xiaohongshu'] }, releaseId: { not: null } };
     const published: Prisma.PostWhereInput[] = [
       { state: 'PUBLISHED', releaseURL: { not: null } },
-      { state: 'PUBLISHED', ...douyinReceipt },
+      { state: 'PUBLISHED', ...commentReceipt },
     ];
     if (dto.status === 'published') {
       postWhere.OR = published;
@@ -5121,7 +5121,7 @@ export class EngageRepository {
     else if (dto.status === 'manual') {
       postWhere.state = 'PUBLISHED';
       postWhere.releaseURL = null;
-      postWhere.NOT = douyinReceipt;
+      postWhere.NOT = commentReceipt;
     } else if (dto.status === 'awaiting') {
       // "Awaiting review": has content but not yet live and a person can still
       // act on it — a saved working DRAFT (generated/typed but never sent) or a
@@ -5133,7 +5133,7 @@ export class EngageRepository {
       // GET /engage/awaiting-review endpoint.)
       postWhere.OR = [
         { state: 'DRAFT' },
-        { state: 'PUBLISHED', releaseURL: null, NOT: douyinReceipt },
+        { state: 'PUBLISHED', releaseURL: null, NOT: commentReceipt },
       ];
     } else if (dto.status === 'awaiting-draft') {
       // Awaiting-review tab "Drafts": a saved working DRAFT whose source
@@ -5169,7 +5169,7 @@ export class EngageRepository {
       // drafts/link/expired breakdown would out-count the rollup it breaks down.
       postWhere.state = 'PUBLISHED';
       postWhere.releaseURL = null;
-      postWhere.NOT = douyinReceipt;
+      postWhere.NOT = commentReceipt;
     } else if (dto.status === 'settled') {
       // "Settled" (已处理): no further user action needed — published & live
       // (PUBLISHED with a releaseURL or a Douyin receipt) OR scheduled (QUEUE). Together

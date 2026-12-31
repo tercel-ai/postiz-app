@@ -550,7 +550,7 @@ export class EngageAutoReplyService implements OnModuleInit {
       if (coordinated) {
         if (!Object.keys(policies).some(rawPlatform => {
           const platform = rawPlatform.toLowerCase();
-          return !['youtube', 'tiktok', 'douyin'].includes(platform) && (CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(platform);
+          return !['youtube', 'tiktok', 'douyin', 'xiaohongshu'].includes(platform) && (CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(platform);
         })) continue;
         const blockedReason = await this.automaticReplyBlockReason(org.id, projectId);
         if (blockedReason) {
@@ -578,7 +578,7 @@ export class EngageAutoReplyService implements OnModuleInit {
         // Controlled producers must not charge generation for an unsupported write adapter.
         if (coordinated && !(CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(platform)) continue;
         // YouTube video comments are currently user-initiated.
-        if (['youtube', 'tiktok', 'douyin'].includes(platform) || (!coordinated && blockedPlatforms.includes(platform))) continue;
+        if (['youtube', 'tiktok', 'douyin', 'xiaohongshu'].includes(platform) || (!coordinated && blockedPlatforms.includes(platform))) continue;
         if ((perPlatformCount.get(platform) ?? 0) >= pacing.maxPerPoll) continue;
 
         // Per-platform policy refines the project-level switch. Absent = the

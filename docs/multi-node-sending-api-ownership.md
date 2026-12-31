@@ -1425,6 +1425,12 @@ website. No migration or historical replay is required.
 
 ## Controlled Xiaohongshu Posts
 
-The send protocol and claim use xiaohongshuMedia with NATIVE_FLOW_V1. Bind xiaohongshu.account to the Creator account. Accept one local video or 1–18 photos up to 32 MiB each, a 20-character title and SELF_ONLY or PUBLIC_TO_EVERYONE. Confirm only a 24-hex note ID and matching https://www.xiaohongshu.com/explore/<id>. Uncertain submissions retain the original execution and review policy. Deploy backend, extension, then calendar. No database migration, Reply support or quota change.
+The send protocol and claim use xiaohongshuMedia with NATIVE_FLOW_V1. Bind xiaohongshu.account to the Creator account. Accept one local video or 1–18 photos up to 32 MiB each, a 20-character title and SELF_ONLY or PUBLIC_TO_EVERYONE. Confirm only a 24-hex note ID and matching https://www.xiaohongshu.com/explore/<id>. Uncertain submissions retain the original execution and review policy. Deploy backend, extension, then calendar. No database migration or quota change.
 
 Set provider settings.article to true for a single plain-text article without attachments. Sending requires a title of 1–20 characters and body of 1–10,000 characters (product limit). Absent or false retains media validation and the 1000-character caption limit. The send protocol and claim must additionally advertise xiaohongshuArticle for article admission. Reuse the native renewable occupancy and the existing Post Now, scheduling, history and retry decisions. A platform draft does not confirm publication.
+
+## Xiaohongshu Engage replies
+
+The extension advertises xiaohongshuSearch=true on /engage/scan-tasks/ingest. Only capable clients receive keyword tasks. Existing request budgets, leases, relevance gates and opportunity expiry apply. The default lifetime is 30 days unless overridden. Store a canonical search URL with a note ID fragment and no temporary card parameters. Require the same ID in replyToId. Task ingestion, standalone ingestion and manual import reject mismatched note IDs or additional link parameters with HTTP 400 (XIAOHONGSHU_NOTE_TARGET_INVALID) before persistence.
+
+The existing REPLY SendIntent, segment and native permit apply to a single top-level comment. Confirmation requires a distinct 24-hex comment ID without a permalink. Autonomous browser writes require xiaohongshuReply=true and a comment receipt. Sent counts these receipts as published. Manual link completion is unavailable. Keep unknown results for review without automatic replay. Deploy backend before extension and website. No migration is required.

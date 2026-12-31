@@ -849,11 +849,11 @@ it('returns the longest matching cooldown as a retryable wait across LinkedIn pl
  await expect(assertAutonomousAccountIn(db,'org',{platform:'x'})).resolves.toBeUndefined();
 });
 
-it('hands off queued Douyin replies under the ordinary browser rules', async () => {
+it.each(['douyin', 'xiaohongshu'])('hands off queued %s replies under the ordinary browser rules', async platform => {
   const { db, create, modes, reverse } = setup();
   await create('root', 'EXTENSION');
-  Object.assign(db.rows('post')[0], { providerIdentifier: 'douyin', source: 'engage' });
-  Object.assign(db.rows('sendIntent')[0], { platform: 'douyin', action: 'REPLY' });
+  Object.assign(db.rows('post')[0], { providerIdentifier: platform, source: 'engage' });
+  Object.assign(db.rows('sendIntent')[0], { platform, action: 'REPLY' });
   await reverse();
   expect(await modes.get('org', 'user')).toMatchObject({ mode: 'AUTONOMOUS' });
 });

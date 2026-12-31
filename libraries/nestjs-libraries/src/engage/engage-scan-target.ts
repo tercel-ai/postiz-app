@@ -104,8 +104,8 @@ export function buildScanTargetKey(
         `Supported: ${[...SCANNABLE_PLATFORMS].join(', ')}.`
     );
   }
-  if (platform === 'toutiao' || platform === 'youtube' || platform === 'tiktok' || platform === 'douyin') {
-    const name = { douyin: 'Douyin', tiktok: 'TikTok', youtube: 'YouTube', toutiao: 'Toutiao' }[platform];
+  if (platform === 'toutiao' || platform === 'youtube' || platform === 'tiktok' || platform === 'douyin' || platform === 'xiaohongshu') {
+    const name = { xiaohongshu: 'Xiaohongshu', douyin: 'Douyin', tiktok: 'TikTok', youtube: 'YouTube', toutiao: 'Toutiao' }[platform];
     throw new BadRequestException(`${name} currently supports keyword search only.`);
   }
   if (scanTypeFor(platform) !== expectedScope) {

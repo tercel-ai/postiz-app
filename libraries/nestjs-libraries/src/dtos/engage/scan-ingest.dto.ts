@@ -1,3 +1,5 @@
+import { BadRequestException } from '@nestjs/common';
+import { hasControlledReplyTarget } from '@gitroom/nestjs-libraries/extension/controlled-platforms';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -265,6 +267,11 @@ function pickIngestRawData(
 
 /** Map one normalised ingest post to the scorer's RawPost (metrics default 0). */
 export function scanIngestPostToRawPost(p: ScanIngestPostDto): RawPost {
+  if (p.platform === 'xiaohongshu' && !hasControlledReplyTarget(p.platform, {
+    replyToId: p.externalPostId, replyUrl: p.externalPostUrl,
+  })) {
+    throw new BadRequestException('XIAOHONGSHU_NOTE_TARGET_INVALID');
+  }
   return {
     id: p.externalPostId,
     platform: p.platform,

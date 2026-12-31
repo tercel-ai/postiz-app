@@ -221,7 +221,7 @@ export async function claimControlledSend<T>(
               return null;
             }
           }
-          if (post.providerIdentifier === 'xiaohongshu' && (body.action !== 'POST' || !body.xiaohongshuMedia)) return null;
+          if (post.providerIdentifier === 'xiaohongshu' && body.action === 'POST' && !body.xiaohongshuMedia) return null;
           if ((post.providerIdentifier === 'xiaohongshu' || post.providerIdentifier === 'youtube' || post.providerIdentifier === 'tiktok' || post.providerIdentifier === 'douyin') && body.action === 'POST') {
             const video = localOpfsVideo(post.image);
             if (body.authorizationMode !== 'NATIVE_FLOW_V1') return null;

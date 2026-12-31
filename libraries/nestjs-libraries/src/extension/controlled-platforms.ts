@@ -1,9 +1,9 @@
 export const canonicalControlledPlatform = (platform: string) => platform === 'linkedin-page' ? 'linkedin' : platform;
 
 export const CONTROLLED_REPLY_PLATFORMS = [
-  'x', 'reddit', 'linkedin', 'medium', 'quora', 'hackernews', 'devto', 'toutiao', 'youtube', 'tiktok', 'douyin',
+  'x', 'reddit', 'linkedin', 'medium', 'quora', 'hackernews', 'devto', 'toutiao', 'youtube', 'tiktok', 'douyin', 'xiaohongshu',
 ] as const;
-export const CONTROLLED_SEND_PLATFORMS = [...CONTROLLED_REPLY_PLATFORMS, 'xiaohongshu'] as const;
+export const CONTROLLED_SEND_PLATFORMS = CONTROLLED_REPLY_PLATFORMS;
 
 export function controlledReplySettings(platform: string, id: string, url?: string) {
   platform = canonicalControlledPlatform(platform);
@@ -21,6 +21,13 @@ export function hasControlledReplyTarget(platform: string, settings: Record<stri
   if (!(CONTROLLED_REPLY_PLATFORMS as readonly string[]).includes(platform) || typeof settings.replyUrl !== 'string') return false;
   try {
     const url = new URL(settings.replyUrl);
+    if (platform === 'xiaohongshu') {
+      const keyword = decodeURIComponent(url.searchParams.get('keyword') || '');
+      const id = url.hash.slice(1);
+      return !!keyword.trim() && /^[a-f0-9]{24}$/.test(id) && settings.replyToId === id &&
+        settings.replyUrl === 'https://www.xiaohongshu.com/search_result_ai?keyword=' +
+          encodeURIComponent(encodeURIComponent(keyword)) + '&source=web_explore_feed#' + id;
+    }
     if (platform === 'douyin') {
       const id = /^https:\/\/www\.douyin\.com\/(?:video|note)\/([1-9]\d{17,19})$/.exec(settings.replyUrl)?.[1];
       return !!id && settings.replyToId === id;

@@ -1735,6 +1735,7 @@ describe('EngageRepository — two-table reads', () => {
         youtube: 0,
         tiktok: 0,
         douyin: 0,
+        xiaohongshu: 0,
       });
       // repliesCount / platformSplit are ALL-TIME, PUBLISHED-only (no week window).
       expect(sentCount.mock.calls[2][0].where.post.is).toEqual({
@@ -2309,7 +2310,7 @@ describe('EngageRepository — two-table reads', () => {
         source: 'engage',
         OR: [
           { state: 'PUBLISHED', releaseURL: { not: null } },
-          { state: 'PUBLISHED', providerIdentifier: 'douyin', releaseId: { not: null } },
+          { state: 'PUBLISHED', providerIdentifier: { in: ['douyin', 'xiaohongshu'] }, releaseId: { not: null } },
         ],
       });
     });
@@ -2403,7 +2404,7 @@ describe('EngageRepository — two-table reads', () => {
         source: 'engage',
         state: 'PUBLISHED',
         releaseURL: null,
-        NOT: { providerIdentifier: 'douyin', releaseId: { not: null } },
+        NOT: { providerIdentifier: { in: ['douyin', 'xiaohongshu'] }, releaseId: { not: null } },
       });
       // Stays a strict subset of `awaiting`, which no longer includes ERROR.
       expect(where.post.OR).toBeUndefined();
@@ -2470,6 +2471,7 @@ describe('EngageRepository — two-table reads', () => {
           youtube: 0,
           tiktok: 0,
           douyin: 0,
+          xiaohongshu: 0,
         },
         rollups: { settled: 280, awaiting: 60 },
         awaitingBreakdown: { drafts: 25, link: 30, expired: 5 },
@@ -2533,7 +2535,7 @@ describe('EngageRepository — two-table reads', () => {
       expect(settledWhere.opportunity).toMatchObject({ platform: 'x' });
       expect(settledWhere.post.OR).toEqual([
         { state: 'PUBLISHED', releaseURL: { not: null } },
-        { state: 'PUBLISHED', providerIdentifier: 'douyin', releaseId: { not: null } },
+        { state: 'PUBLISHED', providerIdentifier: { in: ['douyin', 'xiaohongshu'] }, releaseId: { not: null } },
         { state: 'QUEUE' },
       ]);
     });
@@ -4999,7 +5001,7 @@ describe('EngageRepository.getOrgScanStatus', () => {
       const where = sentFindMany.mock.calls[0][0].where;
       expect(where.post.OR).toEqual([
         { state: 'DRAFT' },
-        { state: 'PUBLISHED', releaseURL: null, NOT: { providerIdentifier: 'douyin', releaseId: { not: null } } },
+        { state: 'PUBLISHED', releaseURL: null, NOT: { providerIdentifier: { in: ['douyin', 'xiaohongshu'] }, releaseId: { not: null } } },
       ]);
       expect(where.post.source).toBe('engage');
       // No rows → skip the matchedKeywords join entirely.
@@ -5048,7 +5050,7 @@ describe('EngageRepository.getOrgScanStatus', () => {
       const where = sentFindMany.mock.calls[0][0].where;
       expect(where.post.OR).toEqual([
         { state: 'PUBLISHED', releaseURL: { not: null } },
-        { state: 'PUBLISHED', providerIdentifier: 'douyin', releaseId: { not: null } },
+        { state: 'PUBLISHED', providerIdentifier: { in: ['douyin', 'xiaohongshu'] }, releaseId: { not: null } },
         { state: 'QUEUE' },
       ]);
       expect(where.post.source).toBe('engage');
@@ -5068,7 +5070,7 @@ describe('EngageRepository.getOrgScanStatus', () => {
         source: 'engage',
         OR: [
           { state: 'DRAFT' },
-          { state: 'PUBLISHED', releaseURL: null, NOT: { providerIdentifier: 'douyin', releaseId: { not: null } } },
+          { state: 'PUBLISHED', releaseURL: null, NOT: { providerIdentifier: { in: ['douyin', 'xiaohongshu'] }, releaseId: { not: null } } },
         ],
       });
     });

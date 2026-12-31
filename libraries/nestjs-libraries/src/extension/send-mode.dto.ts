@@ -102,6 +102,10 @@ export class BeginBrowserWriteDto extends BrowserWriteOwnerDto {
   @IsBoolean()
   douyinReply?: boolean;
 
+  @IsOptional()
+  @IsBoolean()
+  xiaohongshuReply?: boolean;
+
   @IsString()
   @Matches(/\S/)
   @MaxLength(128)

@@ -1136,6 +1136,10 @@ existing retry decision. No mode or quota configuration change is required.
 
 ## Controlled Xiaohongshu Posts
 
-Queued or reserved Xiaohongshu Posts block handover to Autonomous. Withdraw or finish them first. Existing in-flight work follows the standard drain and reconciliation rules. Deploy backend, extension, then calendar. No database migration, Reply support or quota change.
+Queued or reserved Xiaohongshu Posts block handover to Autonomous. Withdraw or finish them first. Existing in-flight work follows the standard drain and reconciliation rules. Deploy backend, extension, then calendar. No database migration or quota change.
 
 Long articles are Controlled-only Xiaohongshu Posts. They follow the same account selection, pacing, handover and recovery rules as video and photo Posts. A media-only client cannot claim an article.
+
+## Xiaohongshu Engage replies
+
+Controlled replies use the bound account and the existing native authorization. Autonomous replies use the current signed-in browser account and the browser-write receipt. Standard handover, drain, pacing and unknown-result protections apply. Calendar Posts remain Controlled only. Keyword discovery and explicit top-level comments do not enable managed replies.

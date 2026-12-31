@@ -34,6 +34,19 @@ const validPost = {
   metricComments: 5,
 };
 
+it('accepts only a matching Xiaohongshu note locator without temporary link parameters', () => {
+  const externalPostId = '0123456789abcdef01234567';
+  const externalPostUrl = 'https://www.xiaohongshu.com/search_result_ai?keyword=AI&source=web_explore_feed#' + externalPostId;
+  const post = { ...validPost, platform: 'xiaohongshu', externalPostId, externalPostUrl };
+  expect(scanIngestPostToRawPost(post)).toMatchObject({ externalPostId, externalPostUrl });
+  for (const invalid of [
+    { ...post, externalPostId: '0'.repeat(24) },
+    { ...post, externalPostUrl: externalPostUrl.replace('#', '&extra=1#') },
+  ]) {
+    expect(() => scanIngestPostToRawPost(invalid)).toThrow('XIAOHONGSHU_NOTE_TARGET_INVALID');
+  }
+});
+
 describe('EngageScanResumeDto', () => {
   it('accepts a lease token issued by the claim path', async () => {
     const dto = plainToInstance(EngageScanResumeDto, { taskId: 'a'.repeat(48) });

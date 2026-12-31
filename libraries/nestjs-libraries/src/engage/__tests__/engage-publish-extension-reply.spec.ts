@@ -64,6 +64,7 @@ describe('publishExtensionReply — commit on confirmed extension success', () =
   it.each([
     ['toutiao', '7709401464397447974', undefined],
     ['douyin', '7709401464397447974', undefined],
+    ['xiaohongshu', 'abcdef0123456789abcdef01', undefined],
     ['hackernews', '123', 'https://news.ycombinator.com/item?id=123'],
     ['reddit', 't1_def', 'https://www.reddit.com/r/test/comments/abc/topic/def/'],
   ])('persists the original verified %s reply ID through the shared callback', async (platform, releaseId, url) => {
@@ -78,11 +79,16 @@ describe('publishExtensionReply — commit on confirmed extension success', () =
     });
   });
 
-  it.each([undefined, 'wrong-id', '7716527102622846216'])('rejects a missing or invalid Douyin receipt (%s)', async releaseId => {
-    const { service, updateReplyUrl } = build({ ...draftCtx, platform: 'douyin', externalPostId: '7716527102622846216' });
-    Object.assign(service, { _sendModes: { getConfirmedBrowserReply: vi.fn().mockResolvedValue({ releaseId }) } });
-    await expect(service.publishExtensionReply(org, 'u1', 'r1', undefined, undefined, 'write'))
-      .rejects.toThrow('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
+  it.each([
+    ['douyin', '7716527102622846216'],
+    ['xiaohongshu', '0123456789abcdef01234567'],
+  ])('rejects missing, malformed and parent IDs for %s', async (platform, externalPostId) => {
+    const { service, updateReplyUrl } = build({ ...draftCtx, platform, externalPostId });
+    for (const releaseId of [undefined, 'wrong-id', externalPostId]) {
+      Object.assign(service, { _sendModes: { getConfirmedBrowserReply: vi.fn().mockResolvedValue({ releaseId }) } });
+      await expect(service.publishExtensionReply(org, 'u1', 'r1', undefined, undefined, 'write'))
+        .rejects.toThrow('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
+    }
     expect(updateReplyUrl).not.toHaveBeenCalled();
   });
 

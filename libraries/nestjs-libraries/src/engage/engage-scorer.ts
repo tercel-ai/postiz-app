@@ -134,6 +134,7 @@ export function scorePost(
       case 'tiktok':
       case 'douyin':
         return computeVideoHeatScore(post);
+      case 'xiaohongshu':
       case 'linkedin':
       case 'linkedin-page':
       case 'instagram':

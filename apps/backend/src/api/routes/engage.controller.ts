@@ -150,11 +150,12 @@ export class EngageController {
     @Body() body: EngageScanSyncDto,
     @Query('youtubeSearch') youtubeSearch?: string,
     @Query('tiktokSearch') tiktokSearch?: string,
-    @Query('douyinSearch') douyinSearch?: string
+    @Query('douyinSearch') douyinSearch?: string,
+    @Query('xiaohongshuSearch') xiaohongshuSearch?: string
   ) {
     console.log(
       '[ingest-ctrl] completed=',
-      JSON.stringify(body.completed)?.slice(0, 200)
+      body.completed?.posts?.length ?? 0
     );
     // Ceiling first, before any parsing or persistence: an over-quota batch must
     // cost nothing. A call carrying no `completed` unit is a pure claim (the
@@ -187,6 +188,7 @@ export class EngageController {
       youtubeSearch: youtubeSearch === 'true',
       tiktokSearch: tiktokSearch === 'true',
       douyinSearch: douyinSearch === 'true',
+      xiaohongshuSearch: xiaohongshuSearch === 'true',
     });
   }
 
