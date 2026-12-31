@@ -1,7 +1,8 @@
+import type { XhsTargetQueryDto, XhsTargetRepairDto } from '../dtos/engage/xiaohongshu-target.dto';
 import { withPublishNowRequestedAt } from '../extension/send-dispatch';
 import { isCurrentSessionHandover } from '../extension/send-mode-handover';
 import { SendModeService } from '../extension/send-mode.service';
-import { CONTROLLED_REPLY_PLATFORMS } from '../extension/controlled-platforms';
+import { CONTROLLED_REPLY_PLATFORMS, xhsDetailId } from '../extension/controlled-platforms';
 import { sendTransaction } from '../extension/send-coordination.utils';
 import { latestDraft, savedDraftInput } from './engage-draft-working-copy';
 import { isLegacyExecution, legacyBrowserDispatchWhere, legacyExecutionWhere } from '../extension/legacy-execution';
@@ -5508,6 +5509,51 @@ export class EngageRepository {
     return deleted;
   }
 
+  private xhsNotesFor(organizationId: string): Prisma.EngageOpportunityWhereInput {
+    if (!organizationId) throw new BadRequestException('ORGANIZATION_REQUIRED');
+    return { platform: 'xiaohongshu', deletedAt: null, states: { some: { organizationId } } };
+  }
+
+  async listXhsNotes(organizationId: string, { page, pageSize, onlyBrokenUrls, noteId }: XhsTargetQueryDto) {
+    const where = {
+      ...this.xhsNotesFor(organizationId),
+      // A note ID must also find signed addresses that have already been refreshed.
+      ...(noteId ? { externalPostId: noteId } : onlyBrokenUrls
+        ? { externalPostUrl: { startsWith: 'https://www.xiaohongshu.com/search_result_ai?' } }
+        : {}),
+    };
+    const notes = this._opportunity.model.engageOpportunity;
+    const [items, total] = await Promise.all([
+      notes.findMany({
+        where, skip: (page - 1) * pageSize, take: pageSize,
+        orderBy: [{ postPublishedAt: 'desc' }, { id: 'asc' }],
+        select: { id: true, platform: true, externalPostId: true, externalPostUrl: true, authorUsername: true, postContent: !noteId },
+      }),
+      // (platform, externalPostId) is unique. The first page already gives the count.
+      noteId && page === 1 ? undefined : notes.count({ where }),
+    ]);
+    return { items, total: total ?? items.length, page, pageSize };
+  }
+
+  async repairXhsNotes(organizationId: string, items: XhsTargetRepairDto['items']) {
+    const scope = this.xhsNotesFor(organizationId);
+    const repairs = items.map(({ id, externalPostUrl, previousUrl }) => {
+      const externalPostId = xhsDetailId(externalPostUrl);
+      if (!externalPostId) throw new BadRequestException('INVALID_XIAOHONGSHU_DETAIL_URL');
+      if (!previousUrl) throw new BadRequestException('XIAOHONGSHU_PREVIOUS_URL_REQUIRED');
+      return {
+        where: { ...scope, id, externalPostId, externalPostUrl: previousUrl },
+        data: { externalPostUrl },
+      };
+    });
+    let updated = 0;
+    for (const repair of repairs) {
+      const res = await this._opportunity.model.engageOpportunity.updateMany(repair);
+      updated += res.count;
+    }
+    return { updated };
+  }
+
   async listOpportunitiesForAdmin(query: {
     platform?: string;
     page?: number;
@@ -5582,7 +5628,7 @@ export class EngageRepository {
     let updated = 0;
     for (const item of items) {
       const res = await this._opportunity.model.engageOpportunity.updateMany({
-        where: { id: item.id, deletedAt: null },
+        where: { id: item.id, deletedAt: null, platform: { not: 'xiaohongshu' } },
         data: { externalPostUrl: item.externalPostUrl },
       });
       updated += res.count;

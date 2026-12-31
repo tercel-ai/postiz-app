@@ -334,6 +334,27 @@ describe('EngageScanIngestService.persistOpportunities', () => {
     expect(oppUpsert.mock.calls[0][0].create.metricScore).toBe(999);
   });
 
+  it('creates, upgrades and refreshes signed Xiaohongshu notes without allowing legacy scans to downgrade them', async () => {
+    const { svc, oppUpsert } = build();
+    const externalPostId = '6b2f7f26000000001203d55c';
+    const legacy = 'https://www.xiaohongshu.com/search_result_ai?keyword=AI&source=web_explore_feed#' + externalPostId;
+    const detail = 'https://www.xiaohongshu.com/explore/' + externalPostId + '?xsec_token=fixture';
+    const refreshed = detail + '2';
+    const scan = async (externalPostUrl: string) => {
+      await svc.persistOpportunities('org1', null, [{
+        ...makeScoredPost(1), platform: 'xiaohongshu', externalPostId, externalPostUrl,
+      }]);
+      return oppUpsert.mock.calls.at(-1)![0];
+    };
+    const first = await scan(detail);
+    expect(first.where.platform_externalPostId).toEqual({ platform: 'xiaohongshu', externalPostId });
+    expect(first.create.externalPostUrl).toBe(detail);
+    expect(first.update.externalPostUrl).toBe(detail);
+    expect((await scan(legacy)).update).not.toHaveProperty('externalPostUrl');
+    expect((await scan(refreshed)).update.externalPostUrl).toBe(refreshed);
+    expect(oppUpsert).toHaveBeenCalledTimes(3);
+  });
+
   it('dedups duplicate X share URLs within one batch after canonicalization', async () => {
     const { svc, oppUpsert, stateCreate } = build();
     const first = {

@@ -21,8 +21,9 @@ function build(quotaThrows = false) {
       }
     }),
   };
+  const engage = { listXhsNotes: vi.fn(), repairXhsNotes: vi.fn() };
   const controller = new EngageController(
-    {} as any,
+    engage as any,
     {} as any,
     scanTasksService as any,
     {} as any,
@@ -30,7 +31,7 @@ function build(quotaThrows = false) {
     ingestQuota as any,
     {} as any,
   );
-  return { controller, scanTasksService, ingestQuota };
+  return { controller, scanTasksService, ingestQuota, engage };
 }
 
 const post = (id: string) => ({
@@ -152,4 +153,20 @@ describe('Reddit capability observation scope', () => {
     controller.reportRedditChannelCapability(ORG, { subreddit: 'test' }, { id: 'user1' });
     expect(controller._engageService.reportRedditChannelCapability).toHaveBeenCalledTimes(2);
   });
+});
+
+it('uses the authenticated collection organization for note repair without creating new scan work', () => {
+  const { controller, engage, ingestQuota, scanTasksService } = build();
+  const note = '6b2f7f26000000001203d55c';
+  const query = { organizationId: 'other', page: 1, pageSize: 25, onlyBrokenUrls: false };
+  const body = { organizationId: 'other', items: [{ id: 'row', previousUrl: 'old',
+    externalPostUrl: 'https://www.xiaohongshu.com/explore/' + note + '?xsec_token=fixture' }] };
+  controller.listXhsNotes(ORG, query);
+  controller.listXhsNotes(ORG, { ...query, noteId: note });
+  controller.repairXhsNotes(ORG, body);
+  expect(engage.listXhsNotes).toHaveBeenCalledWith(ORG.id, query);
+  expect(engage.listXhsNotes).toHaveBeenLastCalledWith(ORG.id, { ...query, noteId: note });
+  expect(engage.repairXhsNotes).toHaveBeenCalledWith(ORG.id, body.items);
+  expect(ingestQuota.assertWithinQuota).not.toHaveBeenCalled();
+  expect(scanTasksService.sync).not.toHaveBeenCalled();
 });

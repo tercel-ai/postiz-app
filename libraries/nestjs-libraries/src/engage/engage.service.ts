@@ -1,3 +1,4 @@
+import type { XhsTargetQueryDto, XhsTargetRepairDto } from '../dtos/engage/xiaohongshu-target.dto';
 import { getSocialTaskQueue } from '../temporal/task-queue';
 import { SendModeService } from '../extension/send-mode.service';
 import { controlledReplySettings } from '@gitroom/nestjs-libraries/extension/controlled-platforms';
@@ -2301,11 +2302,15 @@ export class EngageService implements OnApplicationBootstrap {
     return { ...result, items: await this.attachSentReplySending(org, userId, result.items) };
   }
 
-  // Cross-org Engage reply list for the admin console. Not org-scoped — the
-  // caller (AdminEngageController, SuperAdmin-guarded) passes an optional
-  // organizationId filter already resolved from userId.
-  // ── Broken-address triage (admin) — see engage.repository.ts ───────────────
+  listXhsNotes(organizationId: string, query: XhsTargetQueryDto) {
+    return this._engageRepository.listXhsNotes(organizationId, query);
+  }
 
+  repairXhsNotes(organizationId: string, items: XhsTargetRepairDto['items']) {
+    return this._engageRepository.repairXhsNotes(organizationId, items);
+  }
+
+  // Cross-organization triage is restricted to the SuperAdmin controller.
   listOpportunitiesForAdmin(query: {
     platform?: string;
     page?: number;

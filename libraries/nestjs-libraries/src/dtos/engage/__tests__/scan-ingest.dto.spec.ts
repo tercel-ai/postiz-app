@@ -34,11 +34,16 @@ const validPost = {
   metricComments: 5,
 };
 
-it('accepts only a matching Xiaohongshu note locator without temporary link parameters', () => {
+it('accepts original Xiaohongshu note URLs and exact legacy locators', () => {
   const externalPostId = '0123456789abcdef01234567';
   const externalPostUrl = 'https://www.xiaohongshu.com/search_result_ai?keyword=AI&source=web_explore_feed#' + externalPostId;
   const post = { ...validPost, platform: 'xiaohongshu', externalPostId, externalPostUrl };
   expect(scanIngestPostToRawPost(post)).toMatchObject({ externalPostId, externalPostUrl });
+  const detail = 'https://www.xiaohongshu.com/explore/' + externalPostId + '?xsec_token=fixture%3D&xsec_source=pc_search';
+  const rawData = { xhsKeyword: 'private query', mediaUrls: ['https://example.org/image'] };
+  const saved = scanIngestPostToRawPost({ ...post, externalPostUrl: detail, rawData });
+  expect(saved).toMatchObject({ externalPostId, externalPostUrl: detail });
+  expect(saved.rawData).toEqual({ mediaUrls: rawData.mediaUrls });
   for (const invalid of [
     { ...post, externalPostId: '0'.repeat(24) },
     { ...post, externalPostUrl: externalPostUrl.replace('#', '&extra=1#') },

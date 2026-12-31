@@ -627,6 +627,23 @@ describe('EngageScanTasksService.sync — ingest completed', () => {
     expect(lease.completeByToken).not.toHaveBeenCalled();
   });
 
+  it('persists partial Xiaohongshu results only once without advancing the cursor', async () => {
+    const { svc, ingest, lease } = build({
+      unitByToken: { platform: 'xiaohongshu', scanType: 'keyword', scanKey: 'ai' },
+      subscribers: [{ organizationId: 'org1' }],
+    });
+    lease.releaseByToken.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const posts = [{ platform: 'xiaohongshu', externalPostId: '6b2f7f26000000001203d55c', postPublishedAt: new Date() }];
+    const body = { completed: { taskId: 'partial', posts, exhausted: false }, selectedUnits: [] } as any;
+    await svc.sync('org1', body);
+    expect(lease.releaseByToken).toHaveBeenCalledWith('partial', 'org1');
+    expect(ingest.ingestForOrg).toHaveBeenCalledWith({ organizationId: 'org1' }, posts);
+    expect((await svc.sync('org1', body)).accepted).toBe(0);
+    expect(ingest.ingestForOrg).toHaveBeenCalledTimes(1);
+    expect(lease.completeByToken).not.toHaveBeenCalled();
+    expect(lease.claim).not.toHaveBeenCalled();
+  });
+
   it('fans out to subscribers, derives cursor from posts, then completes by token', async () => {
     // Clearly-past dates so the future-clamp (W1) never filters them.
     const newest = new Date('2020-01-02T12:00:00.000Z');

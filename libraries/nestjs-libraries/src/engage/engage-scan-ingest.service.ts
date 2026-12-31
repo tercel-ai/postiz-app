@@ -713,7 +713,9 @@ export class EngageScanIngestService {
             ...(hasYouTubeHandle && youtubeChannelId ? { channelId: youtubeChannelId } : {}),
             // Store the canonical URL, and refresh the channel audience size so
             // authority tracks growth.
-            externalPostUrl: post.externalPostUrl,
+            // Older scanners must not replace an already resolved note with a search locator.
+            ...(post.platform === 'xiaohongshu' && post.externalPostUrl.startsWith('https://www.xiaohongshu.com/search_result_ai?')
+              ? {} : { externalPostUrl: post.externalPostUrl }),
             channelFollowers: post.channelFollowers ?? null,
             // The author-side counterpart of channelFollowers: on X there IS no
             // channel, so this is the whole of scoreAuthority there. Omitting it

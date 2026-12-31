@@ -35,8 +35,7 @@ from both drafting and claiming. Rows already stored keep their bad address
 until something rewrites them.
 
 **Quora stores a scraped `href` too** (`scan.quora.ts`), so the list endpoint is
-platform-filtered rather than LinkedIn-only. Repair is currently LinkedIn-only:
-it needs a way to resolve an id back to an address, which only LinkedIn offers.
+platform-filtered. Xiaohongshu note repairs use the [signed-in Engage API](multi-node-sending-api-ownership.md#xiaohongshu-engage-replies). The administrator URL update route excludes those notes.
 
 ## Triage: repair vs delete
 

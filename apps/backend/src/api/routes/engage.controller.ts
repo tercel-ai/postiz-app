@@ -31,6 +31,7 @@ import {
   RATE_LIMIT_TTL_MS,
 } from '@gitroom/nestjs-libraries/throttler/rate-limit-settings';
 import { EngageIngestQuotaService } from '@gitroom/nestjs-libraries/engage/engage-ingest-quota.service';
+import { XhsTargetQueryDto, XhsTargetRepairDto } from '@gitroom/nestjs-libraries/dtos/engage/xiaohongshu-target.dto';
 import { Organization, User } from '@prisma/client';
 import { Request, Response } from 'express';
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
@@ -201,6 +202,16 @@ export class EngageController {
   @Get('/scan-tasks/hint')
   async scanTasksHint(@GetOrgFromRequest() org: Organization) {
     return { work: await this._scanTasksService.hasPendingWork(org.id) };
+  }
+
+  @Get('/xiaohongshu/targets')
+  listXhsNotes(@GetOrgFromRequest() org: Organization, @Query() query: XhsTargetQueryDto) {
+    return this._engageService.listXhsNotes(org.id, query);
+  }
+
+  @Patch('/xiaohongshu/targets')
+  repairXhsNotes(@GetOrgFromRequest() org: Organization, @Body() body: XhsTargetRepairDto) {
+    return this._engageService.repairXhsNotes(org.id, body.items);
   }
 
   @ApiOperation({

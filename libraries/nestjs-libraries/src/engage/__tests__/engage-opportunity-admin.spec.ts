@@ -1,4 +1,8 @@
+import 'reflect-metadata';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { XhsTargetQueryDto } from '../../dtos/engage/xiaohongshu-target.dto';
 import { EngageRepository } from '../engage.repository';
 
 // Triage of broken-address opportunities: which rows may be deleted, and which
@@ -297,7 +301,7 @@ describe('repairOpportunityUrlsForAdmin', () => {
     ]);
 
     expect(updateMany).toHaveBeenCalledWith({
-      where: { id: 'o1', deletedAt: null },
+      where: { id: 'o1', deletedAt: null, platform: { not: 'xiaohongshu' } },
       data: { externalPostUrl: 'https://www.linkedin.com/posts/a_b-activity-1-Z/' },
     });
     expect(res).toEqual({ updated: 1 });
@@ -312,5 +316,79 @@ describe('repairOpportunityUrlsForAdmin', () => {
     ]);
 
     expect(res).toEqual({ updated: 1 });
+  });
+});
+
+describe('signed-in Xiaohongshu note repair', () => {
+  it('limits the list and its count to the user organization without global billing information', async () => {
+    findManyOpps.mockResolvedValueOnce([]);
+    countOpps.mockResolvedValueOnce(0);
+    await buildRepo().listXhsNotes('org', { page: 2, pageSize: 25, onlyBrokenUrls: true });
+    const where = { platform: 'xiaohongshu', deletedAt: null, states: { some: { organizationId: 'org' } },
+      externalPostUrl: { startsWith: 'https://www.xiaohongshu.com/search_result_ai?' } };
+    expect(findManyOpps).toHaveBeenCalledWith(expect.objectContaining({ where, skip: 25, take: 25 }));
+    expect(countOpps).toHaveBeenCalledWith({ where });
+    expect(findManyCharges).not.toHaveBeenCalled();
+  });
+
+  it('never runs an unscoped repair', async () => {
+    await expect(buildRepo().repairXhsNotes('', [])).rejects.toThrow('ORGANIZATION_REQUIRED');
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it('requires the previous URL and binds a Xiaohongshu repair to the stored note ID', async () => {
+    const id = '6b2f7f26000000001203d55c';
+    const externalPostUrl = 'https://www.xiaohongshu.com/explore/' + id + '?xsec_token=fixture&xsec_source=pc_search';
+    const previousUrl = 'https://www.xiaohongshu.com/search_result_ai?keyword=AI&source=web_explore_feed#' + id;
+    await expect(buildRepo().repairXhsNotes('org', [
+      { id: 'valid', externalPostUrl, previousUrl },
+      { id: 'missing', externalPostUrl, previousUrl: '' },
+    ])).rejects.toThrow('XIAOHONGSHU_PREVIOUS_URL_REQUIRED');
+    await expect(buildRepo().repairXhsNotes('org', [
+      { id: 'valid', externalPostUrl, previousUrl },
+      { id: 'invalid', externalPostUrl: previousUrl, previousUrl },
+    ])).rejects.toThrow('INVALID_XIAOHONGSHU_DETAIL_URL');
+    expect(updateMany).not.toHaveBeenCalled();
+    updateMany.mockResolvedValueOnce({ count: 0 });
+    expect(await buildRepo().repairXhsNotes('org', [{ id: 'row', externalPostUrl, previousUrl }])).toEqual({ updated: 0 });
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'row', deletedAt: null, platform: 'xiaohongshu', externalPostId: id, externalPostUrl: previousUrl, states: { some: { organizationId: 'org' } } },
+      data: { externalPostUrl },
+    });
+  });
+
+  it('updates an eligible note and skips stale or inaccessible rows in the same batch', async () => {
+    const externalPostUrl = 'https://www.xiaohongshu.com/explore/6b2f7f26000000001203d55c?xsec_token=new';
+    const previousUrl = externalPostUrl.replace('new', 'expired');
+    updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+    const items = ['inaccessible', 'owned'].map(id => ({ id, externalPostUrl, previousUrl }));
+    expect(await buildRepo().repairXhsNotes('org', items)).toEqual({ updated: 1 });
+    for (const [args] of updateMany.mock.calls) {
+      expect(args.where.states).toEqual({ some: { organizationId: 'org' } });
+      expect(args.data).toEqual({ externalPostUrl });
+    }
+  });
+
+  it('finds a signed note by ID despite the default broken-only filter and scopes it to the current organization', async () => {
+    const noteId = '6b2f7f26000000001203d55c';
+    const query = plainToInstance(XhsTargetQueryDto, { noteId });
+    expect(await validate(query)).toEqual([]);
+    expect(query.onlyBrokenUrls).toBe(true);
+    const row = { id: 'row', platform: 'xiaohongshu', externalPostId: noteId, authorUsername: 'author',
+      externalPostUrl: 'https://www.xiaohongshu.com/explore/' + noteId + '?xsec_token=fixture' };
+    findManyOpps.mockResolvedValueOnce([row]).mockResolvedValueOnce([]);
+    const repo = buildRepo();
+    expect(await repo.listXhsNotes('org', query)).toEqual({ items: [row], total: 1, page: 1, pageSize: 25 });
+    expect(findManyOpps).toHaveBeenCalledWith(expect.objectContaining({
+      where: { platform: 'xiaohongshu', externalPostId: noteId, deletedAt: null, states: { some: { organizationId: 'org' } } },
+      select: { id: true, platform: true, externalPostId: true, authorUsername: true, externalPostUrl: true, postContent: false },
+    }));
+    expect(await repo.listXhsNotes('other', query)).toMatchObject({ items: [], total: 0 });
+    expect(countOpps).not.toHaveBeenCalled();
+  });
+
+  it.each(['', 'abc', 'X'.repeat(24), 'a'.repeat(25)])('rejects malformed note ID %s instead of listing other notes', async noteId => {
+    const errors = await validate(plainToInstance(XhsTargetQueryDto, { noteId }));
+    expect(errors.some(error => error.property === 'noteId')).toBe(true);
   });
 });

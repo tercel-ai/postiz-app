@@ -13,6 +13,25 @@ export function controlledReplySettings(platform: string, id: string, url?: stri
   return { replyToId: id, ...(url ? { replyUrl: url } : {}) };
 }
 
+export function xhsDetailId(value: string): string | undefined {
+  const id = /^https:\/\/www\.xiaohongshu\.com\/explore\/([a-f0-9]{24})\?/.exec(value)?.[1];
+  if (!id || value.length > 2048 || /[#\\\s]/.test(value)) return;
+  // Parse the raw query so a literal '+' in a token stays a plus.
+  const seen = new Set<string>();
+  for (const pair of value.slice(value.indexOf('?') + 1).split('&')) {
+    const separator = pair.indexOf('=');
+    if (separator < 1) return;
+    const key = pair.slice(0, separator);
+    if (!['xsec_token', 'xsec_source', 'source', 'type', 'app_platform', 'share_from_user',
+      'share_id', 'share_channel', 'share_source'].includes(key) || seen.has(key)) return;
+    let field: string;
+    try { field = decodeURIComponent(pair.slice(separator + 1)); } catch { return; }
+    if (!(['xsec_token', 'xsec_source', 'source'].includes(key) ? /^[\w.+/=-]+$/ : /^[\w.-]+$/).test(field)) return;
+    seen.add(key);
+  }
+  return seen.has('xsec_token') ? id : undefined;
+}
+
 export function hasControlledReplyTarget(platform: string, settings: Record<string, unknown>) {
   platform = canonicalControlledPlatform(platform);
   if (platform === 'x') return typeof settings.reply_to_tweet_id === 'string' && !!settings.reply_to_tweet_id;
@@ -22,6 +41,8 @@ export function hasControlledReplyTarget(platform: string, settings: Record<stri
   try {
     const url = new URL(settings.replyUrl);
     if (platform === 'xiaohongshu') {
+      const detail = xhsDetailId(settings.replyUrl);
+      if (detail) return detail === settings.replyToId;
       const keyword = decodeURIComponent(url.searchParams.get('keyword') || '');
       const id = url.hash.slice(1);
       return !!keyword.trim() && /^[a-f0-9]{24}$/.test(id) && settings.replyToId === id &&

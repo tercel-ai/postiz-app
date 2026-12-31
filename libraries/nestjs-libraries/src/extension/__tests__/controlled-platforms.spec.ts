@@ -17,6 +17,16 @@ describe('controlled platform coverage', () => {
     const id = '0123456789abcdef01234567';
     const url = 'https://www.xiaohongshu.com/search_result_ai?keyword=AI%25E7%25BC%2596&source=web_explore_feed#' + id;
     const valid = (replyUrl: string, replyToId = id) => hasControlledReplyTarget('xiaohongshu', { replyUrl, replyToId });
+    const detail = 'https://www.xiaohongshu.com/explore/' + id + '?xsec_token=fixture%3D&xsec_source=pc_search&source=web_explore_feed';
+    expect(valid(detail)).toBe(true);
+    expect(valid(detail.replace('fixture%3D', 'abc+def%2B%3D') + '&type=51&app_platform=ios&share_id=a-1')).toBe(true);
+    for (const suffix of ['&type=1&type=2', '&share_id=https%3A%2F%2Fexample.org', '&source=other', '&redirect=bad'])
+      expect(valid(detail + suffix)).toBe(false);
+    for (const token of ['bad%20token', '%', 'a%0Ab']) expect(valid(detail.replace('fixture%3D', token))).toBe(false);
+    expect(valid(detail, '0'.repeat(24))).toBe(false);
+    for (const invalid of [detail.split('?')[0], detail + '&xsec_token=other', detail + '&redirect=other',
+      detail + '#other', detail.replace('www.', 'user@www.'), detail.replace('fixture%3D', '')])
+      expect(valid(invalid)).toBe(false);
     expect(valid(url)).toBe(true);
     expect(valid(url, '0'.repeat(24))).toBe(false);
     expect(valid(url.replace('www.', 'creator.'))).toBe(false);

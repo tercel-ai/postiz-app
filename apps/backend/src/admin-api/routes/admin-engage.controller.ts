@@ -85,7 +85,7 @@ export class AdminEngageController {
     const bad = body.items.filter((i) => !isSinglePostAddress(i.externalPostUrl));
     if (bad.length) {
       throw new BadRequestException(
-        `Not single-post addresses: ${bad.map((b) => b.externalPostUrl).join(', ')}`,
+        'Not single-post addresses',
       );
     }
     return this._engageService.repairOpportunityUrlsForAdmin(body.items);

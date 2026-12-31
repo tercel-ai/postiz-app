@@ -494,6 +494,11 @@ export class EngageScanTasksService {
     }
 
     const rawPosts = completed.posts ?? [];
+    // Consume an interrupted note scan once, without advancing its cursor.
+    const partial = unit.platform === 'xiaohongshu' && completed.exhausted === false;
+    if (partial && !await this._lease.releaseByToken(completed.taskId, orgId)) {
+      return { accepted: 0, reason: 'lease token was stale, expired or reclaimed' };
+    }
     // Cursor is derived from the RAW yield, before the TTL gate: the cursor
     // tracks how far the scanner has read, not what we chose to keep. Deriving
     // it from the filtered set would replay the same expired page forever.
@@ -522,7 +527,7 @@ export class EngageScanTasksService {
       this.logger.error(
         `Scan ingest: subscriber resolution failed for ${unit.platform}/${unit.scanType}/${unit.scanKey}: ${(err as Error).message}`
       );
-      await this._lease
+      if (!partial) await this._lease
         .releaseByToken(completed.taskId, orgId)
         .catch(() => undefined);
       return { accepted: 0, reason: 'subscriber lookup failed; unit will be retried' };
@@ -542,7 +547,7 @@ export class EngageScanTasksService {
       }
     }
 
-    await this._lease
+    if (!partial) await this._lease
       .completeByToken(completed.taskId, orgId, nextCursor)
       .catch(() => undefined);
     return {
