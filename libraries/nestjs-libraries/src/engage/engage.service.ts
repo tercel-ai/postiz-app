@@ -1,7 +1,7 @@
 import type { XhsTargetQueryDto, XhsTargetRepairDto } from '../dtos/engage/xiaohongshu-target.dto';
 import { getSocialTaskQueue } from '../temporal/task-queue';
 import { SendModeService } from '../extension/send-mode.service';
-import { controlledReplySettings } from '@gitroom/nestjs-libraries/extension/controlled-platforms';
+import { controlledReplySettings, matchesCommentReceipt, usesCommentAnchor } from '@gitroom/nestjs-libraries/extension/controlled-platforms';
 import { isAccountBoundSendingEnabled } from '@gitroom/nestjs-libraries/extension/account-bound-sending.config';
 import { needsSendSummary } from '@gitroom/nestjs-libraries/extension/send-business-summary';
 import { AutomaticSendProducerService } from '../extension/automatic-send-producer.service';
@@ -2694,11 +2694,13 @@ export class EngageService implements OnApplicationBootstrap {
 
     // A linkless publication needs the original browser write. The older
     // link-only callback and the manual link endpoint keep their URL validation.
-    if (url) {
+    // Legacy linkless Toutiao callbacks can still resolve their scoped browser write.
+    const anchored = usesCommentAnchor(ctx.platform) && (ctx.platform !== 'toutiao' || !!url);
+    if (url && !(anchored && browserWriteId)) {
       await this._validateReplyUrl(ctx.platform, url, ctx.externalPostId);
     }
 
-    if (['douyin', 'xiaohongshu'].includes(ctx.platform) && (url || !browserWriteId))
+    if (anchored && !browserWriteId)
       throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
     const requiresCommentReceipt = ctx.platform === 'youtube' || ctx.platform === 'tiktok';
     const commentId = requiresCommentReceipt && url
@@ -2713,8 +2715,7 @@ export class EngageService implements OnApplicationBootstrap {
         throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
       const receipt = await this._sendModes?.getConfirmedBrowserReply(org.id, userId, browserWriteId, ctx.postId, ctx.platform, url);
       if (!receipt || (commentId && receipt.releaseId !== commentId) ||
-          (ctx.platform === 'xiaohongshu' && (!/^[a-f0-9]{24}$/.test(receipt.releaseId ?? '') || receipt.releaseId === ctx.externalPostId)) ||
-          (ctx.platform === 'douyin' && (!/^[1-9]\d{17,19}$/.test(receipt.releaseId ?? '') || receipt.releaseId === ctx.externalPostId)))
+          (anchored && !matchesCommentReceipt(ctx.platform, ctx.externalPostId, receipt.releaseId, url || undefined)))
         throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
       releaseId = receipt.releaseId;
     }

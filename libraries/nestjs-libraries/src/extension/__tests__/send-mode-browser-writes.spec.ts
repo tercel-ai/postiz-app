@@ -82,6 +82,29 @@ describe('durable browser write admission', () => {
         .resolves.toMatchObject({ admitted: true });
     });
 
+  it.each([
+    ['douyin', '7716527102622846216', '7716527102622846217', 'https://www.douyin.com/video/7716527102622846216'],
+    ['toutiao', '123', '456', 'https://www.toutiao.com/w/123/'],
+    ['xiaohongshu', 'a'.repeat(24), 'b'.repeat(24), 'https://www.xiaohongshu.com/explore/' + 'a'.repeat(24) + '?xsec_token=fixture'],
+  ])('stores only the original %s comment locator on a browser write', async (platform, externalPostId, commentId, target) => {
+    const { service, db } = setup();
+    db.seed('post', { id: 'post', organizationId: 'org', state: 'DRAFT', source: 'engage' });
+    const opportunity = { id: 'opportunity', platform, externalPostId };
+    db.seed('engageOpportunity', opportunity);
+    db.seed('engageSentReply', { id: 'reply', organizationId: 'org', postId: 'post', opportunityId: opportunity.id, opportunity });
+    const write = await service.beginBrowserWrite('org', 'user', {
+      ...begin, platform, sentReplyId: 'reply', xiaohongshuReply: true, douyinReply: true,
+    });
+    const url = target + '#comment-' + commentId;
+    const settle = (link: string) => service.settleBrowserWrite('org', 'user', write.id,
+      { ...owner, status: 'CONFIRMED', commentId, url: link });
+    await expect(settle(url + '1')).rejects.toThrow('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
+    await expect(settle(url.replace(externalPostId, '9'.repeat(externalPostId.length)))).rejects.toThrow();
+    await settle(url);
+    await settle(url);
+    expect(await service.getConfirmedBrowserReply('org', 'user', write.id, 'post', platform, url)).toEqual({ releaseId: commentId });
+  });
+
   it('rejects old Douyin reply writers before recording an autonomous effect', async () => {
     const { service, db } = setup();
     await expect(service.beginBrowserWrite('org', 'user', {

@@ -406,6 +406,28 @@ it.each([null, 'before_rename'])('checks X by stable ID and saved URL with displ
   expect(await review()).toMatchObject({ status: 'confirmed' });
 });
 
+it.each(['douyin', 'toutiao'] as const)('binds a %s locator to the frozen parent and comment', async platform => {
+  const { db, review, body } = await replyReviewFixture(platform);
+  const url = body.targetUrl + '#comment-' + body.platformId;
+  for (const wrong of [body.targetUrl, url + '1', url + '#extra', url.replace('www.', 'evil.'),
+    url.replace(body.targetUrl, body.targetUrl.replace('/note/', '/video/').replace('/w/1/', '/w/3/'))]) {
+    await expect(review({ ...body, url: wrong })).rejects.toThrow('SEND_REPLY_VERIFICATION_SCOPE_MISMATCH');
+  }
+  expect(await review({ ...body, url })).toEqual({ status: 'confirmed', platformId: body.platformId, url });
+  expect(db.rows('post')[0]).toMatchObject({ state: 'PUBLISHED', releaseId: body.platformId, releaseURL: url });
+});
+
+it('binds the Xiaohongshu comment anchor to the saved ID and the original note after link rotation', async () => {
+  const { db, review, body } = await replyReviewFixture('xiaohongshu');
+  const url = body.targetUrl.replace('fixture', 'fresh') + '#comment-' + body.platformId;
+  for (const wrong of [url.replace(xhsNoteId, '1'.repeat(24)), url.replace(body.platformId, '2'.repeat(24)),
+    url.replace('www.xiaohongshu.com', 'example.com'), url + '#extra']) {
+    await expect(review({ ...body, url: wrong })).rejects.toThrow('SEND_REPLY_VERIFICATION_SCOPE_MISMATCH');
+  }
+  expect(await review({ ...body, url })).toEqual({ status: 'confirmed', platformId: body.platformId, url });
+  expect(db.rows('post')[0]).toMatchObject({ state: 'PUBLISHED', releaseId: body.platformId, releaseURL: url });
+});
+
 it('rejects a different sender, account, note, text, comment, revision or live permit without settling', async () => {
   const { db, review } = await replyReviewFixture('xiaohongshu');
   db.seed('userOrganization', { organizationId: 'org', userId: 'other', disabled: false });

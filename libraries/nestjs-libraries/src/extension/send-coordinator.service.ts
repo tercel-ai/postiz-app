@@ -10,7 +10,7 @@ import { isRuleObservationFresh, normalizeSubreddit } from '../database/prisma/o
 import { readRedditTargetPending } from '../engage/reddit-pending-target';
 import { clearRedditPlanSchedulePending, hasLegacyRedditFlairResolution, hasRedditPlanSchedulePending } from '../engage/reddit-pending-target';
 import { stableSocialIdentity } from './social-account-identity.service';
-import { matchesReviewedComment, CONTROLLED_SEND_PLATFORMS, CONTROLLED_REPLY_PLATFORMS, canonicalControlledPlatform, controlledReplySettings, hasControlledReplyTarget } from './controlled-platforms';
+import { matchesCommentReceipt, usesCommentAnchor, matchesReviewedComment, CONTROLLED_SEND_PLATFORMS, CONTROLLED_REPLY_PLATFORMS, canonicalControlledPlatform, controlledReplySettings, hasControlledReplyTarget } from './controlled-platforms';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
 import { hashSecret } from './extension-node.protocol';
 import { sendBusinessSummary, type SendActionDecision } from './send-business-summary';
@@ -2799,13 +2799,14 @@ export class SendCoordinatorService {
           outcome.url !== `https://www.douyin.com/${mediaPath}/${outcome.platformId}`)
         throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
     }
-    if ((execution.platform === 'douyin' || execution.platform === 'xiaohongshu') && execution.action === 'REPLY' && outcome.status === 'confirmed') {
+    if (usesCommentAnchor(execution.platform) && execution.action === 'REPLY' &&
+        (outcome.status === 'confirmed' || (outcome.status === 'unknown' && outcome.url)) &&
+        (execution.platform !== 'toutiao' || outcome.url)) {
       const manifest = execution.payload as Array<{ settings?: string }>;
-      let settings: Record<string, unknown> = {};
+      let settings: { replyToId?: string; replyUrl?: string } = {};
       try { settings = JSON.parse(manifest[0]?.settings ?? '{}') ?? {}; } catch { /* Reject an unreadable target below. */ }
-      const commentId = execution.platform === 'xiaohongshu' ? /^[a-f0-9]{24}$/ : /^[1-9]\d{17,19}$/;
-      if (!hasControlledReplyTarget(execution.platform, settings) || !commentId.test(outcome.platformId ?? '') ||
-          outcome.platformId === settings.replyToId || outcome.url)
+      if (!hasControlledReplyTarget(execution.platform, settings) ||
+          !matchesCommentReceipt(execution.platform, settings.replyToId, outcome.platformId, outcome.url, settings.replyUrl))
         throw new BadRequestException('PLATFORM_RESULT_REQUIRED');
     }
     if (execution.platform === 'tiktok' && execution.action === 'REPLY' && outcome.status === 'confirmed') {

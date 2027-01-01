@@ -1130,8 +1130,7 @@ The Douyin queue restriction above applies to Posts. An unstarted browser
 Reply follows the existing handover to the current session. An authorized
 or uncertain Reply retains its original execution and evidence. Controlled
 comments require the selected verified account. Autonomous comments use the
-signed-in browser account. A confirmed comment ID settles the original
-reply without a permalink. Missing evidence requires review under the
+signed-in browser account. A confirmed comment ID settles the original reply with or without an extension locator. Missing evidence requires review under the
 existing retry decision. No mode or quota configuration change is required.
 
 ## Controlled Xiaohongshu Posts
@@ -1139,6 +1138,10 @@ existing retry decision. No mode or quota configuration change is required.
 Queued or reserved Xiaohongshu Posts block handover to Autonomous. Withdraw or finish them first. Existing in-flight work follows the standard drain and reconciliation rules. Deploy backend, extension, then calendar. No database migration or quota change.
 
 Long articles are Controlled-only Xiaohongshu Posts. They follow the same account selection, pacing, handover and recovery rules as video and photo Posts. A media-only client cannot claim an article.
+
+## Reply links in both modes
+
+Douyin, Toutiao and Xiaohongshu can attach a comment locator to a verified receipt. Controlled mode uses the original execution. Autonomous mode uses the original browser write. The URL supplements the ID and does not change account selection, retries or mode handover. Deploy the updated backend first.
 
 ## Controlled reply publication review
 

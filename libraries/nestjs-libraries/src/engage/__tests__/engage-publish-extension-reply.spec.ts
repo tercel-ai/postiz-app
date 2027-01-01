@@ -54,6 +54,22 @@ describe('publishExtensionReply — commit on confirmed extension success', () =
 
   const author = { handle: 'alice', id: 't2_1', name: 'Alice' };
 
+  it.each([
+    ['douyin', '7716527102622846216', '7716527102622846217', 'https://www.douyin.com/video/7716527102622846216'],
+    ['toutiao', '123', '456', 'https://www.toutiao.com/w/123/'],
+    ['xiaohongshu', 'a'.repeat(24), 'b'.repeat(24), 'https://www.xiaohongshu.com/explore/' + 'a'.repeat(24) + '?xsec_token=fixture'],
+  ])('requires the matching %s browser receipt for a comment locator', async (platform, externalPostId, releaseId, target) => {
+    const { service, updateReplyUrl } = build({ ...draftCtx, platform, externalPostId });
+    Object.assign(service, { _sendModes: { getConfirmedBrowserReply: vi.fn().mockResolvedValue({ releaseId }) } });
+    const url = target + '#comment-' + releaseId;
+    const publish = (link: string, write?: string) => service.publishExtensionReply(org, 'u1', 'r1', link, undefined, write);
+    await expect(publish(url)).rejects.toThrow();
+    await expect(publish(url + '1', 'write')).rejects.toThrow();
+    await expect(publish(url.replace(externalPostId, '9'.repeat(externalPostId.length)), 'write')).rejects.toThrow();
+    expect(updateReplyUrl).not.toHaveBeenCalled();
+    await expect(publish(url, 'write')).resolves.toMatchObject({ state: 'PUBLISHED', replyUrl: url });
+  });
+
   it('does not treat a searchable Toutiao post as a confirmed reply', async () => {
     const { service, updateReplyUrl } = build({ ...draftCtx, platform: 'toutiao' });
     await expect(service.publishExtensionReply(org, 'u1', 'r1', 'https://www.toutiao.com/w/123/'))

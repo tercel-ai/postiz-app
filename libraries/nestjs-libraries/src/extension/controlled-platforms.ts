@@ -82,6 +82,26 @@ export function hasControlledReplyTarget(platform: string, settings: Record<stri
   } catch { return false; }
 }
 
+export function usesCommentAnchor(platform: string) {
+  return platform === 'xiaohongshu' || platform === 'douyin' || platform === 'toutiao';
+}
+
+// A locator supplements the platform receipt. Never accept a parent URL alone.
+export function matchesCommentReceipt(platform: string, parent: unknown, id?: string, url?: string, target?: string) {
+  const pattern = platform === 'xiaohongshu' ? /^[a-f0-9]{24}$/ :
+    platform === 'douyin' ? /^[1-9]\d{17,19}$/ : /^[1-9]\d*$/;
+  if (!usesCommentAnchor(platform) || typeof id !== 'string' || !pattern.test(id) || id === parent) return false;
+  if (platform === 'toutiao' && target && new URL(target).pathname.split('/')[2] !== parent) return false;
+  if (url === undefined) return true;
+  if (typeof parent !== 'string' || !pattern.test(parent) || url.length > 2048 || url === target) return false;
+  const [detail, anchor, ...extra] = url.split('#');
+  if (extra.length || anchor !== 'comment-' + id) return false;
+  if (platform === 'xiaohongshu') return xhsDetailId(detail) === parent;
+  if (platform === 'douyin') return (!target || detail === target) &&
+    (detail === 'https://www.douyin.com/video/' + parent || detail === 'https://www.douyin.com/note/' + parent);
+  return detail === 'https://www.toutiao.com/w/' + parent + '/';
+}
+
 /** Validate a saved comment against its frozen parent. Native video and note receipts
  * also pass the existing outcome checks before settlement. */
 export function matchesReviewedComment(
@@ -91,9 +111,7 @@ export function matchesReviewedComment(
   if (!id || id !== id.trim() || !hasControlledReplyTarget(platform, settings) ||
       (platform !== 'x' && platform !== 'reddit' && targetUrl !== settings.replyUrl) ||
       id === settings.replyToId || id === settings.reply_to_tweet_id || url === targetUrl) return false;
-  if (platform === 'xiaohongshu' || platform === 'douyin') return url === undefined;
-  if (platform === 'toutiao') return url === undefined && /^[1-9]\d*$/.test(id) &&
-    settings.replyToId === new URL(targetUrl).pathname.split('/')[2];
+  if (usesCommentAnchor(platform)) return matchesCommentReceipt(platform, settings.replyToId, id, url, targetUrl);
   if (platform === 'youtube' || platform === 'tiktok') return !!url;
   try {
     const target = new URL(targetUrl);

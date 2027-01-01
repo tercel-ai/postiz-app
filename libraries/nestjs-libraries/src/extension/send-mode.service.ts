@@ -27,7 +27,7 @@ import {
 } from './send-mode.dto';
 import { TERMINAL_SEND_INTENT_STATUSES, parseControlledDrain, handoverControlledIn, controlledDrainStateIn, controlledDrainAllowsIn, assertAutonomousAccountIn, isCurrentSessionHandover, currentSessionHandoverTarget } from './send-mode-handover';
 import { isLegacyExecution } from './legacy-execution';
-import { canonicalControlledPlatform } from './controlled-platforms';
+import { canonicalControlledPlatform, matchesCommentReceipt, usesCommentAnchor } from './controlled-platforms';
 import { readEngageConfigMetadata } from '../engage/engage-config-metadata';
 
 import { SEND_MODE_SYSTEM_KEY, SEND_MAINTENANCE_RECOVERY_PREFIX } from './send-policy.constants';
@@ -2403,12 +2403,16 @@ export class SendModeService {
       const current = this.effectResult(row.result);
       if (current.source !== 'BROWSER' || current.browserUserId !== userId)
         throw new ForbiddenException('BROWSER_WRITE_OWNER_REQUIRED');
-      if (current.platform === 'xiaohongshu' && current.action === 'COMMENT' && body.status === 'CONFIRMED' &&
-          (body.url || !/^[a-f0-9]{24}$/.test(body.commentId ?? '')))
-        throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
-      if (current.platform === 'douyin' && current.action === 'COMMENT' && body.status === 'CONFIRMED' &&
-          (body.url || !/^[1-9]\d{17,19}$/.test(body.commentId ?? '')))
-        throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
+      if (current.platform && usesCommentAnchor(current.platform) && current.action === 'COMMENT' && body.status === 'CONFIRMED' &&
+          (current.platform !== 'toutiao' || body.url)) {
+        const reply = body.url && current.postIds?.length === 1 ? await tx.engageSentReply.findFirst({
+          where: { organizationId, postId: current.postIds[0] },
+          select: { opportunity: { select: { externalPostId: true, platform: true } } },
+        }) : null;
+        if ((body.url && reply?.opportunity?.platform !== current.platform) ||
+            !matchesCommentReceipt(current.platform, reply?.opportunity?.externalPostId, body.commentId, body.url))
+          throw new BadRequestException('CONFIRMED_BROWSER_REPLY_RECEIPT_REQUIRED');
+      }
       if (body.commentId !== undefined && current.action !== 'COMMENT')
         throw new BadRequestException('INVALID_BROWSER_WRITE_OUTCOME');
       if (current.actor && body.actor && sendHash(current.actor) !== sendHash(body.actor))
