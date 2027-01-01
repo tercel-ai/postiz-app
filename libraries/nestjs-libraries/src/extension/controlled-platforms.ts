@@ -1,3 +1,6 @@
+import { parseRedditCommentId } from '../engage/reddit-url';
+import { parseDevtoCommentShortId } from '../engage/devto-url';
+
 export const canonicalControlledPlatform = (platform: string) => platform === 'linkedin-page' ? 'linkedin' : platform;
 
 export const CONTROLLED_REPLY_PLATFORMS = [
@@ -76,5 +79,85 @@ export function hasControlledReplyTarget(platform: string, settings: Record<stri
     if (platform === 'toutiao' && !/^\/w\/[1-9]\d*\/?$/.test(url.pathname)) return false;
     return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
       (knownHost || mediumStory) && url.pathname !== '/';
+  } catch { return false; }
+}
+
+/** Validate a saved comment against its frozen parent. Native video and note receipts
+ * also pass the existing outcome checks before settlement. */
+export function matchesReviewedComment(
+  platform: string, settings: { replyUrl?: string; replyToId?: string; reply_to_tweet_id?: string },
+  targetUrl: string, account: { id?: string; handle?: string }, id: string, url?: string
+) {
+  if (!id || id !== id.trim() || !hasControlledReplyTarget(platform, settings) ||
+      (platform !== 'x' && platform !== 'reddit' && targetUrl !== settings.replyUrl) ||
+      id === settings.replyToId || id === settings.reply_to_tweet_id || url === targetUrl) return false;
+  if (platform === 'xiaohongshu' || platform === 'douyin') return url === undefined;
+  if (platform === 'toutiao') return url === undefined && /^[1-9]\d*$/.test(id) &&
+    settings.replyToId === new URL(targetUrl).pathname.split('/')[2];
+  if (platform === 'youtube' || platform === 'tiktok') return !!url;
+  try {
+    const target = new URL(targetUrl);
+    if (target.protocol !== 'https:' || target.username || target.password || target.port) return false;
+    const parent = target.pathname.replace(/\/$/, '');
+    if (platform === 'reddit') {
+      const thread = /^\/(?:r\/[a-z0-9_]+\/)?comments\/([a-z0-9]+)(?:\/[^/]+)?(?:\/([a-z0-9]+))?$/i;
+      const original = thread.exec(parent);
+      if (!original || !['reddit.com', 'old.reddit.com'].includes(target.hostname.replace(/^www\./, ''))) return false;
+      const parentId = original[2] ? 't1_' + original[2] : 't3_' + original[1];
+      const storedParent = /^t[13]_/.test(settings.replyToId ?? '') ? settings.replyToId : 't3_' + settings.replyToId;
+      if (parentId !== storedParent || !/^t1_[a-z0-9]+$/.test(id)) return false;
+      if (url === undefined) return true;
+      const link = new URL(url);
+      const reply = thread.exec(link.pathname.replace(/\/$/, ''));
+      return link.protocol === 'https:' && !link.username && !link.password && !link.port &&
+        ['www.reddit.com', 'reddit.com'].includes(link.hostname) && reply?.[1] === original[1] &&
+        id === 't1_' + parseRedditCommentId(url) && id === 't1_' + reply[2];
+    }
+    if (!url) return false;
+    const link = new URL(url);
+    if (link.protocol !== 'https:' || link.username || link.password || link.port || link.hash) return false;
+    const host = link.hostname.replace(/^www\./, '');
+    const handle = account.handle?.replace(/^@/, '').toLowerCase();
+    switch (platform) {
+      case 'x': {
+        const original = /^\/(?:[a-z0-9_]{1,15}|i\/web)\/status\/([1-9]\d*)$/i.exec(parent);
+        const reply = /^\/([a-z0-9_]{1,15})\/status\/([1-9]\d*)$/i.exec(link.pathname);
+        return ['x.com', 'twitter.com'].includes(target.hostname.replace(/^www\./, '')) &&
+          original?.[1] === settings.reply_to_tweet_id && link.host === 'x.com' && !link.search &&
+          reply?.[2] === id;
+      }
+      case 'linkedin': {
+        const urns = link.searchParams.getAll('commentUrn');
+        const dash = link.searchParams.getAll('dashCommentUrn');
+        const match = /^urn:li:comment:\((?:urn:li:)?(?:activity|share|ugcPost):(\d+),(\d+)\)$/.exec(id)
+          ?? /^urn:li:fsd_comment:\((\d+),urn:li:(?:activity|share|ugcPost):(\d+)\)$/.exec(id);
+        const activity = /^\/feed\/update\/urn:li:(?:activity|share|ugcPost):(\d+)\/?$/.exec(link.pathname)?.[1];
+        const short = /^\/p\/([A-Za-z0-9_-]+)$/.exec(parent);
+        // Only the browser can resolve a shortlink. The coordinator also requires its exact saved permalink.
+        const sameParent = short
+          ? settings.replyToId === 'p-' + short[1]
+          : activity === (/urn:li:(?:activity|share|ugcPost):(\d+)/.exec(parent)?.[1] ?? settings.replyToId);
+        return host === 'linkedin.com' && !!match && !!activity && sameParent &&
+          (id.startsWith('urn:li:fsd_') ? match[2] : match[1]) === activity && match[1] !== match[2] &&
+          urns.length + dash.length === 1 &&
+          (id.startsWith('urn:li:fsd_') ? dash[0] : urns[0]) === id;
+      }
+      case 'medium':
+        return host === 'medium.com' && !link.search && /^[a-f0-9]{12}$/.test(id) &&
+          link.pathname.startsWith('/@' + account.id + '/') && link.pathname.endsWith('-' + id) &&
+          /^\/@[a-z0-9_.-]+\/[^/]+-[a-f0-9]{12}$/i.test(link.pathname) && !parent.endsWith(id);
+      case 'quora':
+        return host === target.hostname.replace(/^www\./, '') && link.pathname.replace(/\/$/, '') === parent &&
+          /^[1-9]\d*$/.test(id) && link.searchParams.getAll('comment_id').length === 1 && link.searchParams.get('comment_id') === id;
+      case 'hackernews':
+        return /^[1-9]\d*$/.test(id) && target.pathname === '/item' && target.searchParams.getAll('id').length === 1 &&
+          target.searchParams.get('id') === settings.replyToId &&
+          url === 'https://news.ycombinator.com/item?id=' + id;
+      case 'devto':
+        return host === 'dev.to' && !!handle && !link.search && /^[a-z0-9]+$/i.test(id) && parseDevtoCommentShortId(url) === id &&
+          link.pathname.toLowerCase() === '/' + handle + '/comment/' + id.toLowerCase();
+      default:
+        return false;
+    }
   } catch { return false; }
 }

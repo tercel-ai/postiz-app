@@ -88,8 +88,11 @@ export class ResumeXThreadDto {
   @IsIn([true]) reviewedRemainingAbsent: true;
 }
 
-export class ReconcileSendDto extends SendOutcomeDto {
+class RevisionedSendOutcomeDto extends SendOutcomeDto {
   @IsInt() @Min(0) expectedResolutionRevision: number;
+}
+
+export class ReconcileSendDto extends RevisionedSendOutcomeDto {
   // Required for an administrator to confirm an X write that had no submit permit.
   @IsOptional() @IsString() @Matches(/^[1-9][0-9]{0,19}$/) verifiedAccountId?: string;
 }
@@ -104,7 +107,8 @@ export class QueueStoredReplyDto {
 }
 
 /** Full original reply scope plus an explicit review for a negative lookup. */
-export class VerifySavedReplyDto extends ReconcileSendDto {
+export class VerifySavedReplyDto extends RevisionedSendOutcomeDto {
+  @IsOptional() @IsString() @MaxLength(256) verifiedAccountId?: string;
   @IsString() @MaxLength(100000) text: string;
   @IsString() @MaxLength(2048) targetUrl: string;
   @IsOptional() @IsBoolean() reviewedNotSent?: boolean;

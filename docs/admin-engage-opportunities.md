@@ -1,7 +1,6 @@
 # Admin: EngageOpportunity clean-up
 
-Backend contract for the extension's admin panel (options page → "Engage
-opportunities"). Three endpoints: list, repair address, delete.
+Platform super administrator endpoints for listing opportunities, repairing addresses and deleting rows. The browser extension has no access to these routes. Its LinkedIn post-list tool copies an address locally. Its Xiaohongshu repair uses the organization-scoped Engage API.
 
 (The one-off bulk cleanup script `cleanup-broken-url-opportunities.ts` has since
 been retired; use these admin endpoints for any operator-driven cleanup.)
@@ -39,7 +38,7 @@ platform-filtered. Xiaohongshu note repairs use the [signed-in Engage API](multi
 
 ## Triage: repair vs delete
 
-The panel splits rows on `replyCount`, and the split is the whole point:
+Operators use `replyCount` to decide which rows to repair or delete.
 
 | | meaning | action |
 |---|---|---|
@@ -51,18 +50,7 @@ destroyed.
 
 ## Authorisation
 
-**The extension cannot make this decision.** Its `isAdmin` flag comes from the
-signed-in website — the JWT's role claims when present, otherwise the `user`
-object in the page's `localStorage`, which anyone with devtools can rewrite. It
-only decides whether the panel is *shown*.
-
-All three endpoints must authorise against the session JWT server-side and
-**fail closed with 403** for a non-admin. The extension deliberately does not
-re-check its own flag before calling, so the server-side gate is the only gate
-and cannot be mistaken for redundant.
-
-Auth header is the one the extension already sends:
-`Authorization: Bearer <access token>`.
+The backend requires a platform super administrator session for all three endpoints. It rejects other callers with HTTP 403. The browser extension does not probe this permission or call these endpoints.
 
 ---
 
@@ -103,8 +91,7 @@ Auth header is the one the extension already sends:
 - `id` is the `EngageOpportunity` primary key and must round-trip exactly — the
   other two endpoints address rows by it.
 - `postContent` is compared against the live page during repair, so send the
-  stored text as-is (including its `… more` truncation); the extension
-  normalises before comparing.
+  stored text as-is (including its `… more` truncation); normalise the text before comparing.
 - `authorUsername` is the `/in/<handle>` the repair falls back to. A row that
   stored NO address has no list of its own to search, and the author's
   recent-activity page is one — without this field those rows are unrepairable.
@@ -152,15 +139,7 @@ Rows that genuinely cannot be recovered come back as `unresolved` or
 }
 ```
 
-Only rows the extension verified are sent — never `unchanged`, `unresolved`,
-`unrepairable`, `authwall` or `error` outcomes.
-
-**`externalPostId` is never sent, even when the repair discovered the real one.**
-A list-page recovery often turns up the post's true numeric id, and the panel
-displays it, but applying it would rewrite the key behind
-`@@unique([platform, externalPostId])` and could collide with a row a later scan
-already ingested under that id. Fixing the address is what unblocks the queued
-replies; re-keying a row is a separate, deliberate migration.
+Submit only verified single-post URLs. Keep the original `externalPostId` to preserve the unique key and avoid collisions with a later scan.
 
 **Response `200`** — `{ "updated": 1 }`
 
@@ -169,30 +148,16 @@ replies; re-keying a row is a separate, deliberate migration.
 - **Idempotent.** Re-sending the same pair is a no-op, not an error; an operator
   may re-run a batch after a partial failure.
 - **Validate server-side anyway.** Reject an `externalPostUrl` that is not a
-  single post — the same rule the extension applies, restated because a client
-  is never where a data invariant is enforced. Reject `/company/`, `/school/`,
+  single post. Reject `/company/`, `/school/`,
   `/showcase/`; accept `/feed/update/urn:li:…`, `/posts/<slug>…`,
   `/pulse/<slug>`.
 - **Touch nothing else** on the row — in particular not `externalPostId`, which
   is the identity the repair was verified against.
 - `403` non-admin. A vanished id is skipped, not a batch failure.
 
-### After repair: the replies must actually be retried
+### After repair
 
-Repairing the address is only half the delivery. `reply.runner.ts` takes its
-targets from `POST /engage/reply-due`, using the URL the backend supplies — so
-a corrected address is picked up automatically **provided those reply records
-are still handed out**.
-
-The runner never PATCHes anything on failure (only a successful post calls
-`publish-reply`), so the records should still be `QUEUE`. Confirm that:
-
-- no failure counter or back-off has pushed them out of `reply-due`, and
-- no lease/attempt cap has retired them.
-
-If either has, reset it as part of the repair — otherwise the addresses get
-fixed and nothing ever re-sends, which leaves the charge unfulfilled exactly as
-before.
+A corrected address is available to subsequent eligible claims. A URL change does not release an unresolved attempt or authorize a retry. Use the existing sending protocol for admission and recovery.
 
 ---
 
@@ -204,33 +169,13 @@ before.
 
 **Requirements**
 
-- **Re-verify "no replies" server-side, per id, at delete time.** The extension
-  filters on `replyCount === 0`, but its counts are only as fresh as its last
-  list call. A row that gained a reply in between must be **skipped and counted
-  in `skipped`**, never deleted — deleting it would destroy paid work. This is
-  the single most important rule on this endpoint.
+- **Re-verify "no replies" server-side, per id, at delete time.** Skip and count any row that gained a reply since the list request.
 - **Cascade.** Remove the rows that reference the opportunity too, so no
   orphans are left behind. Do this in one transaction per batch: a partial
   delete that drops the parent and leaves children is worse than not deleting.
 - `skipped` is reported to the operator, so it must reflect real refusals rather
   than being folded silently into `deleted`.
 - `403` non-admin. Unknown ids are skipped, not a batch failure.
-
-Whether this is a hard delete or a `deletedAt` soft delete is the backend's
-call — the extension only reports the counts. Soft delete is the safer default
-given the cascade, as long as the rows stop being served everywhere.
-
----
-
-## Pacing
-
-Repair probes one row at a time with a jittered **5–10s** gap, driving the
-operator's personal LinkedIn session in a background tab. That pace is
-deliberate — a flagged account costs far more than a slow repair — so a page of
-25 takes roughly three minutes. Size pages with that in mind rather than raising
-the limit.
-
-Listing and deleting are ordinary API calls with no such constraint.
 
 ---
 
@@ -239,5 +184,4 @@ Listing and deleting are ordinary API calls with no such constraint.
 Same controller, different problem. That endpoint undoes a *replies disabled*
 verdict — a post whose address is fine and which the platform simply reported as
 closed to replies. It clears `EngageOpportunity.repliesDisabledAt` and reopens
-the replies that verdict closed, and it is driven from the admin console rather
-than the extension. See [admin-api.md](admin-api.md#patch-adminengageopportunitiesreplies-disabled).
+the replies that verdict closed, and it is driven from the admin console. See [admin-api.md](admin-api.md#patch-adminengageopportunitiesreplies-disabled).

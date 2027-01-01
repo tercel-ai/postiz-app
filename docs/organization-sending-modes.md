@@ -1140,6 +1140,10 @@ Queued or reserved Xiaohongshu Posts block handover to Autonomous. Withdraw or f
 
 Long articles are Controlled-only Xiaohongshu Posts. They follow the same account selection, pacing, handover and recovery rules as video and photo Posts. A media-only client cannot claim an article.
 
+## Controlled reply publication review
+
+A saved comment ID on an unresolved Controlled reply blocks retry across all supported platforms. The original sending user can confirm a verified receipt through the shared reply verification API. Review uses the original execution and expired permit, including during handover. It does not claim work, start a new writer or change the selected account. Autonomous recovery continues to require its own browser-write receipt. Xiaohongshu readback checks the current note ID and exact text against the original owner and reply. It can also match a legacy hash using the original history URL for the same note after a signed link changes.
+
 ## Xiaohongshu Engage replies
 
 Controlled replies use the bound account and the existing native authorization. Autonomous replies use the current signed-in browser account and the browser-write receipt. Standard handover, drain, pacing and unknown-result protections apply. Calendar Posts remain Controlled only. Keyword discovery and explicit top-level comments do not enable managed replies.

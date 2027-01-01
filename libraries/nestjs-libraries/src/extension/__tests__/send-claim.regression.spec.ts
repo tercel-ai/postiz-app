@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { SEND_PREPARATION_LIMIT_MS, releaseExpiredAccountWriterIn, uncertainWriterExpiredIn } from '../send-coordination.utils';
+import { postSendHash, SEND_PREPARATION_LIMIT_MS, releaseExpiredAccountWriterIn, uncertainWriterExpiredIn } from '../send-coordination.utils';
 import { withPublishNowRequestedAt } from '../send-dispatch';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ForbiddenException } from '@nestjs/common';
 import { setupSend, sendNow } from './support/send-fixture';
 import { SendExecutionService } from '../send-execution.service';
+import { controlledReplySettings, CONTROLLED_REPLY_PLATFORMS } from '../controlled-platforms';
 import { confirmSendPreflight } from '../send-preflight';
 
 const auth = { org: 'org', user: 'user', nodeId: 'node', token: 'token' };
@@ -303,6 +304,127 @@ async function replyStatusFixture() {
   f.db.seed('engageSentReply', { id: 'saved-reply', organizationId: 'org', projectId: 'project', postId: 'root', opportunityId: 'opportunity', createdAt: sendNow });
   return { ...f, item };
 }
+
+const xhsNoteId = '6b2f7f26000000001203d55c';
+const xhsReview = {
+  eventId: 'manual-comment', status: 'confirmed' as const, expectedResolutionRevision: 0,
+  verifiedAccountId: 'alice', platformId: '6b363d22000000002c0371ba', text: 'Full reply',
+  targetUrl: 'https://www.xiaohongshu.com/explore/' + xhsNoteId + '?xsec_token=fixture',
+  evidence: 'The original sender verified the manually published comment.',
+};
+
+const commentCases = {
+  x: ['x.rest_id', '123', '1', 'https://x.com/bob/status/1', '2', 'https://x.com/alice/status/2'],
+  reddit: ['reddit.user_id', 'abc123', 't3_abc', 'https://www.reddit.com/r/test/comments/abc/thread/', 't1_xyz', 'https://www.reddit.com/r/test/comments/abc/thread/xyz/'],
+  linkedin: ['linkedin.fs_miniProfile', 'ACoAlice', '1', 'https://www.linkedin.com/feed/update/urn:li:activity:1',
+    'urn:li:comment:(activity:1,2)', 'https://www.linkedin.com/feed/update/urn:li:activity:1/?commentUrn=urn:li:comment:(activity:1,2)'],
+  medium: ['medium.handle', 'alice', 'abcdef123456', 'https://medium.com/p/abcdef123456', 'abcdef123457', 'https://medium.com/@alice/response-abcdef123457'],
+  quora: ['quora.user_id', '123', '1', 'https://www.quora.com/question/answer/Bob', '2', 'https://www.quora.com/question/answer/Bob?comment_id=2'],
+  hackernews: ['hackernews.handle', 'alice', '1', 'https://news.ycombinator.com/item?id=1', '2', 'https://news.ycombinator.com/item?id=2'],
+  devto: ['devto.user_id', '123', '1', 'https://dev.to/bob/article', 'abc123', 'https://dev.to/alice/comment/abc123'],
+  toutiao: ['toutiao.user_id', '123', '1', 'https://www.toutiao.com/w/1/', '2'],
+  youtube: ['youtube.channel_id', 'UC' + 'a'.repeat(22), '5tigibIvyFo', 'https://www.youtube.com/watch?v=5tigibIvyFo', 'comment_1', 'https://www.youtube.com/watch?v=5tigibIvyFo&lc=comment_1'],
+  tiktok: ['tiktok.user_id', '123456', '7716527102622846216', 'https://www.tiktok.com/@bob/video/7716527102622846216',
+    '7716527102622846217', 'https://www.tiktok.com/@bob/video/7716527102622846216?comment=7716527102622846217'],
+  douyin: ['douyin.user_id', '123456', '7716527102622846216', 'https://www.douyin.com/note/7716527102622846216', '7716527102622846217'],
+  xiaohongshu: ['xiaohongshu.account', 'alice', xhsNoteId, xhsReview.targetUrl, xhsReview.platformId],
+} satisfies Record<typeof CONTROLLED_REPLY_PLATFORMS[number], [string, string, string, string, string, string?]>;
+
+async function replyReviewFixture(platform: typeof CONTROLLED_REPLY_PLATFORMS[number], parent?: [string, string]) {
+  const [idNamespace, id, originalId, originalUrl, platformId, url] = commentCases[platform];
+  const [parentId, targetUrl] = parent ?? [originalId, originalUrl];
+  const body = { ...xhsReview, verifiedAccountId: id, targetUrl, platformId, ...(url ? { url } : {}) };
+  const f = fixture();
+  await f.create();
+  const item = (await f.claim()).items[0];
+  await f.proof(item);
+  await f.executions.start(auth, item.executionId, 0, item.leaseToken);
+  const post = f.db.rows('post')[0];
+  const target = { id, idNamespace, handle: 'alice' };
+  const settings = JSON.stringify(controlledReplySettings(platform, parentId, targetUrl));
+  Object.assign(post, { source: 'engage', providerIdentifier: platform, content: xhsReview.text, settings });
+  const execution = f.db.rows('sendExecution')[0];
+  const scope = { platform, action: 'REPLY', target };
+  Object.assign(execution, scope);
+  Object.assign(f.db.rows('sendIntent')[0], scope);
+  Object.assign(execution.payload[0], { text: xhsReview.text, settings, contentHash: postSendHash(post) });
+  f.db.rows('sendSegment')[0].contentHash = postSendHash(post);
+  f.db.rows('extensionNode')[0].registeredByUserId = 'user';
+  f.db.seed('engageOpportunity', { id: 'opportunity', externalPostUrl: targetUrl, externalPostId: parentId });
+  f.db.seed('engageSentReply', { id: 'reply', organizationId: 'org', projectId: 'project', postId: 'root', opportunityId: 'opportunity' });
+  await f.executions.outcome(auth, item.executionId, 0, item.leaseToken, {
+    eventId: 'observed', status: 'unknown', platformId, ...(url ? { url } : {}), evidence: 'Observed after an unconfirmed send.',
+  });
+  vi.setSystemTime(new Date(sendNow.getTime() + 180_000));
+  const review = (input: Parameters<typeof f.service.verifySavedReply>[4] = body, user = 'user') => f.service.verifySavedReply('org', user, item.executionId, 'reply', input);
+  return { ...f, review, body };
+}
+
+it.each(CONTROLLED_REPLY_PLATFORMS)('settles a saved %s comment once for the original node user', async platform => {
+  const { db, review, body } = await replyReviewFixture(platform);
+  const result = { status: 'confirmed', platformId: body.platformId, ...(body.url ? { url: body.url } : {}) };
+  await expect(review({ ...body, url: 'https://other.example/comment' })).rejects.toThrow();
+  await expect(review({ ...body, verifiedAccountId: 'other' })).rejects.toThrow();
+  await expect(review({ ...body, platformId: 'wrong' })).rejects.toThrow();
+  expect(await review()).toEqual(result);
+  expect(await review()).toEqual(result);
+  expect(db.rows('post')[0]).toMatchObject({ state: 'PUBLISHED', releaseId: body.platformId, releaseURL: body.url ?? null });
+  expect(db.rows('sendExecution')[0]).toMatchObject({ status: 'SUCCEEDED', resolutionRevision: 1 });
+  expect(db.rows('sendSegment')[0]).toMatchObject({ status: 'CONFIRMED' });
+  expect(db.rows('sendQuotaBucket')[0]).toMatchObject({ heldUnits: 0, confirmedUnits: 1 });
+  expect(db.rows('sendOutcomeEvent').map(event => event.evidence.status)).toEqual(['unknown', 'confirmed']);
+});
+
+it('blocks a legacy Medium review from replacing the original sender’s saved evidence', async () => {
+  const { db, review, body } = await replyReviewFixture('medium');
+  db.seed('userOrganization', { organizationId: 'org', userId: 'other', disabled: false });
+  await expect(review({
+    eventId: 'legacy-review', status: 'confirmed', expectedResolutionRevision: 0,
+    text: body.text, targetUrl: body.targetUrl, evidence: 'Medium response verified.',
+    url: 'https://medium.com/@alice/response-0123456789ab',
+  }, 'other')).rejects.toThrow('SEND_PUBLICATION_REVIEW_REQUIRED');
+  expect(db.rows('sendSegment')[0].result.platformId).toBe(body.platformId);
+  expect(await review()).toMatchObject({ status: 'confirmed', platformId: body.platformId });
+});
+
+it('accepts a bare Reddit post ID from collection', async () => {
+  const { review } = await replyReviewFixture('reddit', ['abc', commentCases.reddit[3]]);
+  expect(await review()).toMatchObject({ status: 'confirmed' });
+});
+
+it.each(['lnkd.in', 'www.linkedin.com'])('binds a %s shortlink to its exact saved comment', async host => {
+  const { review, body } = await replyReviewFixture('linkedin', ['p-gY3kD49h', 'https://' + host + '/p/gY3kD49h/']);
+  await expect(review({ ...body, url: body.url?.replace('activity:1', 'activity:9') })).rejects.toThrow();
+  expect(await review()).toMatchObject({ status: 'confirmed' });
+});
+
+it.each([null, 'before_rename'])('checks X by stable ID and saved URL with display handle %s', async handle => {
+  const { db, review, body } = await replyReviewFixture('x');
+  db.rows('sendExecution')[0].target.handle = handle;
+  db.rows('sendIntent')[0].target.handle = handle;
+  await expect(review({ ...body, url: 'https://x.com/other/status/2' })).rejects.toThrow('SEND_REPLY_VERIFICATION_NOT_SETTLED');
+  expect(await review()).toMatchObject({ status: 'confirmed' });
+});
+
+it('rejects a different sender, account, note, text, comment, revision or live permit without settling', async () => {
+  const { db, review } = await replyReviewFixture('xiaohongshu');
+  db.seed('userOrganization', { organizationId: 'org', userId: 'other', disabled: false });
+  await expect(review(xhsReview, 'other')).rejects.toThrow('SEND_REPLY_REVIEW_PERMISSION_REQUIRED');
+  for (const change of [
+    { verifiedAccountId: 'other' }, { text: 'Full reply ' }, { targetUrl: xhsReview.targetUrl.replace(xhsNoteId, 'a'.repeat(24)) },
+    { platformId: 'b'.repeat(24) }, { platformId: xhsNoteId }, { expectedResolutionRevision: 1 }, { url: xhsReview.targetUrl },
+  ]) {
+    await expect(review({ ...xhsReview, ...change })).rejects.toThrow();
+  }
+  const segment = db.rows('sendSegment')[0];
+  segment.result = { status: 'unknown' };
+  await expect(review()).rejects.toThrow('SEND_REPLY_VERIFICATION_NOT_SETTLED');
+  segment.result = { status: 'unknown', platformId: xhsReview.platformId };
+  segment.submitBefore = new Date(Date.now() + 1);
+  await expect(review()).rejects.toThrow('SEND_REPLY_VERIFICATION_NOT_SETTLED');
+  expect(db.rows('sendSegment')[0].status).toBe('UNKNOWN');
+  expect(db.rows('sendQuotaBucket')[0].confirmedUnits).toBe(0);
+});
 
 it.each(['poll', 'direct'])('claims and starts independent work past a settled historical browser reply: %s', async kind => {
   const f = fixture(); await f.create();

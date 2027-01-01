@@ -9,7 +9,8 @@ import { readRedditCapability } from '../engage/reddit-channel-capability';
 import { isRuleObservationFresh, normalizeSubreddit } from '../database/prisma/operation-plan/reddit-target-resolver';
 import { readRedditTargetPending } from '../engage/reddit-pending-target';
 import { clearRedditPlanSchedulePending, hasLegacyRedditFlairResolution, hasRedditPlanSchedulePending } from '../engage/reddit-pending-target';
-import { CONTROLLED_SEND_PLATFORMS, CONTROLLED_REPLY_PLATFORMS, canonicalControlledPlatform, controlledReplySettings, hasControlledReplyTarget } from './controlled-platforms';
+import { stableSocialIdentity } from './social-account-identity.service';
+import { matchesReviewedComment, CONTROLLED_SEND_PLATFORMS, CONTROLLED_REPLY_PLATFORMS, canonicalControlledPlatform, controlledReplySettings, hasControlledReplyTarget } from './controlled-platforms';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
 import { hashSecret } from './extension-node.protocol';
 import { sendBusinessSummary, type SendActionDecision } from './send-business-summary';
@@ -3236,7 +3237,7 @@ export class SendCoordinatorService {
     user: string,
     executionId: string,
     sentReplyId: string,
-    body: SendOutcome & { expectedResolutionRevision: number; text: string; targetUrl: string; reviewedNotSent?: boolean }
+    body: SendOutcome & { expectedResolutionRevision: number; text: string; targetUrl: string; reviewedNotSent?: boolean; verifiedAccountId?: string }
   ) {
     const outcome = await sendTransaction(this.db, async (tx) => {
       await this.assertMember(tx, org, user);
@@ -3249,7 +3250,7 @@ export class SendCoordinatorService {
         id: reply.postId, organizationId: org, projectId: execution.projectId, sendIntentId: execution.sendIntentId,
       } });
       const payload = execution.payload as Array<{ id: string; text?: string; content?: string; settings?: string }>;
-      const target = execution.target as { id?: string; idNamespace?: string };
+      const target = execution.target as { id?: string; idNamespace?: string; handle?: string };
       const normalize = (text: string) => text.normalize('NFC').replace(/[\u200b\ufeff]/g, '').replace(/\s+/g, ' ').trim();
       const storyId = (value?: string) => {
         try {
@@ -3258,10 +3259,20 @@ export class SendCoordinatorService {
             ? /(?:\/p\/|[-/])([a-f0-9]{12})\/?$/i.exec(url.pathname)?.[1]?.toLowerCase() : undefined;
         } catch { return undefined; }
       };
-      let settings: { replyUrl?: string } = {};
+      let settings: { replyUrl?: string; replyToId?: string; reply_to_tweet_id?: string } = {};
       try { settings = JSON.parse(payload?.[0]?.settings ?? '{}'); } catch { /* Reject malformed original settings below. */ }
       const devto = execution.platform === 'devto';
-      const supported = devto
+      const receiptReview = body.verifiedAccountId !== undefined;
+      const identityPlatform = execution.platform === 'linkedin' && target?.idNamespace === 'linkedin.organization_id'
+        ? 'linkedin-page' : execution.platform;
+      const receiptMatches = receiptReview && execution.kind === 'EXTENSION' && body.status === 'confirmed' &&
+        !!target?.id && !!target.idNamespace && target.id === body.verifiedAccountId &&
+        !!stableSocialIdentity(identityPlatform, target.idNamespace, target.id) &&
+        !!intent?.target && matchesSendActor(intent.target as unknown as SendActor, { id: target.id, idNamespace: target.idNamespace }) &&
+        body.text === (payload?.[0]?.text ?? payload?.[0]?.content) &&
+        !body.stopped && !body.reviewedNotSent && !body.removal &&
+        matchesReviewedComment(execution.platform, settings, body.targetUrl, target, body.platformId ?? '', body.url);
+      const legacyReview = devto
         ? execution.kind === 'EXTENSION' && body.status === 'definitely_not_submitted' &&
           target?.idNamespace === 'devto.user_id' && /^\d+$/.test(target.id ?? '') &&
           typeof settings.replyUrl === 'string' && hasControlledReplyTarget('devto', settings) &&
@@ -3269,24 +3280,28 @@ export class SendCoordinatorService {
           body.targetUrl === settings.replyUrl
         : execution.platform === 'medium' && target?.idNamespace === 'medium.handle' && !!target.id &&
           !!storyId(settings.replyUrl) && storyId(body.targetUrl) === storyId(settings.replyUrl);
+      const supported = receiptReview ? receiptMatches : legacyReview;
       if (!supported || !intent || !reply || !post || post.deletedAt || post.error?.startsWith('Manually marked failed: ') ||
           intent.rootPostId !== post.id || intent.projectId !== execution.projectId ||
           intent.platform !== execution.platform || intent.action !== 'REPLY' ||
           execution.action !== 'REPLY' || payload?.length !== 1 || payload[0].id !== post.id ||
           !body.text?.trim() || normalize(body.text) !== normalize(payload[0].text ?? payload[0].content ?? ''))
         reject('SEND_REPLY_VERIFICATION_SCOPE_MISMATCH');
-      if (devto) {
+      if (devto || receiptReview) {
         const owner = (intent.policySnapshot as { policyOwnerUserId?: string } | null)?.policyOwnerUserId;
         const node = execution.extensionNodeId && await tx.extensionNode.findFirst({
           where: { id: execution.extensionNodeId, organizationId: org },
         });
-        if (owner !== user && (!node || node.registeredByUserId !== user))
+        const originalSender = node?.registeredByUserId === user;
+        if (!originalSender && (receiptReview || owner !== user))
           throw new ForbiddenException('SEND_REPLY_REVIEW_PERMISSION_REQUIRED');
       }
       if (!['confirmed', 'definitely_not_submitted'].includes(body.status) || !body.evidence?.trim())
         throw new BadRequestException('SEND_RECONCILIATION_EVIDENCE_REQUIRED');
       let platformId: string | undefined;
-      if (body.status === 'confirmed') {
+      if (receiptReview) {
+        platformId = body.platformId;
+      } else if (body.status === 'confirmed') {
         let url: URL;
         try { url = new URL(body.url ?? ''); } catch { throw new BadRequestException('INVALID_MEDIUM_REPLY_RECEIPT'); }
         const match = url.pathname.match(/^\/@([^/]+)\/[^/]+-([a-f0-9]{12})$/i);
@@ -3301,38 +3316,56 @@ export class SendCoordinatorService {
       const event: SendOutcome = {
         eventId: `reply-review:${user}:${sendHash(body.eventId)}`,
         status: body.status, evidence: `Reply owner ${user}: ${body.evidence}`,
-        ...(platformId ? { platformId, url: body.url } : { stopped: true }),
+        ...(platformId ? { platformId, ...(body.url ? { url: body.url } : {}) } : { stopped: true }),
       };
       if (execution.fencingVersion !== intent.fencingVersion ||
           (intent.activeExecutionId && intent.activeExecutionId !== executionId))
         reject('SEND_REPLY_VERIFICATION_NOT_SETTLED');
+      const confirmed = receiptReview
+        ? { status: 'confirmed' as const, platformId, ...(body.url ? { url: body.url } : {}) }
+        : { status: 'confirmed' as const, url: body.url! };
       const prior = await tx.sendOutcomeEvent.findUnique({ where: { executionId_segmentIndex_eventId: {
         executionId, segmentIndex: 0, eventId: event.eventId,
       } } });
       if (prior) {
-        const legacyHash = platformId ? sendHash({ ...event, platformId: body.url }) : undefined;
+        const legacyHash = platformId && !receiptReview ? sendHash({ ...event, platformId: body.url }) : undefined;
         if (prior.requestHash !== sendHash(event) && prior.requestHash !== legacyHash)
           reject('SEND_OUTCOME_EVENT_CONFLICT');
         if (body.status === 'definitely_not_submitted' &&
             (intent.status !== 'FAILED_FINAL' || intent.activeExecutionId || intent.hasConfirmedSegments))
           reject('SEND_RETRY_UNSAFE');
-        return body.status === 'confirmed' ? { status: 'confirmed' as const, url: body.url! } : { status: 'retryable' as const };
+        return body.status === 'confirmed' ? confirmed : { status: 'retryable' as const };
       }
       if (!Number.isSafeInteger(body.expectedResolutionRevision) || body.expectedResolutionRevision !== execution.resolutionRevision)
         reject('SEND_RESOLUTION_REVISION_CONFLICT');
-      const segments = await tx.sendSegment.findMany({ where: { executionId, organizationId: org } });
+      const segments = receiptReview
+        ? (await this.sendReviewScope(tx, org, null, executionId, post.id, 'REPLY')).segments
+        : await tx.sendSegment.findMany({ where: { executionId, organizationId: org } });
       const segment = segments[0];
       const now = new Date();
+      if (receiptReview) {
+        if (execution.platform === 'x' || execution.platform === 'reddit') {
+          const opportunity = await tx.engageOpportunity.findUnique({ where: { id: reply.opportunityId },
+            select: { externalPostUrl: true } });
+          if (opportunity?.externalPostUrl !== body.targetUrl) reject('SEND_REPLY_VERIFICATION_SCOPE_MISMATCH');
+        }
+        const saved = segment?.result as { status?: string; platformId?: string; url?: string } | null;
+        if (intent.status !== 'RECONCILING' || execution.status !== 'RECONCILING' ||
+            segment?.status !== 'UNKNOWN' || !segment.authorizedAt || !segment.permitHash || !segment.submitBefore ||
+            saved?.status !== 'unknown' || saved.platformId !== platformId ||
+            ((saved.url || execution.platform === 'x' || execution.platform === 'linkedin') && saved.url !== body.url) ||
+            intent.canonicalAccountKey !== execution.canonicalAccountKey)
+          reject('SEND_REPLY_VERIFICATION_NOT_SETTLED');
+      }
       // A lookup never revokes a live writer or supersedes a newer retry.
       if (segments.length !== 1 || segment.segmentIndex !== 0 || segment.postId !== post.id ||
           !['RECONCILING', 'FAILED_FINAL'].includes(execution.status) ||
           !['UNKNOWN', 'NOT_SUBMITTED'].includes(segment.status) ||
           (segment.submitBefore && segment.submitBefore > now))
         reject('SEND_REPLY_VERIFICATION_NOT_SETTLED');
-      if (body.status === 'definitely_not_submitted') {
-        if (intent.hasConfirmedSegments) reject('SEND_RETRY_UNSAFE');
-        if (await this.publicationReviewRequiredIn(tx, intent)) reject('SEND_PUBLICATION_REVIEW_REQUIRED');
-      }
+      if (body.status === 'definitely_not_submitted' && intent.hasConfirmedSegments) reject('SEND_RETRY_UNSAFE');
+      // Legacy Medium confirmation and absence reviews cannot replace saved publication evidence.
+      if (!receiptReview && await this.publicationReviewRequiredIn(tx, intent)) reject('SEND_PUBLICATION_REVIEW_REQUIRED');
       const result = await this.outcomeIn(tx, execution, 0, event, now, { verifiedReply: true });
       if (result.conflict) reject('SEND_OUTCOME_CONFLICT_REQUIRES_RECONCILIATION');
       const settled = await tx.sendIntent.findUniqueOrThrow({ where: { id: intent.id } });
@@ -3340,7 +3373,7 @@ export class SendCoordinatorService {
           (settled.status !== 'FAILED_FINAL' || settled.activeExecutionId || settled.hasConfirmedSegments))
         reject('SEND_RETRY_UNSAFE');
       await tx.sendExecution.update({ where: { id: executionId }, data: { resolutionRevision: { increment: 1 } } });
-      return body.status === 'confirmed' ? { status: 'confirmed' as const, url: body.url! } : { status: 'retryable' as const };
+      return body.status === 'confirmed' ? confirmed : { status: 'retryable' as const };
     });
     await this.notifySendOutcome(org, executionId);
     return outcome;
